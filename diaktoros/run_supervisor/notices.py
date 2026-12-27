@@ -58,7 +58,10 @@ class OperatorNotices:
         A failure before the observer recorded the notice leaves the ruling ``pending`` for the
         outbox drain to send again (``_recover_ruling_feeds``, #2902): nothing else would retry
         it. Any other unsent notice is settled: a deliberate no-send, or one the observer's own
-        sweep retries. True when the ruling's notice is settled, False when it is left pending."""
+        sweep retries. True when the ruling's notice is settled, False when it is left pending.
+
+        A sent notice that linked the posted comment is all the operator is sent (#3503): the
+        comment holds the whole ruling, so the outbox's long message would only repeat it."""
         from .. import observer, ruling_terms, state as state_mod
         [row] = self.rulings(run_id=run_id)
         turn_key = row['turn_key']
@@ -73,7 +76,8 @@ class OperatorNotices:
                                    strict=True)
         except observer.NotRecorded:
             return False
-        self.ruling_status(run_id, observer='sent' if sent else 'unsent')
+        self.ruling_status(run_id, observer='sent' if sent else 'unsent',
+                           told=bool(sent) and row['comment'] == 'posted')
         return True
 
     def _recover_ruling_feeds(self) -> None:
@@ -415,16 +419,19 @@ class OperatorNotices:
     def _notify_rulings(self, deliver) -> int:
         """The rulings part of :meth:`notify` (moved out whole for #2755's hold)."""
         count = 0
-        # Every ruling reaches the operator here, whatever the observer feed's configuration,
-        # mute or event filter: the feed is best effort, this outbox is the guaranteed path.
+        # Every ruling the feed did not deliver with its comment's link (notice 'feed', #3503)
+        # reaches the operator here, whatever the feed's configuration, mute or event filter:
+        # the feed is best effort, this outbox is the guaranteed path.
         # Same claim-before-send rule as above: a crash mid-send is left 'sending', never replayed.
         with self._connect() as con:
             # Not while the PR comment is undecided and its run can still deliver it: the notice
             # must carry the comment's outcome, its link included (#2755). A run that ended, or
-            # was lost ('uncertain'), releases it, which reads interrupted or POST unknown.
+            # was lost ('uncertain'), releases it, which reads interrupted or POST unknown. Nor
+            # between a posted comment and the feed notice that links it, which may be enough.
             rulings = con.execute(
                 "SELECT x.run_id FROM rulings x LEFT JOIN runs r ON r.id=x.run_id "
-                "WHERE x.notice='pending' AND NOT (x.comment IN ('pending','posting') AND "
+                "WHERE x.notice='pending' AND NOT ((x.comment IN ('pending','posting') OR "
+                "(x.comment='posted' AND x.observer='pending')) AND "
                 "COALESCE(r.state,'') IN ('claimed','launching','running')) "
                 "ORDER BY x.created,x.run_id LIMIT 20").fetchall()
         for ruling in rulings:

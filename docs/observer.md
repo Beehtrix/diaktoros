@@ -101,8 +101,9 @@ Opened/handoff/verdict next hints describe queue admission or holds, not child s
 Missing runtime and disabled fixer pushes are common holds; concurrency, pacing and
 live eligibility can still delay admitted turns. Escalation with an adjudicator route
 says delivery is pending until enqueue; without one, the operator owns the next step.
-Ruling notices omit the adjudicator's reason text; the operator outbox and optional
-PR ruling comment carry it.
+Ruling notices omit the adjudicator's reason text; the optional PR ruling comment carries it.
+A sent notice that links that comment is the only message about the ruling. Without one, the
+operator outbox sends the ruling with its reason.
 
 Approval's `next: you merge` hint is revalidated immediately before sending against
 current review identity, head/base and post-write holds. If verification fails, the

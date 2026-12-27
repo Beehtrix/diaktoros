@@ -46,9 +46,6 @@ def stamp(minutes_ago: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes_ago * 60))
 
 
-OLD, FRESH = stamp(3 * GRACE_MIN), stamp(1)
-
-
 def with_time(record: dict, key: str, value) -> dict:
     return dict(record) if value is MISSING else {**record, key: value}
 
@@ -110,9 +107,11 @@ class EveryAgeDecision(unittest.TestCase):
                 self.assertIn(raised, kind, "an unknown time hid the stall")
                 if says_unreadable:
                     self.assertIn("unreadable", kind, "an unknown time was given an age")
-        self.assertIn(raised, run(OLD))                       # control: a real old time
-        self.assertNotIn("unreadable", run(OLD))
-        self.assertEqual(run(FRESH), "", "a fresh time is within its grace")
+        # Stamped here, not at import: a full suite may reach this test long after it loaded it.
+        old, fresh = stamp(3 * GRACE_MIN), stamp(1)
+        self.assertIn(raised, run(old))                       # control: a real old time
+        self.assertNotIn("unreadable", run(old))
+        self.assertEqual(run(fresh), "", "a fresh time is within its grace")
 
     def test_push_off_wait(self):
         self.check_decision(lambda at: self.stall_kind(at, push_enabled=False),
@@ -160,6 +159,20 @@ class EveryAgeDecision(unittest.TestCase):
         marker = {"head": HEAD, "status": "adjudicating"}
         self.check_decision(lambda at: self.parked(with_time(marker, "adjudicating_at", at)),
                             "but no adjudicator run is live")
+
+
+class ReachedLongAfterLoading(unittest.TestCase):
+    def test_every_age_decision_holds_when_the_suite_gets_here_late(self):
+        # #3504 review F1: a "1 minute ago" worked out as this file loaded was past the grace once
+        # a full suite took that long to reach it. Both graces are past here, from any load time.
+        real = time.time
+        for late in (watchdog.KICK_AFTER_MIN + 1, 3 * GRACE_MIN):
+            result = unittest.TestResult()
+            with self.subTest(minutes=late), \
+                    mock.patch.object(time, "time", lambda late=late: real() + late * 60):
+                unittest.defaultTestLoader.loadTestsFromTestCase(EveryAgeDecision).run(result)
+                self.assertGreater(result.testsRun, 5)
+                self.assertEqual([(test.id(), text) for test, text in result.failures + result.errors], [])
 
 
 if __name__ == "__main__":

@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS operator_notices (
  created REAL NOT NULL, delivered REAL, stalled REAL
 );
 -- One adjudicator ruling per run, recorded BEFORE any notice or GitHub write.
--- notice: operator outbox (cron stdout) delivery; comment: optional PR comment.
+-- notice: operator outbox (cron stdout) delivery, 'feed' when the observer's notice linked the
+-- posted comment and the outbox sends nothing (#3503); comment: optional PR comment.
 -- shadow_run: the shadow review (shadow_reviews.run_id) the adjudicator was shown (#1112); ''
 -- when it was shown none, NULL on a ruling from before this column (time rule). Kept out of
 -- the statement: a comment inside it is stored in sqlite_master and breaks DROP COLUMN.
