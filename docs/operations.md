@@ -1179,6 +1179,15 @@ repository with another gets no boxes: `hermes dk start` cannot tell them apart,
 the two commands that add the parts by the loop's id. This step asks for no token; if you decline
 everything the command offers, the wizard asks before it goes on to one review, which does.
 
+The step's third part, webhooks, has a line and no boxes. For a loop the terminal would offer it
+to (one on the watchdog's sweep, with a fixer, the only loop of its repository, and not paused)
+the page says what webhooks changes and what it takes, with `hermes dk start --repo=...`. Where
+you said no, it gives the command that asks again, ending in `--webhook-host https://YOUR-GATEWAY`:
+put your gateway's address in place of the placeholder. The page takes no address itself: the
+terminal moves the loop, proves it with GitHub's ping, and if the ping is not answered tries to
+undo it and lists anything left for you to do (see [`start`](commands.md#start), step 4). A loop offered webhooks makes the step read "Next",
+and one told no "Declined", as the other two parts do.
+
 **Make it here** has Hermes make that profile. Choose one of the providers Hermes says are signed
 in and one of its models, or keep the default profile's. A confirmation lists the exact Hermes
 commands, which run on the host, and the page then says whether Hermes can review with the

@@ -32,8 +32,9 @@ LOOP_ID, LOOP_FILE = base.LOOP_ID, base.LOOP_FILE
 HANDLER = signal.getsignal(signal.SIGINT)     # as the process started: before any rollback ran
 # A lost response: the hook found is deleted, and the create still said to be unanswered (#3490).
 UNSURE = (r"interrupted while creating hooks: ROLLBACK FAILED: the create of the hook for \S+ got no "
-          r"answer and GitHub may still make it, unless hook (\d+) is it: look for any other hook at "
-          r"that address \(`gh api \S+`\) and delete it; hook \1 appeared while a hook's creation "
+          r"answer and GitHub may still make it, unless hook (\d+) is it\. The address does not show "
+          r"whose a hook is: look at those there \(`gh api \S+`\), now and again later, and delete only "
+          r"one this run made; hook \1 appeared while a hook's creation "
           r"went unanswered\. It may be that hook or someone else's, and was taken to be that hook, "
           r"to be deleted")
 TAKEN_BACK = ("\ninit interrupted. What it had written was taken back ({}gate shims, routes, "

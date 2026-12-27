@@ -73,6 +73,27 @@ def _unhost(lid: str, seen: bytes, host: str) -> bool:
     return bool(done)
 
 
+def missed(lid: str) -> str:
+    """What is said, however the part ended, of a pull request opened while it ran. However
+    long that was: nothing bounds it, so no "last few minutes"."""
+    return ("A pull request opened since this part began was not announced to the loop, and is "
+            f"not picked up by itself: `hermes dk explain --loop {lid} --pr N` says whether the "
+            f"loop has seen it, and `hermes dk review --loop {lid} --pr N` asks for its review.")
+
+
+def failed(lid: str, name: str, what: str, left: list[str]) -> int:
+    """Say that the part failed, what ``undo`` left (or that it left nothing), and ``missed``."""
+    print(f"\nWebhooks were not set up: {what}.")
+    if left:
+        print("Undoing it did not finish. Still to do, in this order:\n   "
+              + "\n   ".join(left) + f"\nThen check: `hermes dk doctor --loop {lid}`.")
+    else:
+        print("It was undone: the webhooks this part created are deleted and the loop on "
+              f"{name} hears from the watchdog's sweep again, as before. Nothing was saved.")
+    print(missed(lid))
+    return 1
+
+
 def undo(lid: str, seen: bytes, host: str, made: list, admin: str, verb) -> list[str]:
     was = json.loads(seen)
     old = was.get("host")
