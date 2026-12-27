@@ -40,7 +40,11 @@ class Router:
 fastapi = types.ModuleType("fastapi")
 fastapi.APIRouter = Router
 fastapi.Body = lambda *args, **kwargs: None
-fastapi.HTTPException = type("HTTPException", (Exception,), {})
+class HTTPException(Exception):
+    def __init__(self, status_code, detail):
+        self.status_code = status_code
+
+fastapi.HTTPException = HTTPException
 fastapi.Request = fastapi.WebSocket = object
 sys.modules["fastapi"] = fastapi
 
@@ -60,6 +64,62 @@ def replace(path, text):              # an update puts a new file there, later t
     time.sleep(0.05)
     path.unlink(missing_ok=True)
     path.write_text(text)
+'''
+
+# An old request held across an update: it has started, and imports a module only once let go.
+HELD = '''
+import threading
+steps, source = package / "wizard_steps.py", (package / "wizard_steps.py").read_text()
+steps.write_text(source + "\\nMARK = 'old'\\n")
+started, let_go, got, seen = threading.Event(), threading.Event(), {}, []
+
+def mark():
+    from diaktoros import wizard_steps
+    return wizard_steps.MARK
+
+def held():
+    started.set()
+    let_go.wait(60)
+    return mark()
+
+def ask(routes, view=mark):           # one request to that version of the API
+    routes.desktop_api.overview_view = view
+    try:
+        return routes.overview()
+    except HTTPException as exc:
+        return exc.status_code
+
+def wait_limit(seconds):              # the new version's, which is the one that waits
+    text = api.read_text()
+    api.write_text(text.replace("_WAIT = 10.0", f"_WAIT = {seconds}"))
+    assert api.read_text() != text
+
+def update(text):                     # as Hermes does it: in a thread, its own modules out first
+    replace(steps, text)
+    sys.modules.pop(ROUTES)
+    try:
+        mount()
+    except RuntimeError as exc:
+        got["update"] = str(exc)
+
+mount()
+old = sys.modules[ROUTES]
+request = threading.Thread(target=lambda: got.update(held=ask(old, held)))
+request.start()
+started.wait(60)
+
+def across(text):                     # the update, with the request let go once others are refused
+    wait_limit(90)                    # longer than the join below: a wait to the limit shows
+    updating = threading.Thread(target=update, args=(text,), daemon=True)
+    updating.start()
+    while updating.is_alive() and 503 not in seen:
+        seen.append(ask(old))
+        time.sleep(0.01)
+    got.update(refused=seen[-1], waited=updating.is_alive())
+    let_go.set()
+    request.join(60)
+    updating.join(30)
+    got.update(updated=not updating.is_alive())
 '''
 
 
@@ -205,6 +265,44 @@ print(json.dumps({"had": "diaktoros.extra" in before, "has": "diaktoros.extra" i
                   "kept": [name for name in now if name != ROUTES and now[name] == before.get(name)]}))
 ''')
         self.assertEqual(got, {"had": True, "has": False, "kept": []})
+
+    def test_an_update_waits_for_the_requests_still_running(self):
+        # #3509: the old handler's import, reached after the update, got the new version's module.
+        got = self.run_in(HELD + '''
+across(source + "\\nMARK = 'new'\\n")
+print(json.dumps({**got, "old_after": ask(old), "new": ask(sys.modules[ROUTES])}))
+''')
+        self.assertEqual(got, {"refused": 503, "waited": True, "held": "old", "updated": True,
+                               "old_after": 503, "new": "new"})
+
+    def test_after_an_update_that_does_not_load_the_previous_version_answers_again(self):
+        got = self.run_in(HELD + '''
+across("raise RuntimeError('broken update')\\n")
+print(json.dumps({**got, "old_after": ask(old)}))
+''')
+        self.assertEqual(got, {"refused": 503, "waited": True, "held": "old", "updated": True,
+                               "update": "broken update", "old_after": "old"})
+
+    def test_a_request_that_does_not_finish_does_not_hold_the_update_up(self):
+        got = self.run_in(HELD + '''
+wait_limit(0.2)
+update(source + "\\nMARK = 'new'\\n")
+print(json.dumps({"running": request.is_alive(), "new": ask(sys.modules[ROUTES])}))
+let_go.set()
+''')
+        self.assertEqual(got, {"running": True, "new": "new"})
+
+    def test_a_module_imported_meanwhile_does_not_break_the_search_for_the_package(self):
+        got = self.run_in('''
+api = mount()
+class Busy(str):                      # another thread's import, in the middle of the search
+    def startswith(self, *args):
+        sys.modules["meanwhile"] = types
+        return super().startswith(*args)
+sys.modules[Busy("busy")] = types
+print(json.dumps({"found": "diaktoros" in api._package()}))
+''')
+        self.assertEqual(got, {"found": True})
 
     def test_another_copy_of_the_package_is_not_dropped(self):
         got = self.run_in('''
