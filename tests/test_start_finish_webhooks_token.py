@@ -350,8 +350,67 @@ class Token(base.World):
                     said = admins.remove(self.key, SECRET)
                 self.assertIn(says, said)
                 self.assertEqual(self.key.read_text().strip(), other, "theirs is still there")
-                self.assertEqual([path.name for path in self.key.parent.iterdir()], [self.key.name],
-                                 "and nothing is left aside")
+                self.assertEqual(self.beside(), [self.key.name], "and nothing is left aside")
+
+    def beside(self) -> list:
+        return sorted(path.name for path in self.key.parent.iterdir())
+
+    def test_a_file_that_cannot_be_checked_or_deleted_is_named_where_it_really_is(self):  # F7
+        real_there, real_unlink, real_link = start_keys._there, os.unlink, os.link
+
+        def unreadable(fd, to, value):
+            if to != self.key:                          # the file moved aside
+                raise OSError(5, "Input/output error")
+            return real_there(fd, to, value)
+
+        def stuck(*_args, **_kwargs):
+            raise OSError(16, "Device or resource busy")
+        # It could not be checked: it is put back, and the path named is the one that exists.
+        self.assertEqual(start_keys.write(SECRET, self.key), ("", True))
+        with mock.patch.object(start_keys, "_there", side_effect=unreadable):
+            said = admins.remove(self.key, SECRET)
+        self.assertEqual(said, f"{self.key} could not be checked or deleted (Input/output error), "
+                               "so it was left")
+        self.assertEqual((self.beside(), self.key.read_text().strip()), ([self.key.name], SECRET))
+        # It was ours and could not be unlinked: it is back, and its other name is given too.
+        with mock.patch.object(start_keys.os, "unlink", side_effect=stuck):
+            said = admins.remove(self.key, SECRET)
+        aside, name = self.beside()
+        self.assertEqual(name, self.key.name)
+        self.assertEqual(said, f"{self.key} could not be checked or deleted (Device or resource "
+                               f"busy), so it was left. Nothing was deleted; it is back at "
+                               f"{self.key}, with a second name that could not be removed: "
+                               f"{self.key.parent / aside}")
+        real_unlink(self.key.parent / aside)
+        real_unlink(self.key)
+        # It could be neither checked nor put back: it stays aside, and that path is the one named.
+        self.assertEqual(start_keys.write(SECRET, self.key), ("", True))
+        with mock.patch.object(start_keys, "_there", side_effect=unreadable), \
+                mock.patch.object(start_keys.os, "link", side_effect=stuck):
+            said = admins.remove(self.key, SECRET)
+        (left,) = self.beside()
+        self.assertRegex(left, r"^\.boss-pat\.[0-9a-f]{16}\.removing$")
+        self.assertEqual(said, f"{self.key} could not be checked or deleted (Input/output error), "
+                               f"so it was left. Nothing was deleted; it could not be put back at "
+                               f"{self.key}: it is now at {self.key.parent / left}")
+        self.assertEqual((self.key.parent / left).read_text().strip(), SECRET)
+        self.assertIs(os.link, real_link)
+
+    def test_a_file_that_took_the_unfinished_ones_place_survives_its_cleanup(self):       # F6
+        other, real_rename = "ghp_ANOTHERcredentialANOTHERcredential01", os.rename
+
+        def swapped_first(src, dst, **kwargs):          # in the instant before the cleanup
+            self.key.unlink()
+            self.key.write_text(other + "\n")
+            return real_rename(src, dst, **kwargs)
+        given = self.ask()
+        with mock.patch.object(start_keys.os, "fsync", side_effect=OSError(28, "No space left on device")), \
+                mock.patch.object(start_keys.os, "rename", swapped_first):
+            wrong, wrote = given.save()
+        self.assertEqual((wrong, wrote, self.beside()),
+                         (f"could not write {self.key}: No space left on device", False, [self.key.name]))
+        self.assertEqual((self.beside(), self.key.read_text().strip()), ([self.key.name], other),
+                         "theirs is back at its name, and nothing is left aside")
 
     def test_a_token_file_that_cannot_be_finished_is_not_left_behind(self):              # F5
         for raised, kind in ((OSError(28, "No space left on device"), "an error"),
