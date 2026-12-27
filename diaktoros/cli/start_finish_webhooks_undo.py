@@ -15,20 +15,29 @@ import shlex
 
 from .. import config, gh, route_rebind
 from . import as_seen, hooks_made, host_lock
+from . import start_finish_webhooks_admin as admins
 from . import common as cli_common
 
 
-def state(lid: str, before: bytes, host: str, now: bytes | None = None) -> str:
+def _with(was: dict, tokens: dict | None) -> dict:
+    """``was``'s token mapping with ``tokens`` (the admin's, when the part mapped one) added."""
+    return {"tokens": {**(was.get("tokens") or {}), **tokens}} if tokens else {}
+
+
+def state(lid: str, before: bytes, host: str, now: bytes | None = None,
+          tokens: dict | None = None) -> str:
     """Where the loop is against the one the part showed: ``"moved"`` (that loop, on webhooks
-    at ``host``, nothing else different), ``"as it was"``, ``"other"`` or ``"unknown"``.
-    ``now``: the loop's bytes already read, for a caller that then binds a change to them."""
+    at ``host``, with ``tokens`` mapped if the part mapped an admin's, nothing else different),
+    ``"as it was"``, ``"other"`` or ``"unknown"``. ``now``: the loop's bytes already read, for
+    a caller that then binds a change to them."""
     try:
         was, now = json.loads(before), json.loads(as_seen.read(lid) if now is None else now)
     except (ValueError, TypeError, OSError, config.ConfigError):
         return "unknown"
     if now == was:
         return "as it was"
-    return "moved" if now == {**was, "host": host, "ingress": "repo-hooks"} else "other"
+    return "moved" if now == {**was, "host": host, "ingress": "repo-hooks",
+                              **_with(was, tokens)} else "other"
 
 
 def _hooks(moved: dict, made: list, admin: str) -> list[str]:
@@ -55,14 +64,15 @@ def _hooks(moved: dict, made: list, admin: str) -> list[str]:
     return left
 
 
-def _unhost(lid: str, seen: bytes, host: str) -> bool:
-    """Take ``host`` back off a loop that had no address: the shown bytes are written back,
-    under the locks, only over exactly that loop with the address added."""
+def _unhost(lid: str, seen: bytes, more: dict) -> bool:
+    """Take back what ``set`` cannot (``more``: the address of a loop that had none, the
+    admin's token mapping): the shown bytes are written back, under the locks, only over
+    exactly that loop with ``more`` added."""
     path, done = config.config_dir() / f"{lid}.json", []
 
     def change() -> int:
         with route_rebind.rebinding({"id": lid}), config.push_policy_lock():
-            if json.loads(path.read_bytes()) == {**json.loads(seen), "host": host}:
+            if json.loads(path.read_bytes()) == {**json.loads(seen), **more}:
                 cli_common._restore_config_locked(path, seen)
                 done.append(True)
         return 0
@@ -71,6 +81,24 @@ def _unhost(lid: str, seen: bytes, host: str) -> bool:
     except (OSError, ValueError, config.ConfigError):
         return False
     return bool(done)
+
+
+def unmoved(lid: str, at: str, saved: tuple | None) -> str:
+    """What is said of a loop the part's ``set`` did not leave moved (``state``), and of the
+    token file this run wrote (``saved``), which no failed run may leave unsaid (#3498).
+
+    As it was: nothing maps the token, so the file is deleted. Anything else: the loop is not
+    the one shown, and may be using the file, so it is left and named."""
+    if at == "as it was":
+        wrong = _unsaved(saved)
+        return ("The loop is as it was; nothing was changed." + (
+            "" if not saved else f" {wrong[0]}." if wrong else
+            " The token this run saved was deleted."))
+    return ("The loop is not the one this part showed you, so nothing more was done here. Look "
+            f"before running anything again: `hermes dk status --loop {lid}`." + (
+                "" if not saved else
+                f" The token this run saved is at {saved[0]} and was left, since the loop may be "
+                f"using it: delete that file if `hermes dk show --loop {lid}` does not name it."))
 
 
 def missed(lid: str) -> str:
@@ -94,29 +122,46 @@ def failed(lid: str, name: str, what: str, left: list[str]) -> int:
     return 1
 
 
-def undo(lid: str, seen: bytes, host: str, made: list, admin: str, verb) -> list[str]:
+def undo(lid: str, seen: bytes, host: str, made: list, admin: str, verb,
+         tokens: dict | None = None, saved: tuple | None = None) -> list[str]:
+    """``tokens``: the admin's token mapping the part added with its move, if it asked for one.
+    ``saved``: ``(file, token)`` when this run wrote that token's file. The mapping is taken
+    back with the move, and only then is the file deleted: while the loop still maps it, for
+    whatever reason, the file stays and is named."""
     was = json.loads(seen)
-    old = was.get("host")
-    left = _hooks({**was, "host": host, "ingress": "repo-hooks"}, made, admin)
+    old, mapped = was.get("host"), _with(was, tokens)
+    left = _hooks({**was, "host": host, "ingress": "repo-hooks", **mapped}, made, admin)
     by_hand = (f"`hermes dk set --loop {lid} " + (f"--host {shlex.quote(old)} " if old else "")
                + "--ingress sweep`")
+    still = [admins.unmapped(lid, login) for login in tokens or {}]
     try:        # one read: the bytes checked as moved are the bytes the `set` is bound to
         now = as_seen.read(lid)
     except (OSError, config.ConfigError):
         now = b""
-    at = state(lid, seen, host, now)
+    at = state(lid, seen, host, now, tokens)
+    if at == "as it was":                   # the move never landed: nothing maps the token
+        return left + _unsaved(saved)
     if at != "moved":
-        if at != "as it was":
-            left.append("the loop is no longer as this part left it, so it was not set back "
-                        f"onto the sweep. Look first (`hermes dk status --loop {lid}`), then: "
-                        f"{by_hand}")
-        return left
+        return [*left, "the loop is no longer as this part left it, so it was not set back "
+                f"onto the sweep. Look first (`hermes dk status --loop {lid}`), then: {by_hand}",
+                *still]
     if verb("set", f"--loop={lid}", *([f"--host={old}"] if old else []), "--ingress=sweep",
             f"{as_seen.FLAG}={as_seen.digest(now)}"):
-        return [*left, f"the loop was not set back onto the sweep: {by_hand}"]
-    if not old and not _unhost(lid, seen, host):
-        left.append(f"the loop is back on the sweep, but the address {host} is still recorded "
-                    f"on it, and it had none: see `hermes dk status --loop {lid}`")
+        return [*left, f"the loop was not set back onto the sweep: {by_hand}", *still]
+    more = {**({} if old else {"host": host}), **mapped}
+    if more and not _unhost(lid, seen, more):
+        if not old:
+            left.append(f"the loop is back on the sweep, but the address {host} is still "
+                        f"recorded on it, and it had none: see `hermes dk status --loop {lid}`")
+        left += still
+    else:
+        left += _unsaved(saved)
     if verb("apply", f"--loop={lid}"):
         left.append(f"its routes were not put back: `hermes dk apply --loop {lid}`")
     return left
+
+
+def _unsaved(saved: tuple | None) -> list[str]:
+    """Delete the token file this run wrote, now that nothing maps it; what stopped that."""
+    wrong = admins.remove(*saved) if saved else ""
+    return [wrong] if wrong else []

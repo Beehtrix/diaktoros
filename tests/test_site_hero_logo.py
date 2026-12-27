@@ -216,6 +216,25 @@ class SiteHeroLogoTests(unittest.TestCase):
             self.assertGreater(clear, 0.5, f"{src} is only {clear:.0%} transparent: a box would show")
             self.assertEqual(corners, [0, 0, 0, 0], f"{src} has opaque corners")
 
+    def test_the_readme_and_the_closing_section_share_one_logo_with_no_box(self):
+        # One file for a light and a dark page, so GitHub's either theme shows no rectangle.
+        logo = "docs/assets/diaktoros-logo.webp"
+        self.assertIn(f'<img src="{logo}"', (ROOT / "README.md").read_text(encoding="utf-8"))
+        hint = re.search(rf'<img src="{logo}" width="(\d+)" height="(\d+)"', self.html)
+        self.assertEqual(webp_header(self.asset(logo)), (*map(int, hint.groups()), True))
+
+    def test_the_icons_are_the_sizes_the_page_says(self):
+        def png(name):                      # width, height and colour type, from the IHDR chunk
+            data = (ROOT / "docs/assets" / name).read_bytes()
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+            return (*struct.unpack(">II", data[16:24]), data[25])
+        for size in (32, 192):
+            self.assertIn(f'sizes="{size}x{size}" href="docs/assets/favicon-{size}.png"', self.html)
+            self.assertEqual(png(f"favicon-{size}.png"), (size, size, 6))       # see-through
+        # A phone paints a see-through icon's background itself, so this one brings its own.
+        self.assertIn('rel="apple-touch-icon" href="docs/assets/apple-touch-icon.png"', self.html)
+        self.assertEqual(png("apple-touch-icon.png"), (180, 180, 2))
+
     def test_logo_heads_the_page_and_links_to_its_top(self):
         header = re.search(r'<header class="site-head" id="top">(.*?)</header>', self.html, re.S)[1]
         self.assertRegex(header, r'<a href="#top"[^>]*>\s*<picture class="mast-logo-wrap">')

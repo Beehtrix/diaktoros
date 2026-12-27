@@ -106,6 +106,34 @@ class Where(Fixture):
         self.assertEqual(rc, 0, out)
         self.assertEqual(landed_during, [False], "another write landed between the check and the write")
 
+    def test_the_token_of_the_account_that_will_manage_its_hooks_goes_with_the_move(self):
+        # The wizard's webhooks part maps an admin's token in the same change as the move (#3378).
+        token = self.file.parent / "boss.pat"
+        token.write_text("ghp_x\n")
+        token.chmod(0o600)
+        rc, out = self.bound("--ingress", "sweep")
+        self.assertEqual(rc, 0, out)
+        before = json.loads(self.file.read_bytes())
+        rc, out = self.bound("--host", THERE, "--ingress", "repo-hooks", "--token", f"boss={token}")
+        self.assertEqual(rc, 0, out)
+        after = json.loads(self.file.read_bytes())
+        self.assertEqual(after, {**before, "host": THERE, "ingress": "repo-hooks",
+                                 "tokens": {**before["tokens"], "boss": str(token)}},
+                         "the move and the mapping, and nothing else")
+        # Bound to the loop that was shown, like the move alone.
+        rc, out = self.bound("--ingress", "sweep", "--token", f"chief={token}", seen=self.shown)
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(json.loads(self.file.read_bytes()), after)
+
+    def test_a_token_alone_is_not_a_bound_change(self):
+        token = self.file.parent / "boss.pat"
+        token.write_text("ghp_x\n")
+        token.chmod(0o600)
+        rc, out = self.bound("--token", f"boss={token}")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("--if-config goes with --adjudicator-profile, or with --host and --ingress", out)
+        self.assertEqual(self.file.read_bytes(), self.shown)
+
     def test_without_the_flag_set_moves_it_as_it_did(self):
         rc, out = self.run_cli([*SET, "--ingress", "sweep"])
         self.assertEqual(rc, 0, out)
@@ -126,7 +154,8 @@ class Refused(Fixture):
                 rc, out = self.bound(*flags)
                 self.assertEqual(rc, 2, out)
                 self.assertIn(said, out)
-                self.assertIn("binds moving where the loop's events arrive (--host, --ingress), alone", out)
+                self.assertIn("binds moving where the loop's events arrive (--host, --ingress, and "
+                              "--token for the account that manages its hooks), alone", out)
                 self.assertEqual(self.file.read_bytes(), self.shown)
         rc, out = self.bound()
         self.assertEqual(rc, 2, out)
