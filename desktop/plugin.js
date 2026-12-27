@@ -1305,10 +1305,10 @@ const SETUP_FINISH = {
   start: 'To be asked about it, run in a terminal:',
   hand: 'The wizard cannot tell this loop from another loop of its repository, so it does not offer it here. hermes dk set and hermes dk triage add them by the loop\u2019s id.' }
 // Webhooks, the step's third part (#3378): shown, with no boxes. The terminal moves the loop,
-// proves it with GitHub's ping and undoes it if that fails; the page gives its command.
+// proves it with GitHub's ping and tries to undo it if that fails; the page gives its command.
 const SETUP_WEBHOOKS_AGAIN = ' --webhook-host https://YOUR-GATEWAY'
 const SETUP_WEBHOOKS = {
-  offer: 'This loop hears of a pull request from the watchdog\u2019s sweep, some minutes after it happens. With webhooks GitHub tells it at once. That takes an address GitHub can reach your Hermes gateway at; without one, the sweep needs none. The terminal sets webhooks up, and undoes it if GitHub\u2019s ping is not answered. This page has no boxes for it.',
+  offer: 'This loop hears of a pull request from the watchdog\u2019s sweep, some minutes after it happens. With webhooks GitHub tells it at once. That takes an address GitHub can reach your Hermes gateway at; without one, the sweep needs none. The terminal sets webhooks up. If GitHub\u2019s ping is not answered, it tries to undo that and lists anything left for you to do. This page has no boxes for it.',
   declined: 'You said no to webhooks for this loop, so the wizard does not ask again by itself. To be asked, run this in a terminal with your gateway\u2019s address in place of https://YOUR-GATEWAY:' }
 // The host's bounds: a profile's name may be as long as a directory's, and is never cut to fit.
 const SETUP_ANSWER_MAX = 200

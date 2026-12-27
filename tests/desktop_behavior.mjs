@@ -4092,7 +4092,7 @@ test('setup: webhooks is shown for a loop the terminal would offer it to, with t
     { id: 'h', repo: 'acme/hooked', ...fixed }]
   h.queries.setup = h.good(setupFixture({ next: 'finish', loops }))
   const text = h.text(h.render('page'))
-  assert.match(text, /o · acme\/only: This loop hears of a pull request from the watchdog\u2019s sweep, some minutes after it happens\. With webhooks GitHub tells it at once\. That takes an address GitHub can reach your Hermes gateway at; without one, the sweep needs none\. The terminal sets webhooks up, and undoes it if GitHub\u2019s ping is not answered\. This page has no boxes for it\. To be asked about it, run in a terminal:/)
+  assert.match(text, /o · acme\/only: This loop hears of a pull request from the watchdog\u2019s sweep, some minutes after it happens\. With webhooks GitHub tells it at once\. That takes an address GitHub can reach your Hermes gateway at; without one, the sweep needs none\. The terminal sets webhooks up\. If GitHub\u2019s ping is not answered, it tries to undo that and lists anything left for you to do\. This page has no boxes for it\. To be asked about it, run in a terminal:/)
   assert.match(text, /b · acme\/both: This loop hears of a pull request .* This page has no boxes for it\. The command above asks about it too\./)
   assert.match(text, /n · acme\/no: You said no to webhooks for this loop, so the wizard does not ask again by itself\. To be asked, run this in a terminal with your gateway\u2019s address in place of https:\/\/YOUR-GATEWAY:/)
   assert.doesNotMatch(text, /acme\/hooked:/)                // on webhooks already, or not offered: no line

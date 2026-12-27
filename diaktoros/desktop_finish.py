@@ -7,9 +7,9 @@ offer one, and whether an answer is an answer are the terminal's (``start_finish
 ``start_declined``, ``wizard_steps``, ``wizard_finish``).
 
 The step's third part, webhooks, is shown and has no boxes (``webhooks``): it changes how the
-loop hears from GitHub and proves it with GitHub's ping, which the terminal does and undoes
-(``cli/start_finish_webhooks``). The page says whether the terminal would offer it to a loop
-and gives the command.
+loop hears from GitHub and proves it with GitHub's ping, which the terminal does and tries
+to undo if that fails (``cli/start_finish_webhooks``). The page says whether the terminal would
+offer it to a loop and gives the command.
 """
 from __future__ import annotations
 
