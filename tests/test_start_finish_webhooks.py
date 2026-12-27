@@ -80,7 +80,7 @@ class Asks(fin.Finish):
     def moved(self, *admin) -> list:
         return [("set", "--loop=widgets", f"--host={THERE}", "--ingress=repo-hooks",
                  f"--if-config={as_seen.digest(SEEN)}"),
-                ("apply", "--loop=widgets", "--hooks", *admin), ("arm", "--loop=widgets", *admin)]
+                ("apply", "--loop=widgets", "--hooks", "--no-form", *admin), ("arm", "--loop=widgets", *admin)]
 
 
 class Moves(Asks):

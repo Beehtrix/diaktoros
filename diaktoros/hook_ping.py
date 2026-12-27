@@ -54,7 +54,7 @@ def fix_line(loop: dict, code: int = 401) -> str:
                 "hook and the route share one fresh secret")
     return (f"check that GitHub can reach your Hermes gateway at the loop's address (`hermes dk "
             f"show --loop {lid}`). To change it: `hermes dk set --loop {lid} --host "
-            f"https://YOUR-GATEWAY`, then `hermes dk apply --loop {lid} --hooks`. Then `hermes dk "
+            f"https://YOUR-GATEWAY`, then `hermes dk apply --loop {lid} --hooks --no-form`. Then `hermes dk "
             f"arm --loop {lid}` pings again")
 
 

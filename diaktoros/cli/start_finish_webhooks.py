@@ -122,7 +122,9 @@ def _steps(lid: str, moved: dict, admin: str, verb, made: list) -> str:
                 f"({', '.join(map(str, taken))}), and this part does not start over one")
     with hooks_made.recording() as ids:
         try:
-            code = verb("apply", f"--loop={lid}", "--hooks", *flag)
+            # --no-form: the settings form may name another address, which a plain apply would
+            # put back, and settings nobody was asked about here (#3508).
+            code = verb("apply", f"--loop={lid}", "--hooks", "--no-form", *flag)
         finally:
             made.take(ids)
     if code or len(made) != len(config.hook_roles(moved)):
