@@ -14,6 +14,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import signal
 import sys
 import unittest
@@ -29,6 +30,12 @@ from diaktoros.gate import shims as gate_shims  # noqa: E402
 
 LOOP_ID, LOOP_FILE = base.LOOP_ID, base.LOOP_FILE
 HANDLER = signal.getsignal(signal.SIGINT)     # as the process started: before any rollback ran
+# A lost response: the hook found is deleted, and the create still said to be unanswered (#3490).
+UNSURE = (r"interrupted while creating hooks: ROLLBACK FAILED: the create of the hook for \S+ got no "
+          r"answer and GitHub may still make it, unless hook (\d+) is it: look for any other hook at "
+          r"that address \(`gh api \S+`\) and delete it; hook \1 appeared while a hook's creation "
+          r"went unanswered\. It may be that hook or someone else's, and was taken to be that hook, "
+          r"to be deleted")
 TAKEN_BACK = ("\ninit interrupted. What it had written was taken back ({}gate shims, routes, "
               "route intent, config); nothing is installed.\n")
 
@@ -120,7 +127,8 @@ class Interrupt(base.Setup):
                 self.assertIn(TAKEN_BACK.format("hooks, " * hooking), out)
                 self.assertIn("Run it again to go on", out)
                 self.assertNotIn("uninstall", out)
-                self.assertNotIn("ROLLBACK FAILED", out)
+                self.assertEqual("ROLLBACK FAILED" in out, " lost" in name, out)
+                self.assertEqual(bool(re.search(UNSURE, out)), " lost" in name, out)
                 self.assert_as_it_was(before, out)
         rc, out = self.setup_cli(*self.flags(*self.ADMIN))
         self.assertEqual((rc, len(self.world()["hooks"])), (0, 2), out)
@@ -204,8 +212,9 @@ class Interrupt(base.Setup):
                         cli_common._install_hooks(loop, t.FIXER)
                 finally:
                     self.assertEqual(self.world()["hooks"], [], name)
-                    self.assertEqual(said.getvalue(), "interrupted while creating hooks: the "
-                                     "ones already created were removed\n")
+                    self.assertRegex(said.getvalue(), rf"\A{UNSURE}\n\Z" if lost else
+                                     r"\Ainterrupted while creating hooks: the ones already "
+                                     r"created were removed\n\Z")
         self.assertEqual(len(cli_common._install_hooks(loop, t.FIXER)), 2)
         t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID, *self.ADMIN]))
 

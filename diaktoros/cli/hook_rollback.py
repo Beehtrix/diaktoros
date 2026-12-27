@@ -32,12 +32,12 @@ def _settle(gave_up, created: list, unsure_urls: set) -> tuple[list, set]:
     return created, unsure_urls
 
 
-def _unanswered(loop: dict, url: str) -> str:
-    """A create GitHub did not answer, with no hook at its address now. That is not proof none
-    will come: GitHub may still act on a request it received. Said, and told to a recording."""
+def _unanswered(loop: dict, url: str, found: list) -> str:
+    """A create GitHub did not answer. Neither an empty address nor a new hook there (one of
+    ``found``, maybe someone else's: #3490) is proof that none will come: GitHub may still act
+    on a request it received. Said, and told to a recording."""
     hooks_made.unresolved(url)
-    return (f"the create of the hook for {url} got no answer and GitHub may still make it: look "
-            f"for a hook at that address (`gh api repos/{loop['repo']}/hooks`) and delete it")
+    return hooks_made.unanswered("hook", loop["repo"], url, found)
 
 
 def take_back(loop: dict, login: str | None, baseline: list, unsure_urls: set, created: list,
@@ -51,13 +51,15 @@ def take_back(loop: dict, login: str | None, baseline: list, unsure_urls: set, c
     one of ``unsure_urls`` that was not there before is taken to be this install's and deleted.
 
     That is a guess: the hook can be someone else's, made at the same address in the same
-    moment. A caller that answers for exactly the hooks it created (``hooks_made``, the
-    wizard's webhooks part, #3487) passes ``guess=False``: such a hook is left and named.
+    moment, so it is said. But it is most likely this install's, and left behind it would post
+    to routes a failed ``init`` takes back, live if that was ``--arm``. A caller that answers
+    for exactly the hooks it created (``hooks_made``, the wizard's webhooks part, #3487) passes
+    ``guess=False``: such a hook is left and named.
 
     ``gave_up``: the ``shield.GaveUp`` of a create that Ctrl-C stopped waiting for
-    (``_settle``). An unanswered create with no hook at its URL now is a failure too
-    (``_unanswered``): an empty listing does not show that none will come."""
-    failures = []
+    (``_settle``). An unanswered create is a failure too, whatever the listing shows
+    (``_unanswered``)."""
+    failures, found = [], []
     try:
         with shielded(), bounded(LIMIT):
             if gave_up is not None:
@@ -66,20 +68,21 @@ def take_back(loop: dict, login: str | None, baseline: list, unsure_urls: set, c
                 known = {hook["id"] for hook in baseline} | set(created)
                 found = [hook for hook in (listing() if unsure_urls else [])
                          if hook["id"] not in known and hook["config"]["url"] in unsure_urls]
-                maybe = [hook["id"] for hook in found]
-                failures += [_unanswered(loop, url) for url in sorted(
-                    unsure_urls - {hook["config"]["url"] for hook in found})]
-                if guess:
-                    created = [*created, *maybe]
-                else:
-                    failures += [
-                        f"hook {number} appeared while a hook's creation went unanswered. It may "
-                        "be that hook or someone else's, so it was left: `gh api -X DELETE "
-                        f"repos/{loop['repo']}/hooks/{number}`" for number in maybe]
             except Stalled:
                 raise
             except Exception as read_exc:
                 failures.append(f"cannot identify newly created hooks: {read_exc}")
+            finally:                # whatever the listing showed, or if it could not be read
+                failures += [_unanswered(loop, url, found) for url in sorted(unsure_urls)]
+            maybe = [hook["id"] for hook in found]
+            failures += [
+                f"hook {number} appeared while a hook's creation went unanswered. It may be that "
+                "hook or someone else's, " + (
+                    "and was taken to be that hook, to be deleted" if guess else
+                    f"so it was left: `gh api -X DELETE repos/{loop['repo']}/hooks/{number}`")
+                for number in maybe]
+            if guess:
+                created = [*created, *maybe]
             for hook_id in created:
                 try:
                     gh.api(loop, f"/repos/{loop['repo']}/hooks/{hook_id}", method="DELETE",
