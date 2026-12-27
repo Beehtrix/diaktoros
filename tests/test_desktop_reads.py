@@ -50,7 +50,7 @@ class ReadRoutes(unittest.TestCase):
         patch = mock.patch.object(run_supervisor, 'production_ledger', return_value=self.db)
         patch.start()
         self.addCleanup(patch.stop)
-        spec = importlib.util.spec_from_file_location('desktop_read_api', ROOT / 'dashboard/plugin_api.py')
+        spec = importlib.util.spec_from_file_location('desktop_read_api', ROOT / 'dashboard/routes.py')
         assert spec is not None and spec.loader is not None
         self.api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.api)

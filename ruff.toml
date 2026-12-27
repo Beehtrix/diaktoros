@@ -18,5 +18,5 @@ select = ["E4", "E7", "E9", "F", "B", "S110", "S112"]
 
 [lint.flake8-bugbear]
 # FastAPI reads a parameter's default to learn where the value comes from; `Body(None)` in a
-# route's signature (dashboard/plugin_api.py) is that, not a mutable default (B008).
+# route's signature (dashboard/routes.py) is that, not a mutable default (B008).
 extend-immutable-calls = ["fastapi.Body"]

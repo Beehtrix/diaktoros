@@ -1297,7 +1297,7 @@ It refreshes every 30–60 seconds. Both halves ship **off**:
    `plugins.enabled` in `config.yaml` and restart the gateway.
 2. **The Desktop half:** turn on **Diaktoros** under **Capabilities → Plugins**.
 
-The backend (`dashboard/plugin_api.py`, mounted at `/api/plugins/diaktoros/` behind the
+The backend (`dashboard/plugin_api.py`, which loads `routes.py` beside it, mounted at `/api/plugins/diaktoros/` behind the
 gateway's own auth) has eleven GET routes: `loops`, `stats`, `now`, `overview`, `pr`, `health`, `settings`, `deps`, `hooks`, `actions` and `records`.
 They read the loop's config, the run ledger and — for `health` — the installation's own files,
 without mutating loop state. `settings` returns the plugin form's schema and effective values plus

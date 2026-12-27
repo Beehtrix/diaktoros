@@ -640,10 +640,10 @@ DASHBOARD_BODY_READS = {"/setup/command", "/setup/profile/plan"}
 
 
 class RouteListing(unittest.TestCase):
-    """Reads dashboard/plugin_api.py as text, so it runs whether or not fastapi is installed."""
+    """Reads dashboard/routes.py as text, so it runs whether or not fastapi is installed."""
 
     def source(self):
-        return (ROOT / "dashboard" / "plugin_api.py").read_text()
+        return (ROOT / "dashboard" / "routes.py").read_text()
 
     def decorators(self):
         return re.findall(r"^@router\.(\w+)\(\s*(?:\"([^\"]*)\")?", self.source(), re.M)
@@ -673,7 +673,7 @@ class RouteListing(unittest.TestCase):
 @unittest.skipUnless(importlib.util.find_spec("fastapi"), "fastapi is not installed here")
 class Routes(unittest.TestCase):
     def setUp(self):
-        spec = importlib.util.spec_from_file_location("hrl_plugin_api", ROOT / "dashboard" / "plugin_api.py")
+        spec = importlib.util.spec_from_file_location("hrl_plugin_api", ROOT / "dashboard" / "routes.py")
         self.api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.api)
 

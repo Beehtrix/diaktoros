@@ -537,7 +537,7 @@ class Records(unittest.TestCase):
         require_records_prereqs(self)
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
-        path = Path(__file__).resolve().parents[1] / 'dashboard/plugin_api.py'
+        path = Path(__file__).resolve().parents[1] / 'dashboard/routes.py'
         spec = importlib.util.spec_from_file_location('records_asgi_api', path)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
@@ -564,7 +564,7 @@ class Records(unittest.TestCase):
 
     def test_route_calls_records_view(self):
         require_records_prereqs(self, ('fastapi',))
-        path = Path(__file__).resolve().parents[1] / 'dashboard/plugin_api.py'
+        path = Path(__file__).resolve().parents[1] / 'dashboard/routes.py'
         spec = importlib.util.spec_from_file_location('records_plugin_api', path)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)

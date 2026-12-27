@@ -440,7 +440,7 @@ class HttpTests(HooksFixture):
         require_hook_prereqs(self)
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
-        path = Path(__file__).resolve().parents[1] / 'dashboard' / 'plugin_api.py'
+        path = Path(__file__).resolve().parents[1] / 'dashboard' / 'routes.py'
         spec = importlib.util.spec_from_file_location('dk_hooks_plugin_api', path)
         assert spec is not None and spec.loader is not None
         api = importlib.util.module_from_spec(spec)

@@ -505,7 +505,7 @@ class Socket(unittest.TestCase):
         from starlette.websockets import WebSocketDisconnect
         import hermes_cli.web_server_chat  # noqa: F401
         root = Path(__file__).resolve().parents[1]
-        spec = importlib.util.spec_from_file_location("dk_events_test_api", root / "dashboard/plugin_api.py")
+        spec = importlib.util.spec_from_file_location("dk_events_test_api", root / "dashboard/routes.py")
         api = importlib.util.module_from_spec(spec)
         with mock.patch.dict(sys.modules, {spec.name: api}):
             spec.loader.exec_module(api)

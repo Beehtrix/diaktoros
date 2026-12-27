@@ -537,7 +537,7 @@ class LedgerExplanations(unittest.TestCase):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         root = pathlib.Path(__file__).resolve().parents[1]
-        spec = importlib.util.spec_from_file_location('hold_explanations_api', root / 'dashboard/plugin_api.py')
+        spec = importlib.util.spec_from_file_location('hold_explanations_api', root / 'dashboard/routes.py')
         assert spec is not None and spec.loader is not None
         api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(api)
