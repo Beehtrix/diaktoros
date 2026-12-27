@@ -412,6 +412,27 @@ class Token(base.World):
         self.assertEqual((self.beside(), self.key.read_text().strip()), ([self.key.name], other),
                          "theirs is back at its name, and nothing is left aside")
 
+    def test_a_file_put_there_after_the_cleanups_identity_check_survives_it(self):       # F6
+        # The race itself: the file is looked at, another takes its name, then the unlink. A
+        # cleanup that stats and unlinks the one name deletes theirs (#3500).
+        other, real_stat, swaps = "ghp_ANOTHERcredentialANOTHERcredential01", os.stat, []
+
+        def swapped_after(path, *args, **kwargs):
+            found = real_stat(path, *args, **kwargs)
+            if kwargs.get("dir_fd") is not None and self.key.name in str(path) and not swaps:
+                swaps.append(path)
+                self.key.unlink(missing_ok=True)
+                self.key.write_text(other + "\n")
+            return found
+        given = self.ask()
+        with mock.patch.object(start_keys.os, "fsync", side_effect=OSError(28, "No space left on device")), \
+                mock.patch.object(start_keys.os, "stat", swapped_after):
+            wrong, wrote = given.save()
+        self.assertEqual(len(swaps), 1, "the swap ran, once")
+        self.assertEqual((wrong, wrote), (f"could not write {self.key}: No space left on device", False))
+        self.assertEqual(self.beside(), [self.key.name], "theirs is there, and nothing is left aside")
+        self.assertEqual(self.key.read_text(), other + "\n", "with its own contents")
+
     def test_a_token_file_that_cannot_be_finished_is_not_left_behind(self):              # F5
         for raised, kind in ((OSError(28, "No space left on device"), "an error"),
                              (KeyboardInterrupt(), "Ctrl-C")):
