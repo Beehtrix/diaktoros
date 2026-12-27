@@ -18,7 +18,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from diaktoros import (config, desktop_api, desktop_finish, desktop_setup, wizard_finish,  # noqa: E402
                        wizard_steps)
 from diaktoros.cli import (start_command, start_declined, start_finish, start_fix_later,  # noqa: E402
-                           start_profile, start_resume,
+                           start_fix_paused, start_profile, start_resume,
                            try_command, try_runtimes)
 
 SECRETS = [ask.key for step in wizard_steps.STEPS for ask in step.asks if ask.secret]
@@ -153,10 +153,13 @@ class Where(unittest.TestCase):
     FIXES = {"id": "g", "repo": "acme/gadgets", "fixers": ["fixer-bot"],
              "seats": {"reviewer": {}, "fixer": {}}, "ingress": "sweep"}
 
-    def view(self, loops=(), kept=None, offered=("acme/widgets",), finishable=(), no=()) -> dict:
+    def view(self, loops=(), kept=None, offered=("acme/widgets",), finishable=(), no=(),
+             paused=()) -> dict:
         """``offered``: the repositories whose loop the terminal would offer its fixer.
         ``finishable``: the (repository, part) pairs it would offer a part of the finish step
-        for, as the one loop of that repository. ``no``: the (loop id, part) pairs told no."""
+        for, as the one loop of that repository. ``no``: the (loop id, part) pairs told no.
+        ``paused``: loop id to its pause flag, for a loop that is not armed (``None``: unread)."""
+        paused = dict(paused)
         def unfinished(repo, part="adjudicator"):
             mine = [loop for loop in loops if loop["repo"] == repo]
             return (mine[0], b"") if (repo, part) in finishable and len(mine) == 1 else None
@@ -165,6 +168,8 @@ class Where(unittest.TestCase):
                 mock.patch.object(start_declined, "has",
                                   side_effect=lambda loop, part: (loop["id"], part) in no), \
                 mock.patch.object(start_resume, "peek", return_value=kept), \
+                mock.patch.object(start_fix_paused, "_paused",
+                                  side_effect=lambda lid: paused.get(lid, False)), \
                 mock.patch.object(config, "sweep_ingress",
                                   side_effect=lambda loop: loop["ingress"] == "sweep"), \
                 mock.patch.object(start_fix_later, "reviewing",
@@ -179,7 +184,9 @@ class Where(unittest.TestCase):
         told = [{k: v for k, v in step.items() if k != "state"} for step in none["steps"]]
         finish = next(step for step in told if step["key"] == "finish")
         self.assertEqual(finish["needs"], wizard_steps.FINISH.needs + "; for label new issues: "
-                         + wizard_finish.TRIAGE.needs)          # both parts, in one step
+                         + wizard_finish.TRIAGE.needs + "; for hear of pull requests at once: "
+                         + wizard_finish.WEBHOOKS.needs)        # every part, in one step
+        self.assertNotIn("webhooks", {ask["part"] for ask in finish["asks"]}, "it has no boxes")
         # The finish step is sent every part's asks, each saying whose it is (for the boxes).
         self.assertEqual([(ask["key"], ask["part"]) for ask in finish["asks"]],
                          [("adjudicator_profile", "adjudicator"), ("triage_profile", "triage"),
@@ -204,7 +211,8 @@ class Where(unittest.TestCase):
                                          "fixer_way": "start",
                                          "fixer_command": "hermes dk start --repo=acme/widgets",
                                          "finish_lacks": [], "finish_declined": [],
-                                         "finish_way": "", "finish_command": ""}])
+                                         "finish_way": "", "finish_command": "",
+                                         "finish_webhooks": "", "finish_webhooks_command": ""}])
         both = self.view([self.FIXES])
         self.assertEqual((both["next"], self.states(both)["try"], self.states(both)["fix"],
                           both["loops"][0]["fixer"], both["loops"][0]["fixer_command"]),
@@ -276,6 +284,56 @@ class Where(unittest.TestCase):
         command = self.finish([odd], finishable=(("acme/it's $(odd)", "adjudicator"),
                                                  ("acme/it's $(odd)", "triage")))[2][0][2]
         self.assertEqual(shlex.split(command), ["hermes", "dk", "start", "--repo=acme/it's $(odd)"])
+
+    def hooks(self, loops, **how) -> tuple:
+        view = self.view(loops, **how)
+        return (view["next"], self.states(view)["finish"],
+                [(loop["finish_way"], loop["finish_webhooks"], loop["finish_webhooks_command"])
+                 for loop in view["loops"]])
+
+    def test_webhooks_is_shown_as_the_terminal_would_offer_it_and_has_no_boxes(self):
+        # #3378 part 3 on the page. Whether a loop is offered webhooks is the terminal's answer
+        # (start_finish.unfinished for the part, the kept no, the pause flag), not a rule here.
+        whole = dict(self.FIXES, adjudicator={"route": "g-breach"}, triage={"route": "g-triage"})
+        swept, start = (("acme/gadgets", "webhooks"),), "hermes dk start --repo=acme/gadgets"
+        self.assertEqual(self.hooks([whole], finishable=swept),
+                         ("finish", "next", [("", "offer", start)]))
+        # Told no: the step is declined, and the command is the flag that asks again, with a
+        # placeholder for the address: the page takes none.
+        no = (("g", "webhooks"),)
+        self.assertEqual(self.hooks([whole], finishable=swept, no=no),
+                         ("", "declined", [("", "declined", start + " --webhook-host https://YOUR-GATEWAY")]))
+        # Not offered: on webhooks already, no fixer, or two loops of the repository (the
+        # terminal's `unfinished` says so), and a loop that is paused or cannot be read as armed.
+        self.assertEqual(self.hooks([whole]), ("", "done", [("", "", "")]))
+        for flag in (True, None):
+            with self.subTest(paused=flag):
+                for told in ((), no):
+                    self.assertEqual(self.hooks([whole], finishable=swept, no=told, paused={"g": flag}),
+                                     ("", "done", [("", "", "")]))
+        # Beside the parts with boxes: one command asks about all of it; a no to the boxed parts
+        # with webhooks still on offer leaves the step next.
+        pairs = (("acme/gadgets", "adjudicator"), ("acme/gadgets", "triage"), *swept)
+        self.assertEqual(self.hooks([self.FIXES], finishable=pairs),
+                         ("finish", "next", [("start", "offer", start)]))
+        boxed_no = (("g", "adjudicator"), ("g", "triage"))
+        self.assertEqual(self.hooks([self.FIXES], finishable=pairs, no=boxed_no),
+                         ("finish", "next", [("declined", "offer", start)]))
+        self.assertEqual(self.hooks([self.FIXES], finishable=pairs, no=(*boxed_no, *no))[:2],
+                         ("", "declined"))
+        # An earlier rung next for another loop: one "next" only.
+        self.assertEqual(self.hooks([whole, self.REVIEWS], finishable=swept)[:2], ("fix", "later"))
+        odd = dict(whole, repo="acme/it's $(odd)")
+        for told in ((), no):
+            command = self.hooks([odd], finishable=(("acme/it's $(odd)", "webhooks"),),
+                                 no=told)[2][0][2]
+            self.assertEqual(shlex.split(command)[:4], ["hermes", "dk", "start", "--repo=acme/it's $(odd)"])
+            self.assertEqual(shlex.split(command)[4:], ["--webhook-host", "https://YOUR-GATEWAY"] if told else [])
+
+    def test_the_flag_that_asks_again_is_the_terminals_and_no_box_is_webhooks(self):
+        self.assertEqual(desktop_finish.WEBHOOKS_AGAIN.split()[0], wizard_finish.WEBHOOKS.asks[0].flag)
+        self.assertNotIn("webhooks", desktop_finish.PARTS)
+        self.assertNotIn("webhook_host", {ask["key"] for ask in desktop_finish.asks()})
 
     SEATS = {"reviewer": {"profile": "critic"}, "fixer": {"profile": "coder"}}
 

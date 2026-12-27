@@ -214,10 +214,24 @@ class Loop(tgs.Base):
         self.assertIn("are not the ones this part created (101, not 101, 102)",
                       hooks._proven("widgets", self.reader, fresh))
 
-    def test_the_desktop_page_does_not_show_the_part_yet(self):
+    def test_the_desktop_page_shows_the_part_as_the_terminal_stands_on_it(self):
+        # The page's answer for this real loop, no fixture between it and the terminal's rules.
+        def stands() -> tuple:
+            where = desktop_finish.where(config.load_id("widgets"))
+            return where["finish_webhooks"], where["finish_webhooks_command"]
+        start = "hermes dk start --repo=acme/widgets"
         self.assertTrue(wizard_finish.lacks(self.loop, "webhooks"))
-        self.assertNotIn("webhooks", desktop_finish.where(self.loop)["finish_lacks"])
-        self.assertIn("webhooks", start_declined.PARTS)
+        self.assertNotIn("webhooks", desktop_finish.where(self.loop)["finish_lacks"], "no boxes")
+        self.assertEqual(stands(), ("offer", start))
+        start_declined.said_no(self.loop, "webhooks")
+        self.assertEqual(stands(), ("declined", start + " --webhook-host https://YOUR-GATEWAY"))
+        start_declined.asked(self.loop, "webhooks")
+        self.assertEqual(self.run_cli(["arm", "--loop", "widgets", "--pause"])[0], 0)
+        self.assertEqual(stands(), ("", ""), "a paused loop is not offered it, here or there")
+        self.assertEqual(self.run_cli(["arm", "--loop", "widgets"])[0], 0)
+        code, out = self.move()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(stands(), ("", ""), "on webhooks: nothing left to offer")
 
 
 class Found(Loop):

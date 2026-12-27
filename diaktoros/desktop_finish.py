@@ -5,6 +5,11 @@ Like the rest of that page it is a guide. It takes no token (this step asks for 
 nothing, and holds no rule of its own: which parts a loop lacks, whether the terminal would
 offer one, and whether an answer is an answer are the terminal's (``start_finish``,
 ``start_declined``, ``wizard_steps``, ``wizard_finish``).
+
+The step's third part, webhooks, is shown and has no boxes (``webhooks``): it changes how the
+loop hears from GitHub and proves it with GitHub's ping, which the terminal does and undoes
+(``cli/start_finish_webhooks``). The page says whether the terminal would offer it to a loop
+and gives the command.
 """
 from __future__ import annotations
 
@@ -19,6 +24,7 @@ TAKEN = ("{name} is {whose} profile. The adjudicator rules between the reviewer 
          "so it runs as neither's")
 DECLINED = ("you said no to this for this loop, so the wizard does not ask again by itself. "
             "Name its profile here and the command will ask")
+WEBHOOKS_AGAIN = "--webhook-host https://YOUR-GATEWAY"     # a no is kept: this asks again
 UNREACHED = ("the wizard does not offer that loop a part of this step: it has all of it, has no "
              "fixer yet, or is one of two loops of its repository")
 
@@ -28,6 +34,22 @@ def asks() -> list[dict]:
     return [{"key": ask.key, "flag": ask.flag, "question": ask.question, "why": ask.why,
              "secret": ask.secret, "optional": ask.optional, "listed": ask.listed, "part": part}
             for part, found in PARTS.items() for ask in found]
+
+
+def webhooks(loop: dict) -> dict:
+    """Whether ``hermes dk start`` would offer ``loop`` webhooks: ``"offer"``; ``"declined"``
+    when it was told no for this loop, with the flag that is asking again, its address a
+    placeholder; ``""`` when it would not: the loop is not on the sweep, has no fixer, is one
+    of two loops of its repository, or is paused or cannot be read as armed (the terminal
+    does not offer a paused loop the part, whose proof would start it)."""
+    from .cli import start_declined, start_finish, start_fix_paused
+    if not start_finish.unfinished(loop["repo"], wizard_finish.WEBHOOKS.key) \
+            or start_fix_paused._paused(loop["id"]) is not False:
+        return {"finish_webhooks": "", "finish_webhooks_command": ""}
+    start = f"hermes dk start --repo={shlex.quote(loop['repo'])}"
+    if start_declined.has(loop, wizard_finish.WEBHOOKS.key):
+        return {"finish_webhooks": "declined", "finish_webhooks_command": f"{start} {WEBHOOKS_AGAIN}"}
+    return {"finish_webhooks": "offer", "finish_webhooks_command": start}
 
 
 def where(loop: dict) -> dict:
@@ -41,7 +63,7 @@ def where(loop: dict) -> dict:
     no boxes whatever was declined (#3452 F1). ``finish_declined`` is told only for a loop it
     can reach, where naming the part's profile is the way to be asked again."""
     from .cli import start_declined, start_finish
-    # The page's own parts: webhooks is the terminal's alone until the page shows it (#3378).
+    # The parts with boxes. Webhooks has none and its own answer (``webhooks``).
     lacks = [part for part in PARTS
              if config.has_fixer(loop) and not (loop.get(part) or {}).get("route")]
     # ``unfinished`` answers only for the one loop of a repository, so its answer is this loop's.
@@ -50,13 +72,17 @@ def where(loop: dict) -> dict:
     way = ("" if not lacks else "hand" if not reached else
            "declined" if kept == lacks else "start")
     return {"finish_lacks": lacks, "finish_declined": kept, "finish_way": way, "finish_command":
-            f"hermes dk start --repo={shlex.quote(loop['repo'])}" if way == "start" else ""}
+            f"hermes dk start --repo={shlex.quote(loop['repo'])}" if way == "start" else "",
+            **webhooks(loop)}
 
 
 def state(loops: list, earlier_next: bool) -> str:
     """The finish step's badge: next only where the terminal would offer a part and no earlier
-    step is next; "declined" when parts are missing only where the person said no."""
-    ways = {loop["finish_way"] for loop in loops if loop["fixer"]}
+    step is next; "declined" when parts are missing only where the person said no. Webhooks
+    counts as a part does: offered, the step is next; told no, declined."""
+    ways = {loop["finish_way"] for loop in loops if loop["fixer"]} | {
+        {"offer": "start", "declined": "declined"}[loop["finish_webhooks"]]
+        for loop in loops if loop["finish_webhooks"]}
     if not any(loop["fixer"] for loop in loops):
         return "later"
     if "start" in ways:
