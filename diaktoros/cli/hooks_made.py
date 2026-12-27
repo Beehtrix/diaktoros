@@ -15,8 +15,8 @@ from .. import gh
 from . import shield
 
 class Made(list):
-    """The IDs of the hooks created; ``unresolved``, the URLs of creates GitHub did not answer
-    that left no hook the cleanup could see: GitHub may still make one there."""
+    """The IDs of the hooks created; ``unresolved``, the URLs of creates GitHub did not answer:
+    it may still make one there, whatever hook is there now."""
 
     def __init__(self, *ids):
         super().__init__(*ids)
@@ -81,3 +81,13 @@ def note(hook_id: int) -> None:
 def unresolved(url: str) -> None:
     for made in _open:
         made.unresolved.append(url)
+
+
+def unanswered(what: str, repo: str, url: str, there: list) -> str:
+    """What is said of a create for ``url`` that GitHub did not answer. Of ``there``, hooks this
+    run has no ID for, one at ``url`` may be it, or someone else's with it still to come."""
+    ids = " or ".join(str(hook["id"]) for hook in there if hook["config"]["url"] == url)
+    return (f"the create of the {what} for {url} got no answer and GitHub may still make it"
+            + (f", unless {what} {ids} is it: look for any other {what}" if ids else
+               f": look for a {what}")
+            + f" at that address (`gh api repos/{repo}/hooks`) and delete it")

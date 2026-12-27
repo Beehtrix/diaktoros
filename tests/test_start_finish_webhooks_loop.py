@@ -348,6 +348,8 @@ class Second(Loop):
                     gh._LAST.status, gh._LAST.error = outcome, "POST failed"
                     return None
             return real(loop, path, method, body, login)
+        self.lands = lambda: self.set_world(hooks=[*self.on_github(), {     # as unanswered_post
+            "id": 77, "active": False, "config": {"url": posts[1]}}])
         return mock.patch.object(gh, "api", api)
 
     def deleted(self) -> list:
@@ -567,6 +569,56 @@ class Second(Loop):
                 self.assertIn(self.UNANSWERED.format("hook"), out)
                 self.assertNotIn("created hooks removed", out)
                 self.assertEqual((self.on_github(), self.deleted()), ([], ["101"]))
+
+    # #3490: another hook at the address does not show that the unanswered create is finished.
+    THOUGH_55 = ("the create of the {0} for {1} got no answer and GitHub may still make it, unless "
+                 "{0} 55 is it: look for any other {0} at that address (`gh api "
+                 "repos/acme/widgets/hooks`) and delete it")
+
+    def test_an_unanswered_create_is_reported_though_another_hook_is_at_its_address(self):
+        for outcome in (None, 502, KeyboardInterrupt):
+            with self.subTest(outcome):
+                self.set_world(hooks=[], calls=[], deliveries={})
+                with self.racing_post(outcome):
+                    code, out = self.move()
+                self.assertEqual(code, "interrupted" if outcome is KeyboardInterrupt else 1, out)
+                self.assertEqual((self.on_github(), self.deleted()), ([self.theirs], ["101"]))
+                self.lands()
+                url = self.on_github()[1]["config"]["url"]
+                self.assertEqual(url, self.theirs["config"]["url"])
+                self.assertIn("ROLLBACK FAILED: " + self.THOUGH_55.format("hook", url), out)
+                self.assertIn("Still to do, in this order:\n   "
+                              + self.THOUGH_55.format("webhook", url), out)
+                self.as_it_was()
+
+    def test_plain_apply_reports_it_too_and_says_which_hook_it_took_for_its_own(self):
+        self.assertEqual(self.run_cli(["set", "--loop", "widgets", "--host", THERE,
+                                       "--ingress", "repo-hooks"])[0], 0)
+        for status in (None, 502):
+            with self.subTest(status):
+                self.set_world(hooks=[], calls=[])
+                with self.racing_post(status):
+                    rc, out = self.run_cli(["apply", "--loop", "widgets", "--hooks"])
+                self.assertNotEqual(rc, 0, out)
+                self.assertEqual((self.on_github(), self.deleted()), ([], ["101", "55"]))
+                self.lands()
+                self.assertIn("ROLLBACK FAILED: " + self.THOUGH_55.format(
+                    "hook", self.on_github()[0]["config"]["url"]), out)
+                self.assertIn("hook 55 appeared while a hook's creation went unanswered. It may be "
+                              "that hook or someone else's, and was taken to be that hook, to be "
+                              "deleted", out)
+                self.assertNotIn("created hooks removed", out)
+
+    def test_an_unanswered_create_is_reported_though_the_cleanup_cannot_list_the_hooks(self):
+        url = "https://gateway.example/webhooks/widgets-fix"
+        for stop in (config.ConfigError("HTTP 502"), shield.Stalled("not finished after 120s")):
+            with self.subTest(stop), hooks_made.recording() as made:
+                said = hook_rollback.take_back(
+                    config.load_id("widgets"), None, [], {url}, [], mock.Mock(side_effect=stop),
+                    guess=False)
+                self.assertIn(f"the create of the hook for {url} " + self.UNANSWERED.format("hook"),
+                              said)
+                self.assertEqual((len(said), made.unresolved), (2, [url]), said)
 
     def test_a_create_github_refused_is_not_an_unanswered_one(self):
         with self.unanswered_post(422):
