@@ -161,5 +161,19 @@ class EveryAgeDecision(unittest.TestCase):
                             "but no adjudicator run is live")
 
 
+class ReachedLongAfterLoading(unittest.TestCase):
+    def test_every_age_decision_holds_when_the_suite_gets_here_late(self):
+        # #3504 review F1: a "1 minute ago" worked out as this file loaded was past the grace once
+        # a full suite took that long to reach it. Both graces are past here, from any load time.
+        real = time.time
+        for late in (watchdog.KICK_AFTER_MIN + 1, 3 * GRACE_MIN):
+            result = unittest.TestResult()
+            with self.subTest(minutes=late), \
+                    mock.patch.object(time, "time", lambda late=late: real() + late * 60):
+                unittest.defaultTestLoader.loadTestsFromTestCase(EveryAgeDecision).run(result)
+                self.assertGreater(result.testsRun, 5)
+                self.assertEqual([(test.id(), text) for test, text in result.failures + result.errors], [])
+
+
 if __name__ == "__main__":
     unittest.main()
