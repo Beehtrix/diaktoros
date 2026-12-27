@@ -475,7 +475,7 @@ class Second(Loop):
             self.assertTrue(finished.wait(20))
         return got, before
 
-    UNANSWERED = ("was given up unanswered and GitHub may still make it: look for a {} at that "
+    UNANSWERED = ("got no answer and GitHub may still make it: look for a {} at that "
                   "address (`gh api repos/acme/widgets/hooks`) and delete it")
 
     def test_a_create_that_finishes_after_the_cleanup_looked_is_reported_not_undone(self):   # F7
@@ -514,7 +514,67 @@ class Second(Loop):
         self.assertEqual(sorted(self.deleted()), ["101", "102"])
         self.assertIn("the ones already created were removed", out)
         self.assertIn(UNDONE, out)
-        self.assertNotIn("given up", out)
+        self.assertNotIn("got no answer", out)
+        self.as_it_was()
+
+    def unanswered_post(self, status):
+        """``gh.api`` whose second hook POST comes back with no usable answer and no Ctrl-C: a
+        timeout or a dropped connection (``None``), or a 5xx. Nothing is on the repository
+        when the cleanup looks; ``self.lands()`` is GitHub acting on the request afterwards."""
+        real, posts = gh.api, []
+
+        def api(loop, path, method="GET", body=None, login=None):
+            if method == "POST" and path.endswith("/hooks"):
+                posts.append(body)
+                if len(posts) == 2:
+                    gh._LAST.status, gh._LAST.error = status, "no answer"
+                    return None
+            return real(loop, path, method, body, login)
+        self.lands = lambda: self.set_world(hooks=[*self.on_github(), {
+            "id": 77, "active": False, "config": {"url": posts[1]["config"]["url"]}}])
+        return mock.patch.object(gh, "api", api)
+
+    def test_a_create_that_timed_out_and_lands_later_was_reported_not_undone(self):         # F8
+        for status in (None, 502):
+            with self.subTest(status):
+                self.set_world(hooks=[], calls=[], deliveries={})
+                with self.unanswered_post(status):
+                    code, out = self.move()
+                self.assertEqual((code, self.on_github()), (1, []), out)
+                self.lands()
+                url = self.on_github()[0]["config"]["url"]
+                self.assertIn(f"ROLLBACK FAILED: the create of the hook for {url} "
+                              + self.UNANSWERED.format("hook"), out)
+                self.assertIn("Webhooks were not set up: `apply --hooks` could not create them.\n"
+                              "Undoing it did not finish. Still to do, in this order:\n   the "
+                              f"create of the webhook for {url} " + self.UNANSWERED.format("webhook"),
+                              out)
+                self.assertNotIn("It was undone", out)
+                self.assertNotIn("created hooks removed", out)
+                self.assertEqual(self.deleted(), ["101"])
+                self.as_it_was()
+
+    def test_under_plain_apply_a_create_that_timed_out_is_reported_too(self):               # F8
+        self.assertEqual(self.run_cli(["set", "--loop", "widgets", "--host", THERE,
+                                       "--ingress", "repo-hooks"])[0], 0)
+        for status in (None, 502):
+            with self.subTest(status):
+                self.set_world(hooks=[], calls=[])
+                with self.unanswered_post(status):
+                    rc, out = self.run_cli(["apply", "--loop", "widgets", "--hooks"])
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("ROLLBACK FAILED: the create of the hook for ", out)
+                self.assertIn(self.UNANSWERED.format("hook"), out)
+                self.assertNotIn("created hooks removed", out)
+                self.assertEqual((self.on_github(), self.deleted()), ([], ["101"]))
+
+    def test_a_create_github_refused_is_not_an_unanswered_one(self):
+        with self.unanswered_post(422):
+            code, out = self.move()
+        self.assertEqual(code, 1, out)
+        self.assertIn("created hooks removed", out)
+        self.assertIn(UNDONE, out)
+        self.assertNotIn("got no answer", out)
         self.as_it_was()
 
     def test_a_create_github_refused_guesses_nothing_for_any_caller(self):

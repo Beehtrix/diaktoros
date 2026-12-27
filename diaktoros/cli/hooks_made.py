@@ -15,8 +15,8 @@ from .. import gh
 from . import shield
 
 class Made(list):
-    """The IDs of the hooks created; ``unresolved``, the URLs of creates that were given up
-    unanswered and not settled by the cleanup: GitHub may still make a hook there."""
+    """The IDs of the hooks created; ``unresolved``, the URLs of creates GitHub did not answer
+    that left no hook the cleanup could see: GitHub may still make one there."""
 
     def __init__(self, *ids):
         super().__init__(*ids)

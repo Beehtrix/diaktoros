@@ -18,24 +18,26 @@ LIMIT = 120.0         # seconds for the whole cleanup: a few GitHub calls, each 
 SETTLE = 8.0          # seconds the cleanup waits for a create that was given up; under GRACE
 
 
-def _settle(loop: dict, gave_up, created: list, unsure_urls: set) -> tuple[list, set, list]:
+def _settle(gave_up, created: list, unsure_urls: set) -> tuple[list, set]:
     """A create that Ctrl-C gave up is still on its way to GitHub. Wait ``SETTLE`` seconds
-    for it: confirmed, its hook is this run's by ID; refused, it made none. Still out, or
-    answered with neither, it is said plainly, and told to a recording (``hooks_made``): the
-    hook may appear after this cleanup has looked, and nothing here would know."""
+    for it: confirmed, its hook is this run's by ID; refused (4xx), it made none. Still out,
+    or answered with neither, its URL stays among the unanswered ones."""
     answered, value = gave_up.pending.result(SETTLE)
     result, status = value if answered else (None, None)
     if isinstance(result, dict) and isinstance(result.get("id"), int):
         hooks_made.note(result["id"])
-        return [*created, result["id"]], unsure_urls - {gave_up.url}, []
+        return [*created, result["id"]], unsure_urls - {gave_up.url}
     if answered and result is None and 400 <= (status or 0) < 500:
-        return created, unsure_urls - {gave_up.url}, []
-    hooks_made.unresolved(gave_up.url)
-    return created, unsure_urls, [
-        f"the create of the hook for {gave_up.url} was given up "
-        + ("with no usable answer" if answered else "unanswered")
-        + f" and GitHub may still make it: look for a hook at that address (`gh api "
-        f"repos/{loop['repo']}/hooks`) and delete it"]
+        return created, unsure_urls - {gave_up.url}
+    return created, unsure_urls
+
+
+def _unanswered(loop: dict, url: str) -> str:
+    """A create GitHub did not answer, with no hook at its address now. That is not proof none
+    will come: GitHub may still act on a request it received. Said, and told to a recording."""
+    hooks_made.unresolved(url)
+    return (f"the create of the hook for {url} got no answer and GitHub may still make it: look "
+            f"for a hook at that address (`gh api repos/{loop['repo']}/hooks`) and delete it")
 
 
 def take_back(loop: dict, login: str | None, baseline: list, unsure_urls: set, created: list,
@@ -53,16 +55,20 @@ def take_back(loop: dict, login: str | None, baseline: list, unsure_urls: set, c
     wizard's webhooks part, #3487) passes ``guess=False``: such a hook is left and named.
 
     ``gave_up``: the ``shield.GaveUp`` of a create that Ctrl-C stopped waiting for
-    (``_settle``)."""
+    (``_settle``). An unanswered create with no hook at its URL now is a failure too
+    (``_unanswered``): an empty listing does not show that none will come."""
     failures = []
     try:
         with shielded(), bounded(LIMIT):
             if gave_up is not None:
-                created, unsure_urls, failures = _settle(loop, gave_up, created, unsure_urls)
+                created, unsure_urls = _settle(gave_up, created, unsure_urls)
             try:
                 known = {hook["id"] for hook in baseline} | set(created)
-                maybe = [hook["id"] for hook in (listing() if unsure_urls else [])
+                found = [hook for hook in (listing() if unsure_urls else [])
                          if hook["id"] not in known and hook["config"]["url"] in unsure_urls]
+                maybe = [hook["id"] for hook in found]
+                failures += [_unanswered(loop, url) for url in sorted(
+                    unsure_urls - {hook["config"]["url"] for hook in found})]
                 if guess:
                     created = [*created, *maybe]
                 else:
