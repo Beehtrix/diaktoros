@@ -46,9 +46,6 @@ def stamp(minutes_ago: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes_ago * 60))
 
 
-OLD, FRESH = stamp(3 * GRACE_MIN), stamp(1)
-
-
 def with_time(record: dict, key: str, value) -> dict:
     return dict(record) if value is MISSING else {**record, key: value}
 
@@ -110,9 +107,11 @@ class EveryAgeDecision(unittest.TestCase):
                 self.assertIn(raised, kind, "an unknown time hid the stall")
                 if says_unreadable:
                     self.assertIn("unreadable", kind, "an unknown time was given an age")
-        self.assertIn(raised, run(OLD))                       # control: a real old time
-        self.assertNotIn("unreadable", run(OLD))
-        self.assertEqual(run(FRESH), "", "a fresh time is within its grace")
+        # Stamped here, not at import: a full suite may reach this test long after it loaded it.
+        old, fresh = stamp(3 * GRACE_MIN), stamp(1)
+        self.assertIn(raised, run(old))                       # control: a real old time
+        self.assertNotIn("unreadable", run(old))
+        self.assertEqual(run(fresh), "", "a fresh time is within its grace")
 
     def test_push_off_wait(self):
         self.check_decision(lambda at: self.stall_kind(at, push_enabled=False),
