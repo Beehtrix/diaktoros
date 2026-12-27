@@ -212,8 +212,9 @@ def declined(args, loop: dict, part: str, what: str, ask) -> None:
     """A no to a part on a later run: kept, and said with the way to be asked again."""
     start_declined.said_no(loop, part)
     args.dk_declined = True
+    value = "PROFILE" if ask.key.endswith("_profile") else "https://YOUR-GATEWAY"
     print(f"   Kept: this loop is not offered {what} again. To be asked: `hermes dk start "
-          f"{ask.flag} PROFILE`.")
+          f"{ask.flag} {value}`.")
 
 
 def _adjudicator(args, repo: str, redact, interactive: bool, settings=None,

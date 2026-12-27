@@ -45,9 +45,17 @@ def _deliveries(loop: dict, hook_id: int, login: str | None) -> tuple[list[dict]
     return data, ""
 
 
-def fix_line(loop: dict) -> str:
-    return (f"`hermes dk uninstall --loop {loop['id']}` then re-run init --hooks, so the "
-            "hook and the route share one fresh secret")
+def fix_line(loop: dict, code: int = 401) -> str:
+    """What to do about a ping answered ``code``: a new secret for an answer about the secret,
+    and the address for any other, which a new secret would not change."""
+    lid = loop["id"]
+    if code in _REJECTED:
+        return (f"`hermes dk uninstall --loop {lid}` then re-run init --hooks, so the "
+                "hook and the route share one fresh secret")
+    return (f"check that GitHub can reach your Hermes gateway at the loop's address (`hermes dk "
+            f"show --loop {lid}`). To change it: `hermes dk set --loop {lid} --host "
+            f"https://YOUR-GATEWAY`, then `hermes dk apply --loop {lid} --hooks`. Then `hermes dk "
+            f"arm --loop {lid}` pings again")
 
 
 def ping(loop: dict, hook_id: int, login: str | None, *, wait: float | None = None,
@@ -80,7 +88,7 @@ def ping(loop: dict, hook_id: int, login: str | None, *, wait: float | None = No
                 return OK, f"✅ hook {hook_id}: ping answered HTTP {code} — signature accepted"
             reason = _REJECTED.get(code, "the gateway did not accept the delivery")
             return REJECTED, (f"❌ hook {hook_id}: ping answered HTTP {code} — {reason}\n"
-                              f"  fix: {fix_line(loop)}")
+                              f"  fix: {fix_line(loop, code)}")
         if clock() >= deadline:
             return SILENT, (f"⚠️ hook {hook_id}: no ping delivery seen within {wait:g}s — nothing "
                             "proven yet; look again with `hermes dk doctor --loop "

@@ -469,7 +469,7 @@ class Kept(Asks):
         self.assertEqual((code, self.setups), (0, []), out)
         self.assertEqual(self.asked()[1:], [MORE, fin.REVIEW_Q])
         self.assertIn("Kept: this loop is not offered webhooks again. To be asked: `hermes dk "
-                      "start --webhook-host PROFILE`.", out)
+                      "start --webhook-host https://YOUR-GATEWAY`.", out)
         self.assertTrue(start_declined.has(LOOP, "webhooks"))
         self.prompts.clear()
         code, out = self.start(typed=["acme/widgets", fin.fix.TOKEN, "7", "n"])

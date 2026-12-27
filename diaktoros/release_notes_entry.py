@@ -91,7 +91,7 @@ def _first_line(body: str) -> str:
 
 
 def _number(digits: str) -> int | None:
-    """A reference's number, or None when its value has over nine digits: that names no pull
+    r"""A reference's number, or None when its value has over nine digits: that names no pull
     request, and ``int()`` refuses over 4,300 digits, which aborted a whole draft (#3270 review
     F1). Leading zeroes are not digits of the value: ``#0001`` is #1, as it always was, in any
     script ``\d`` matches, as ``int()`` read them (F2)."""

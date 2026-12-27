@@ -125,12 +125,11 @@ def _hook_editor_line(loop: dict, token_login: str | None, armed: bool, dry_run:
             f"{cli_common.hook_write_need(loop, token_login)}")
 
 
-def _shared_job_present() -> bool:
-    """Is the one shared watchdog job already scheduled? (idempotent init.)"""
+def _shared_job() -> dict | None:
+    """The one shared watchdog job, when it is already scheduled (idempotent init)."""
     jobs, _ = cli_common._cron_jobs({"id": ""})
-    if jobs is None:
-        return False
-    return any(str(job.get("name") or "").strip() in SHARED_JOB_NAMES for job in jobs)
+    return next((job for job in jobs or []
+                 if str(job.get("name") or "").strip() in SHARED_JOB_NAMES), None)
 
 
 def _remove_legacy_jobs(loop: dict) -> list[str]:
@@ -181,8 +180,10 @@ def _install_schedule(loop: dict, schedule: str, deliver: str) -> tuple[list[str
     fallback command is shell-quoted — the job name has spaces — so it can be pasted as printed.
     """
     shim = cli_common._write_watchdog_shim()
-    if _shared_job_present():
-        lines = [f"watchdog already scheduled (shared job, deliver={deliver})", f"shim: {shim}"]
+    job = _shared_job()
+    if job is not None:                   # where it delivers is its own, not what was asked here
+        to = f", deliver={job['deliver']}" if job.get("deliver") else ""
+        lines = [f"watchdog already scheduled (shared job{to})", f"shim: {shim}"]
         lines.extend(_remove_legacy_jobs(loop))
         return lines, True
     hermes = cli_common._hermes_bin() or "hermes"
