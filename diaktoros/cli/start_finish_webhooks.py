@@ -204,7 +204,7 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
           later: bool = False) -> int | None:
     """``None`` when there is no loop here on the sweep to move, nobody to ask, the loop is
     paused, or (on a later run) a no. Else 0 when the person declines or the webhooks are in
-    place and proven, 2 when it could not start, 1 when it failed and was undone."""
+    place and proven, 2 when it could not start, 1 when it failed."""
     found = start_finish.unfinished(repo, STEP.key) if interactive else None
     if not found:
         return None
@@ -241,10 +241,11 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
     listening, how = hook_checks.gateway_reachable(host)
     print(f"\n   This moves the loop on {name} onto webhooks: its address becomes {host}, "
           f"{_line(redact, admin)} creates the loop's webhooks on the repository, and GitHub "
-          "pings each one. If a ping is not answered, all of it is undone and the loop stays "
-          "on the sweep. " + ("" if listening else
-                              f"From this host nothing answers at that address ({how}); it may "
-                              "still answer GitHub, and the ping is what finds out. "))
+          "pings each one. If a ping is not answered, the wizard tries to undo all of it and "
+          "put the loop back on the sweep, and lists anything left for you to do. "
+          + ("" if listening else
+             f"From this host nothing answers at that address ({how}); it may "
+             "still answer GitHub, and the ping is what finds out. "))
     if not _yes("Move the loop onto webhooks?"):
         return _stop(loop['repo'])
     return _move(args, loop, seen, host, admin, name)

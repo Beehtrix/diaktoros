@@ -104,7 +104,8 @@ class Moves(Asks):
             self.assertLess(out.index(said), out.index("\nHear of pull requests at once\n"))
         shown = (f"This moves the loop on acme/widgets onto webhooks: its address becomes {THERE}, "
                  "owner creates the loop's webhooks on the repository, and GitHub pings each one. "
-                 "If a ping is not answered, all of it is undone and the loop stays on the sweep. \n")
+                 "If a ping is not answered, the wizard tries to undo all of it and put the loop "
+                 "back on the sweep, and lists anything left for you to do. \n")
         self.assertIn(shown, out)
         self.assertNotIn("From this host nothing answers", out)
 
