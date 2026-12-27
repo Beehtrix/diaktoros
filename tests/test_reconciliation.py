@@ -141,7 +141,8 @@ def main():
     def partial_create(loop, path, method='GET', body=None, login=None):
         if method == 'POST':
             if created:
-                return None
+                gh._LAST.status = 422   # GitHub refused it. With no answer at all the cleanup
+                return None             # could not say none was made, and says so (#3487).
             created[100] = body['config']['url']
             return {'id': 100}
         if method == 'DELETE':

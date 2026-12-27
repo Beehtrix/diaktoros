@@ -84,8 +84,9 @@ class Interrupt(base.Setup):
         self.assertEqual((LOOP_FILE.exists(), install_marker.state(LOOP_ID)), (False, ""))
 
     def posting(self, stop_at: int, lose_response: bool = False):
-        """``gh.api`` with Ctrl-C at the ``stop_at``-th hook POST: before it is sent, or (a
-        response that never arrived) after GitHub has made the hook."""
+        """``gh.api`` with Ctrl-C at the ``stop_at``-th hook POST. It is a real signal: the
+        create holds it until the POST has answered, so that hook's ID is known (#3487). Or, a
+        response that never arrived: GitHub has made the hook and the call ends without it."""
         real, posts = gh.api, []
 
         def api(loop, path, *args, **kwargs):
@@ -94,7 +95,8 @@ class Interrupt(base.Setup):
                 if len(posts) == stop_at:
                     if lose_response:
                         real(loop, path, *args, **kwargs)
-                    raise KeyboardInterrupt
+                        raise KeyboardInterrupt
+                    signal.raise_signal(signal.SIGINT)
             return real(loop, path, *args, **kwargs)
         return patch.object(gh, "api", api)
 

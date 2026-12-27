@@ -11,27 +11,71 @@ It does not import ``cli.common``, which uses it: the caller passes its own hook
 from __future__ import annotations
 
 from .. import config, gh
+from . import hooks_made
 from .shield import Stalled, bounded, shielded
 
 LIMIT = 120.0         # seconds for the whole cleanup: a few GitHub calls, each with a timeout
+SETTLE = 8.0          # seconds the cleanup waits for a create that was given up; under GRACE
 
 
-def take_back(loop: dict, login: str | None, baseline: list, target_urls: set, created: list,
-              listing) -> list[str]:
+def _settle(gave_up, created: list, unsure_urls: set) -> tuple[list, set]:
+    """A create that Ctrl-C gave up is still on its way to GitHub. Wait ``SETTLE`` seconds
+    for it: confirmed, its hook is this run's by ID; refused (4xx), it made none. Still out,
+    or answered with neither, its URL stays among the unanswered ones."""
+    answered, value = gave_up.pending.result(SETTLE)
+    result, status = value if answered else (None, None)
+    if isinstance(result, dict) and isinstance(result.get("id"), int):
+        hooks_made.note(result["id"])
+        return [*created, result["id"]], unsure_urls - {gave_up.url}
+    if answered and result is None and 400 <= (status or 0) < 500:
+        return created, unsure_urls - {gave_up.url}
+    return created, unsure_urls
+
+
+def _unanswered(loop: dict, url: str) -> str:
+    """A create GitHub did not answer, with no hook at its address now. That is not proof none
+    will come: GitHub may still act on a request it received. Said, and told to a recording."""
+    hooks_made.unresolved(url)
+    return (f"the create of the hook for {url} got no answer and GitHub may still make it: look "
+            f"for a hook at that address (`gh api repos/{loop['repo']}/hooks`) and delete it")
+
+
+def take_back(loop: dict, login: str | None, baseline: list, unsure_urls: set, created: list,
+              listing, guess: bool = True, gave_up=None) -> list[str]:
     """Delete the hooks made since ``baseline``; what could not be undone, as lines.
 
     ``created`` is the ids GitHub confirmed. A POST whose response was lost may still have made
-    a hook, and Ctrl-C in the middle of one leaves exactly that, so ``listing()`` (the repo's
-    hooks now) is compared with ``baseline`` too: a hook at one of ``target_urls`` that was not
-    there before is this install's."""
+    a hook, and Ctrl-C in the middle of one leaves exactly that. ``unsure_urls`` is the URL of
+    such a POST (empty when every POST was answered, a refusal included: then only ``created``
+    is deleted). ``listing()`` (the repo's hooks now) is compared with ``baseline``: a hook at
+    one of ``unsure_urls`` that was not there before is taken to be this install's and deleted.
+
+    That is a guess: the hook can be someone else's, made at the same address in the same
+    moment. A caller that answers for exactly the hooks it created (``hooks_made``, the
+    wizard's webhooks part, #3487) passes ``guess=False``: such a hook is left and named.
+
+    ``gave_up``: the ``shield.GaveUp`` of a create that Ctrl-C stopped waiting for
+    (``_settle``). An unanswered create with no hook at its URL now is a failure too
+    (``_unanswered``): an empty listing does not show that none will come."""
     failures = []
     try:
         with shielded(), bounded(LIMIT):
+            if gave_up is not None:
+                created, unsure_urls = _settle(gave_up, created, unsure_urls)
             try:
-                known = {hook["id"] for hook in baseline}
-                created = list(set(created) | {
-                    hook["id"] for hook in listing()
-                    if hook["id"] not in known and hook["config"]["url"] in target_urls})
+                known = {hook["id"] for hook in baseline} | set(created)
+                found = [hook for hook in (listing() if unsure_urls else [])
+                         if hook["id"] not in known and hook["config"]["url"] in unsure_urls]
+                maybe = [hook["id"] for hook in found]
+                failures += [_unanswered(loop, url) for url in sorted(
+                    unsure_urls - {hook["config"]["url"] for hook in found})]
+                if guess:
+                    created = [*created, *maybe]
+                else:
+                    failures += [
+                        f"hook {number} appeared while a hook's creation went unanswered. It may "
+                        "be that hook or someone else's, so it was left: `gh api -X DELETE "
+                        f"repos/{loop['repo']}/hooks/{number}`" for number in maybe]
             except Stalled:
                 raise
             except Exception as read_exc:
