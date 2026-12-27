@@ -18,3 +18,7 @@ state directly rather than trusting any announcement.
 """
 
 __version__ = "0.7.0"
+
+import time as _time  # noqa: E402
+
+LOADED_AT = _time.time()       # when this process loaded the package (dashboard/plugin_api.py, #3505)

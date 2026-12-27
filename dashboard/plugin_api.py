@@ -26,7 +26,40 @@ if str(_ROOT) not in sys.path:          # Hermes imports this file by path, not 
 
 from fastapi import APIRouter, Body, HTTPException, Request, WebSocket  # noqa: E402
 
-from diaktoros import desktop_api, desktop_events, desktop_setup, profile_setup  # noqa: E402
+
+
+def _take_outdated() -> dict:
+    """The ``diaktoros`` modules this process loaded before the plugin's files last changed, taken
+    out of ``sys.modules``; empty when what is loaded is what is on disk.
+
+    After an update Hermes imports this file again in the running dashboard. It drops the modules
+    it loaded itself, not the package they import, so new code met old modules: an error at best,
+    and otherwise an API made of two versions (#3505). A file's ctime is when it was put there,
+    whatever its mtime says. A package with no ``LOADED_AT`` is from before it: outdated."""
+    package = sys.modules.get("diaktoros")
+    folder = _ROOT / "diaktoros"
+    origin = getattr(package, "__file__", None)
+    if not origin or pathlib.Path(origin).resolve().parent != folder:
+        return {}                       # not loaded, or another copy's: not this file's to drop
+    loaded = getattr(package, "LOADED_AT", 0.0)
+    if all(path.stat().st_ctime <= loaded for path in folder.rglob("*.py")):
+        return {}
+    return {name: sys.modules.pop(name) for name in list(sys.modules)
+            if name == "diaktoros" or name.startswith("diaktoros.")}
+
+
+_outdated = _take_outdated()
+try:
+    from diaktoros import desktop_api, desktop_events, desktop_setup, profile_setup  # noqa: E402
+except BaseException:
+    # Hermes keeps the previous routes serving: give them back the modules they were built on.
+    if _outdated:
+        for _name in [name for name in sys.modules
+                      if name == "diaktoros" or name.startswith("diaktoros.")]:
+            del sys.modules[_name]
+        sys.modules.update(_outdated)
+    raise
+del _outdated
 
 router = APIRouter()
 
