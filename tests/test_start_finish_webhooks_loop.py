@@ -22,7 +22,8 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_gate_shims as tgs  # noqa: E402
 from diaktoros import config, desktop_finish, gh, hook_ping, wizard_finish  # noqa: E402
-from diaktoros.cli import as_seen, hooks_made, setup_command, shield  # noqa: E402
+from diaktoros.cli import as_seen, hook_rollback, hooks_made  # noqa: E402
+from diaktoros.cli import common as cli_common, setup_command, shield  # noqa: E402
 from diaktoros.cli import start_declined, start_finish  # noqa: E402
 from diaktoros.cli import start_finish_webhooks as hooks  # noqa: E402
 from diaktoros.cli import start_finish_webhooks_undo as undo  # noqa: E402
@@ -442,6 +443,80 @@ class Second(Loop):
             self.run_cli(["apply", "--loop", "widgets", "--hooks"])
         self.assertEqual((self.on_github(), sorted(self.deleted())), ([], ["101", "102"]))
 
+    def stalled_post(self, release: threading.Event, finished: threading.Event):
+        """``gh.api`` whose second hook POST hangs on its way to GitHub until ``release``, with
+        a Ctrl-C while it hangs. It reaches GitHub, and makes its hook, only after that."""
+        real, posts = gh.api, []
+
+        def api(loop, path, method="GET", body=None, login=None):
+            if method == "POST" and path.endswith("/hooks"):
+                posts.append(path)
+                if len(posts) == 2:
+                    signal.raise_signal(signal.SIGINT)
+                    release.wait(30)
+                    try:
+                        return real(loop, path, method, body, login)
+                    finally:
+                        finished.set()
+            return real(loop, path, method, body, login)
+        return mock.patch.object(gh, "api", api)
+
+    def given_up(self, run, settle: float, release_after: float | None):
+        """``run`` with the second create given up on Ctrl-C (grace zero). The create is let
+        through ``release_after`` seconds in, or only once ``run`` is over."""
+        release, finished = threading.Event(), threading.Event()
+        if release_after is not None:
+            threading.Timer(release_after, release.set).start()
+        with self.stalled_post(release, finished), mock.patch.object(shield, "GRACE", 0.0), \
+                mock.patch.object(hook_rollback, "SETTLE", settle):
+            got = run()
+            before = self.on_github()               # what the cleanup could see
+            release.set()
+            self.assertTrue(finished.wait(20))
+        return got, before
+
+    UNANSWERED = ("was given up unanswered and GitHub may still make it: look for a {} at that "
+                  "address (`gh api repos/acme/widgets/hooks`) and delete it")
+
+    def test_a_create_that_finishes_after_the_cleanup_looked_is_reported_not_undone(self):   # F7
+        (code, out), before = self.given_up(self.move, 0.2, None)
+        self.assertEqual(code, "interrupted", out)
+        self.assertEqual(before, [], "nothing there when the cleanup looked")
+        self.assertEqual(len(self.on_github()), 1, "and then GitHub made it")
+        url = self.on_github()[0]["config"]["url"]
+        self.assertIn(f"ROLLBACK FAILED: the create of the hook for {url} "
+                      + self.UNANSWERED.format("hook"), out)
+        self.assertIn(f"Undoing it did not finish. Still to do, in this order:\n   the create of "
+                      f"the webhook for {url} " + self.UNANSWERED.format("webhook"), out)
+        self.assertNotIn("It was undone", out)
+        self.assertNotIn("the ones already created were removed", out)
+        self.assertEqual(self.deleted(), ["101"])
+        self.as_it_was()
+
+    def test_under_plain_apply_such_a_create_is_reported_too(self):                         # F7
+        self.assertEqual(self.run_cli(["set", "--loop", "widgets", "--host", THERE,
+                                       "--ingress", "repo-hooks"])[0], 0)
+        said = io.StringIO()
+
+        def apply():
+            with redirect_stdout(said), self.assertRaises(KeyboardInterrupt):
+                cli_common._install_hooks(config.load_id("widgets"), None)
+        self.given_up(apply, 0.2, None)
+        self.assertIn("interrupted while creating hooks: ROLLBACK FAILED: the create of the hook "
+                      "for ", said.getvalue())
+        self.assertIn(self.UNANSWERED.format("hook"), said.getvalue())
+        self.assertEqual(len(self.on_github()), 1, "made after the cleanup looked")
+
+    def test_a_given_up_create_that_answers_while_the_cleanup_waits_is_deleted_by_its_id(self):
+        (code, out), before = self.given_up(self.move, 15.0, 0.4)
+        self.assertEqual(code, "interrupted", out)
+        self.assertEqual((before, self.on_github()), ([], []))
+        self.assertEqual(sorted(self.deleted()), ["101", "102"])
+        self.assertIn("the ones already created were removed", out)
+        self.assertIn(UNDONE, out)
+        self.assertNotIn("given up", out)
+        self.as_it_was()
+
     def test_a_create_github_refused_guesses_nothing_for_any_caller(self):
         for argv in (["set", "--loop", "widgets", "--host", THERE, "--ingress", "repo-hooks"],):
             self.assertEqual(self.run_cli(argv)[0], 0)
@@ -514,21 +589,38 @@ class Shield(unittest.TestCase):
             got = shield.awaited(call, held, grace=30)
         self.assertEqual(got, "answer")
 
-    def test_a_stalled_call_is_given_up_on_ctrl_c_past_the_grace_and_its_answer_refused(self):
-        release, done = threading.Event(), threading.Event()
-
-        def stalled():
-            try:
-                release.wait(20)
-                return "too late"
-            finally:
-                done.set()
+    def test_a_stalled_call_is_given_up_on_ctrl_c_past_the_grace_and_its_answer_is_kept(self):
+        release = threading.Event()
         held = shield.Held()
         held.came = True
-        with self.assertRaises(KeyboardInterrupt), mock.patch.object(shield, "GRACE", 0.0):
-            shield.awaited(stalled, held)
+        with self.assertRaises(shield.GaveUp) as gave_up, mock.patch.object(shield, "GRACE", 0.0):
+            shield.awaited(lambda: release.wait(20) and "late", held)
+        self.assertIsInstance(gave_up.exception, KeyboardInterrupt)
+        pending = gave_up.exception.pending
+        self.assertEqual(pending.result(0.1), (False, None), "still out")
         release.set()
-        self.assertTrue(done.wait(5))
+        self.assertEqual(pending.result(5), (True, "late"), "the call went on, and its answer is here")
+
+    def test_giving_up_leaves_deferred_as_one_interrupt_that_still_carries_the_call(self):
+        release = threading.Event()
+        with self.assertRaises(shield.GaveUp) as gave_up, shield.deferred() as held:
+            held.came = True
+            shield.awaited(lambda: release.wait(20), held, grace=0)
+        release.set()
+        self.assertTrue(gave_up.exception.pending.result(5)[0])
+
+    def test_a_given_up_call_that_raised_counts_as_not_answered(self):
+        release, held = threading.Event(), shield.Held()
+        held.came = True
+
+        def call():
+            release.wait(20)
+            raise ValueError("no answer")
+        with self.assertRaises(shield.GaveUp) as gave_up:
+            shield.awaited(call, held, grace=0)
+        release.set()
+        gave_up.exception.pending._worker.join(5)
+        self.assertEqual(gave_up.exception.pending.result(0), (False, None))
 
     def test_a_stalled_call_is_not_given_up_without_a_ctrl_c_or_before_the_grace(self):
         for held_came, grace in ((False, 0.0), (True, 30.0)):

@@ -123,12 +123,40 @@ def deferred():
     except ValueError:
         yield held
         return
+    leaving = False
     try:
         yield held
+    except KeyboardInterrupt:
+        leaving = True                  # already on its way out (``GaveUp``): not a second one
+        raise
     finally:
         signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
-        if held.came:
+        if held.came and not leaving:
             raise KeyboardInterrupt
+
+
+class Pending:
+    """A call ``awaited`` stopped waiting for. It is still running: nothing can stop a request
+    that is already on its way, and its answer is kept for whoever cleans up."""
+
+    def __init__(self, worker, box, lock):
+        self._worker, self._box, self._lock = worker, box, lock
+
+    def result(self, seconds: float) -> tuple:
+        """``(True, the call's result)`` if it has answered within ``seconds`` more, else
+        ``(False, None)``. A call that raised counts as not answered."""
+        self._worker.join(max(seconds, 0))
+        with self._lock:
+            fine, value = self._box[0] if self._box else (False, None)
+        return (True, value) if fine else (False, None)
+
+
+class GaveUp(KeyboardInterrupt):
+    """Ctrl-C gave up a call that had not answered. ``pending`` is that call."""
+
+    def __init__(self, pending: Pending):
+        super().__init__()
+        self.pending = pending
 
 
 def awaited(call, held: Held, grace: float | None = None):
@@ -138,9 +166,10 @@ def awaited(call, held: Held, grace: float | None = None):
     The call runs on a thread of its own (with this one's context), so no signal lands in it or
     between its return and the caller having the result. This thread only waits. A Ctrl-C
     (``held.came``) with the call still out after ``grace`` seconds gives the call up, as
-    ``KeyboardInterrupt``: from then on its answer is refused, so "it answered" and "it was
-    given up" cannot both be true. What the call raises is raised here."""
-    box, lock, gone = [], threading.Lock(), []
+    ``GaveUp`` (a ``KeyboardInterrupt``). Giving up is only this thread no longer waiting: the
+    call goes on, may still do what it was asked, and its answer stays with ``GaveUp.pending``
+    for the cleanup to wait on or report. What the call raises is raised here."""
+    box, lock = [], threading.Lock()
     context = contextvars.copy_context()
 
     def run():
@@ -149,8 +178,7 @@ def awaited(call, held: Held, grace: float | None = None):
         except BaseException as exc:    # Ctrl-C raised in it by a test, a guard: the caller's
             out = (False, exc)
         with lock:
-            if not gone:
-                box.append(out)
+            box.append(out)
     worker, started = threading.Thread(target=run, daemon=True), time.monotonic()
     worker.start()
     while True:
@@ -159,8 +187,7 @@ def awaited(call, held: Held, grace: float | None = None):
             if box:
                 break
             if held.came and time.monotonic() - started >= (GRACE if grace is None else grace):
-                gone.append(True)
-                raise KeyboardInterrupt
+                raise GaveUp(Pending(worker, box, lock))
     fine, value = box[0]
     if not fine:
         raise value

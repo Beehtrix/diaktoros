@@ -14,12 +14,25 @@ import contextlib
 from .. import gh
 from . import shield
 
-_open: list[list[int]] = []
+class Made(list):
+    """The IDs of the hooks created; ``unresolved``, the URLs of creates that were given up
+    unanswered and not settled by the cleanup: GitHub may still make a hook there."""
+
+    def __init__(self, *ids):
+        super().__init__(*ids)
+        self.unresolved: list[str] = []
+
+    def take(self, other: Made) -> None:
+        self.extend(other)
+        self.unresolved += other.unresolved
+
+
+_open: list[Made] = []
 
 
 @contextlib.contextmanager
 def recording():
-    made: list[int] = []
+    made = Made()
     _open.append(made)
     try:
         yield made
@@ -34,13 +47,18 @@ def post(loop: dict, body: dict, login: str | None, created: list, unsure: set) 
 
     A Ctrl-C cannot come between GitHub's answer and that bookkeeping, however long the POST
     took (``shield.deferred`` and ``awaited``): it is delivered after, or, with the POST still
-    out after the shield's grace, it gives the POST up, and that is the unanswered case."""
+    out after the shield's grace, it gives the POST up (``shield.GaveUp``, which leaves here
+    carrying the hook's ``url``). The POST itself goes on, and ``hook_rollback`` settles it."""
     url = body["config"]["url"]
     unsure.add(url)
     with shield.deferred() as held:
-        result, status = shield.awaited(lambda: (gh.api(
-            loop, f"/repos/{loop['repo']}/hooks", method="POST", body=body, login=login),
-            gh.last_status()), held)
+        try:
+            result, status = shield.awaited(lambda: (gh.api(
+                loop, f"/repos/{loop['repo']}/hooks", method="POST", body=body, login=login),
+                gh.last_status()), held)
+        except shield.GaveUp as gave_up:
+            gave_up.url = url
+            raise
         made = isinstance(result, dict) and isinstance(result.get("id"), int)
         if made:
             created.append(result["id"])
@@ -58,3 +76,8 @@ def tracked() -> bool:
 def note(hook_id: int) -> None:
     for made in _open:
         made.append(hook_id)
+
+
+def unresolved(url: str) -> None:
+    for made in _open:
+        made.unresolved.append(url)

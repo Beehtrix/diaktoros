@@ -486,7 +486,7 @@ def _create_hooks(loop: dict, token_login: str | None, active: bool, hooks: list
         failures = hook_rollback.take_back(
             loop, token_login or loop.get("read_token"), baseline, unsure, created,
             lambda: _hook_listing(loop, token_login, require_active=False),
-            guess=not hooks_made.tracked())
+            guess=not hooks_made.tracked(), gave_up=exc if hasattr(exc, "pending") else None)
         if isinstance(exc, KeyboardInterrupt):
             print("interrupted while creating hooks: " + (
                 "ROLLBACK FAILED: " + "; ".join(failures) if failures

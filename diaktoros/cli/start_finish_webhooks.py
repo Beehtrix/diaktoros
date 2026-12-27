@@ -146,7 +146,7 @@ def _steps(lid: str, moved: dict, admin: str, verb, made: list) -> str:
         try:
             code = verb("apply", f"--loop={lid}", "--hooks", *flag)
         finally:
-            made.extend(ids)
+            made.take(ids)
     if code or len(made) != len(config.hook_roles(moved)):
         return ("`apply --hooks` could not create them" if code else
                 "`apply --hooks` did not create every webhook itself: one for the loop's routes "
@@ -162,7 +162,8 @@ def _steps(lid: str, moved: dict, admin: str, verb, made: list) -> str:
 
 def _move(args, loop: dict, seen: bytes, host: str, admin: str, name: str) -> int:
     from . import setup_command
-    lid, verb, made, old = loop["id"], setup_command._verb, [], json.loads(seen).get("host")
+    lid, verb, old = loop["id"], setup_command._verb, json.loads(seen).get("host")
+    made = hooks_made.Made()
     look = ("The loop is not the one this part showed you, so nothing more was done here. Look "
             f"before running anything again: `hermes dk status --loop {lid}`.")
 

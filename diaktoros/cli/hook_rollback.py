@@ -11,13 +11,35 @@ It does not import ``cli.common``, which uses it: the caller passes its own hook
 from __future__ import annotations
 
 from .. import config, gh
+from . import hooks_made
 from .shield import Stalled, bounded, shielded
 
 LIMIT = 120.0         # seconds for the whole cleanup: a few GitHub calls, each with a timeout
+SETTLE = 8.0          # seconds the cleanup waits for a create that was given up; under GRACE
+
+
+def _settle(loop: dict, gave_up, created: list, unsure_urls: set) -> tuple[list, set, list]:
+    """A create that Ctrl-C gave up is still on its way to GitHub. Wait ``SETTLE`` seconds
+    for it: confirmed, its hook is this run's by ID; refused, it made none. Still out, or
+    answered with neither, it is said plainly, and told to a recording (``hooks_made``): the
+    hook may appear after this cleanup has looked, and nothing here would know."""
+    answered, value = gave_up.pending.result(SETTLE)
+    result, status = value if answered else (None, None)
+    if isinstance(result, dict) and isinstance(result.get("id"), int):
+        hooks_made.note(result["id"])
+        return [*created, result["id"]], unsure_urls - {gave_up.url}, []
+    if answered and result is None and 400 <= (status or 0) < 500:
+        return created, unsure_urls - {gave_up.url}, []
+    hooks_made.unresolved(gave_up.url)
+    return created, unsure_urls, [
+        f"the create of the hook for {gave_up.url} was given up "
+        + ("with no usable answer" if answered else "unanswered")
+        + f" and GitHub may still make it: look for a hook at that address (`gh api "
+        f"repos/{loop['repo']}/hooks`) and delete it"]
 
 
 def take_back(loop: dict, login: str | None, baseline: list, unsure_urls: set, created: list,
-              listing, guess: bool = True) -> list[str]:
+              listing, guess: bool = True, gave_up=None) -> list[str]:
     """Delete the hooks made since ``baseline``; what could not be undone, as lines.
 
     ``created`` is the ids GitHub confirmed. A POST whose response was lost may still have made
@@ -28,10 +50,15 @@ def take_back(loop: dict, login: str | None, baseline: list, unsure_urls: set, c
 
     That is a guess: the hook can be someone else's, made at the same address in the same
     moment. A caller that answers for exactly the hooks it created (``hooks_made``, the
-    wizard's webhooks part, #3487) passes ``guess=False``: such a hook is left and named."""
+    wizard's webhooks part, #3487) passes ``guess=False``: such a hook is left and named.
+
+    ``gave_up``: the ``shield.GaveUp`` of a create that Ctrl-C stopped waiting for
+    (``_settle``)."""
     failures = []
     try:
         with shielded(), bounded(LIMIT):
+            if gave_up is not None:
+                created, unsure_urls, failures = _settle(loop, gave_up, created, unsure_urls)
             try:
                 known = {hook["id"] for hook in baseline} | set(created)
                 maybe = [hook["id"] for hook in (listing() if unsure_urls else [])

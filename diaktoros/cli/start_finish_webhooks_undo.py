@@ -45,6 +45,10 @@ def _hooks(moved: dict, made: list, admin: str) -> list[str]:
         if error:
             left.append(f"webhook {number} was not deleted ({error}): `gh api -X DELETE "
                         f"repos/{repo}/hooks/{number}`")
+    for url in getattr(made, "unresolved", ()):
+        left.append(f"the create of the webhook for {url} was given up unanswered and GitHub may "
+                    f"still make it: look for a webhook at that address (`gh api repos/{repo}/"
+                    "hooks`) and delete it")
     for number in sorted((present or set()) - set(made)):
         left.append(f"webhook {number} posts to this loop's address and is not one this part "
                     "created, so it was left. If it should not be there: `gh api -X DELETE "

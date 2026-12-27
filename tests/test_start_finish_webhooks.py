@@ -45,7 +45,7 @@ class Asks(fin.Finish):
 
         @contextlib.contextmanager
         def recording():                                # what `apply --hooks` would have noted
-            yield list(self.creates)
+            yield hooks.hooks_made.Made(self.creates)
         for where, name, does in (
                 (hooks, "_ready", lambda *_a: self.unready),
                 (hooks, "_taken", lambda *_a: (self.taken, "")),
