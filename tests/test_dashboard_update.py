@@ -4,7 +4,9 @@ Hermes imports ``dashboard/plugin_api.py`` again in the same process. Each test 
 process of its own, on a copy of the plugin whose files change between the two imports."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import json
+import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -19,9 +21,15 @@ import importlib.util, json, pathlib, sys, time, types
 root = pathlib.Path(sys.argv[1])
 api, package = root / "dashboard/plugin_api.py", root / "diaktoros"
 
+broken = []                           # what stops a route from being registered
+
 class Router:
     def __getattr__(self, verb):
-        return lambda *args, **kwargs: (lambda fn: fn)
+        def register(path, *args, **kwargs):
+            if path in broken:
+                raise RuntimeError(f"cannot register {path}")
+            return lambda fn: fn
+        return register
 
 fastapi = types.ModuleType("fastapi")
 fastapi.APIRouter = Router
@@ -58,9 +66,11 @@ class UpdateUnderARunningDashboard(unittest.TestCase):
         for folder in ("dashboard", "diaktoros"):
             shutil.copytree(ROOT / folder, self.plugin / folder, ignore=skip)
 
-    def run_in(self, script: str) -> dict:
-        done = subprocess.run([sys.executable, "-B", "-c", HARNESS + script, str(self.plugin)],
-                              capture_output=True, text=True, timeout=120, cwd=self.plugin)
+    def run_in(self, script: str, *flags: str) -> dict:
+        done = subprocess.run([sys.executable, *(flags or ("-B",)), "-c", HARNESS + script, str(self.plugin)],
+                              capture_output=True, text=True, timeout=120, cwd=self.plugin,
+                              env={name: value for name, value in os.environ.items()
+                                   if name != "PYTHONDONTWRITEBYTECODE"})
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         return json.loads(done.stdout.splitlines()[-1])
 
@@ -105,6 +115,43 @@ except RuntimeError as exc:
 print(json.dumps({"said": said, "same": loaded() == before, "modules": len(before) > 20}))
 ''')
         self.assertEqual(got, {"said": "broken update", "same": True, "modules": True})
+
+    def test_a_route_that_cannot_be_registered_leaves_the_previous_version_too(self):
+        # #3507 review F1: every import had worked by then, and only those were undone.
+        last = re.findall(r'(?m)^@router\.\w+\("([^"]+)"', (self.plugin / "dashboard/plugin_api.py").read_text())[-1]
+        got = self.run_in(f'''
+mount()
+before = loaded()
+replace(package / "wizard_steps.py", (package / "wizard_steps.py").read_text())
+broken.append({last!r})
+try:
+    mount()
+    said = "loaded"
+except RuntimeError as exc:
+    said = str(exc)
+print(json.dumps({{"said": said, "same": loaded() == before}}))
+''')
+        self.assertEqual(got, {"said": f"cannot register {last}", "same": True})
+
+    def test_an_update_that_keeps_a_files_time_and_size_is_not_taken_from_the_old_compiled_one(self):
+        # #3507 review F2: Python judges its compiled files by the source's mtime and size.
+        got = self.run_in('''
+import importlib.util, os
+steps = package / "wizard_steps.py"
+source = steps.read_text()
+steps.write_text(source + "\\nMARK = 'old'\\n")
+mount()
+was = steps.stat()
+compiled = pathlib.Path(importlib.util.cache_from_source(str(steps)))
+had = compiled.exists()
+replace(steps, source + "\\nMARK = 'new'\\n")
+os.utime(steps, ns=(was.st_atime_ns, was.st_mtime_ns))
+same = (steps.stat().st_mtime_ns, steps.stat().st_size) == (was.st_mtime_ns, was.st_size)
+mount()
+print(json.dumps({"compiled": had, "same_time_and_size": same,
+                  "mark": sys.modules["diaktoros.wizard_steps"].MARK}))
+''', "-X", "utf8")
+        self.assertEqual(got, {"compiled": True, "same_time_and_size": True, "mark": "new"})
 
     def test_mounting_again_with_nothing_changed_keeps_what_is_loaded(self):
         got = self.run_in('''
