@@ -27,10 +27,13 @@ the package.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import signal
+import threading
 import time
 
 GRACE = 10.0          # seconds a rollback is given before Ctrl-C can end it
+POLL = 0.05           # seconds between looks at a call ``awaited`` is waiting for
 
 
 class Stalled(Exception):
@@ -95,30 +98,73 @@ def _resume(theirs: tuple, spent: float, owed: bool) -> None:
         signal.raise_signal(signal.SIGALRM)
 
 
+class Held:
+    """Whether a Ctrl-C came while ``deferred`` was holding it."""
+    came = False
+
+
 @contextlib.contextmanager
-def deferred(grace: float = GRACE):
+def deferred():
     """Hold a Ctrl-C until the block ends, then deliver it: unlike ``shielded`` it is kept,
     not dropped. For a step whose answer must be written down before anything can stop the
     command: a hook GitHub has just made, and the ID that is the only proof it is ours
-    (``cli.common._create_hooks``, #3487). Past ``grace`` seconds a Ctrl-C ends the block
-    where it stands. Off the main thread nothing is changed."""
-    started, got = time.monotonic(), []
+    (``cli.common._create_hooks``, #3487).
 
-    def held(_signum, _frame):
-        if time.monotonic() - started >= grace:
-            raise KeyboardInterrupt
-        got.append(True)
+    Nothing here ends the block early, at any time: a Ctrl-C that could, could land between an
+    answer arriving and its being written down. So the block must be short but for one wait,
+    and that wait is ``awaited``, which is where a Ctrl-C ends a call that has stalled. Off the
+    main thread nothing is changed."""
+    held = Held()
+
+    def hold(_signum, _frame):
+        held.came = True
     try:
-        previous = signal.signal(signal.SIGINT, held)
+        previous = signal.signal(signal.SIGINT, hold)
     except ValueError:
-        yield
+        yield held
         return
     try:
-        yield
+        yield held
     finally:
         signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
-        if got:
+        if held.came:
             raise KeyboardInterrupt
+
+
+def awaited(call, held: Held, grace: float | None = None):
+    """``call()``'s result, under ``deferred``: once it has returned, its answer reaches the
+    caller whatever Ctrl-C does, and however long it took.
+
+    The call runs on a thread of its own (with this one's context), so no signal lands in it or
+    between its return and the caller having the result. This thread only waits. A Ctrl-C
+    (``held.came``) with the call still out after ``grace`` seconds gives the call up, as
+    ``KeyboardInterrupt``: from then on its answer is refused, so "it answered" and "it was
+    given up" cannot both be true. What the call raises is raised here."""
+    box, lock, gone = [], threading.Lock(), []
+    context = contextvars.copy_context()
+
+    def run():
+        try:
+            out = (True, context.run(call))
+        except BaseException as exc:    # Ctrl-C raised in it by a test, a guard: the caller's
+            out = (False, exc)
+        with lock:
+            if not gone:
+                box.append(out)
+    worker, started = threading.Thread(target=run, daemon=True), time.monotonic()
+    worker.start()
+    while True:
+        worker.join(POLL)
+        with lock:
+            if box:
+                break
+            if held.came and time.monotonic() - started >= (GRACE if grace is None else grace):
+                gone.append(True)
+                raise KeyboardInterrupt
+    fine, value = box[0]
+    if not fine:
+        raise value
+    return value
 
 
 @contextlib.contextmanager

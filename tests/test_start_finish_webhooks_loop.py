@@ -7,12 +7,14 @@ tests/test_start_finish_webhooks.py.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import argparse
+import contextvars
 import io
 import json
 import os
 import pathlib
 import signal
 import sys
+import threading
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -20,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_gate_shims as tgs  # noqa: E402
 from diaktoros import config, desktop_finish, gh, hook_ping, wizard_finish  # noqa: E402
-from diaktoros.cli import as_seen, setup_command, shield  # noqa: E402
+from diaktoros.cli import as_seen, hooks_made, setup_command, shield  # noqa: E402
 from diaktoros.cli import start_declined, start_finish  # noqa: E402
 from diaktoros.cli import start_finish_webhooks as hooks  # noqa: E402
 from diaktoros.cli import start_finish_webhooks_undo as undo  # noqa: E402
@@ -403,23 +405,42 @@ class Second(Loop):
                 self.assertEqual(self.on_github(), [])
                 self.assertEqual(len(self.deleted()), at)
 
-    def test_a_held_ctrl_c_is_delivered_when_the_block_ends_and_not_before(self):
-        after = []
-        with self.assertRaises(KeyboardInterrupt):
-            with shield.deferred():
+    def late_ctrl_c(self, where: str):
+        """A real Ctrl-C with the shield's grace long gone, once GitHub has answered the second
+        hook's POST: as the answer comes back (``"answer"``), or while its ID is being noted
+        (``"note"``). Third review, F6: the first fix stopped holding after ten seconds."""
+        real, seen = getattr(*{"answer": (shield, "awaited"), "note": (hooks_made, "note")}[where]), []
+
+        def then(*args, **kwargs):
+            out = real(*args, **kwargs)
+            seen.append(1)
+            if len(seen) == 2:
                 signal.raise_signal(signal.SIGINT)
-                after.append("the block went on")
-        self.assertEqual(after, ["the block went on"])
-        with shield.deferred():
-            pass                                            # none came: nothing is raised
-        with self.assertRaises(KeyboardInterrupt), shield.deferred():
-            signal.raise_signal(signal.SIGINT)
-            raise ValueError("the block failed as well")    # the interrupt is not lost to it
-        with self.assertRaises(KeyboardInterrupt), shield.deferred(grace=0):
-            signal.raise_signal(signal.SIGINT)
-            after.append("past its grace a Ctrl-C ends the block where it stands")
-        self.assertEqual(after, ["the block went on"])
-        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+            return out
+        return (mock.patch.object(shield, "GRACE", 0.0),
+                mock.patch.object(*{"answer": (shield, "awaited"), "note": (hooks_made, "note")}[where], then))
+
+    def test_a_late_ctrl_c_after_the_post_has_answered_still_has_the_hooks_id(self):    # F6
+        for where in ("answer", "note"):
+            with self.subTest(where):
+                self.set_world(hooks=[], calls=[], deliveries={})
+                grace, signalled = self.late_ctrl_c(where)
+                with grace, signalled:
+                    code, out = self.move()
+                self.assertEqual(code, "interrupted", out)
+                self.assertEqual((self.on_github(), sorted(self.deleted())), ([], ["101", "102"]))
+                self.assertIn("the ones already created were removed", out)
+                self.assertNotIn("went unanswered", out)
+                self.assertIn(UNDONE, out)
+                self.as_it_was()
+
+    def test_a_late_ctrl_c_under_plain_apply_leaves_no_hook_and_guesses_none(self):     # F6
+        self.assertEqual(self.run_cli(["set", "--loop", "widgets", "--host", THERE,
+                                       "--ingress", "repo-hooks"])[0], 0)
+        grace, signalled = self.late_ctrl_c("answer")
+        with grace, signalled, self.assertRaises(KeyboardInterrupt):
+            self.run_cli(["apply", "--loop", "widgets", "--hooks"])
+        self.assertEqual((self.on_github(), sorted(self.deleted())), ([], ["101", "102"]))
 
     def test_a_create_github_refused_guesses_nothing_for_any_caller(self):
         for argv in (["set", "--loop", "widgets", "--host", THERE, "--ingress", "repo-hooks"],):
@@ -450,6 +471,74 @@ class Second(Loop):
         self.assertEqual((now["host"], now["ingress"]), ("https://concurrent.example", "repo-hooks"))
         self.assertEqual(len(left), 1, left)
         self.assertIn("the loop was not set back onto the sweep", left[0])
+
+
+class Shield(unittest.TestCase):
+    """``shield.deferred`` and ``shield.awaited``: an answer is never lost to a Ctrl-C."""
+
+    def tearDown(self):
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    def test_a_held_ctrl_c_is_delivered_when_the_block_ends_and_not_before(self):
+        after = []
+        with self.assertRaises(KeyboardInterrupt):
+            with shield.deferred() as held:
+                signal.raise_signal(signal.SIGINT)
+                after.append(held.came)
+        self.assertEqual(after, [True], "the block went on")
+        with shield.deferred() as held:
+            pass                                            # none came: nothing is raised
+        self.assertFalse(held.came)
+        with self.assertRaises(KeyboardInterrupt), shield.deferred():
+            signal.raise_signal(signal.SIGINT)
+            raise ValueError("the block failed as well")    # the interrupt is not lost to it
+
+    def test_an_answer_reaches_the_caller_and_what_the_call_raises_is_raised(self):
+        held = shield.Held()
+        self.assertEqual(shield.awaited(lambda: ("made", 7), held), ("made", 7))
+        for exc in (ValueError("refused"), KeyboardInterrupt()):
+            with self.subTest(type(exc).__name__), self.assertRaises(type(exc)) as raised:
+                shield.awaited(lambda exc=exc: (_ for _ in ()).throw(exc), held)
+            self.assertIs(raised.exception, exc)
+
+    def test_the_call_runs_with_the_callers_context(self):
+        var = contextvars.ContextVar("webhooks_test", default="unset")
+        var.set("the caller's")
+        self.assertEqual(shield.awaited(var.get, shield.Held()), "the caller's")
+
+    def test_a_ctrl_c_however_late_waits_for_a_call_that_is_about_to_answer(self):
+        with self.assertRaises(KeyboardInterrupt), shield.deferred() as held:
+            def call():
+                signal.raise_signal(signal.SIGINT)          # it comes while the call is out
+                return "answer"
+            got = shield.awaited(call, held, grace=30)
+        self.assertEqual(got, "answer")
+
+    def test_a_stalled_call_is_given_up_on_ctrl_c_past_the_grace_and_its_answer_refused(self):
+        release, done = threading.Event(), threading.Event()
+
+        def stalled():
+            try:
+                release.wait(20)
+                return "too late"
+            finally:
+                done.set()
+        held = shield.Held()
+        held.came = True
+        with self.assertRaises(KeyboardInterrupt), mock.patch.object(shield, "GRACE", 0.0):
+            shield.awaited(stalled, held)
+        release.set()
+        self.assertTrue(done.wait(5))
+
+    def test_a_stalled_call_is_not_given_up_without_a_ctrl_c_or_before_the_grace(self):
+        for held_came, grace in ((False, 0.0), (True, 30.0)):
+            with self.subTest((held_came, grace)):
+                held = shield.Held()
+                held.came = held_came
+                slow = threading.Event()
+                threading.Timer(0.3, slow.set).start()
+                self.assertEqual(shield.awaited(lambda slow=slow: slow.wait(10) and "answer", held, grace),
+                                 "answer")
 
 
 class Answered(unittest.TestCase):

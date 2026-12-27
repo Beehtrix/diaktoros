@@ -27,7 +27,7 @@ from .. import (
 from ..gate import shims as gate_shims
 from ..doctor import hook_checks
 from ..config import host_guards
-from . import hook_rollback, hooks_made, shield
+from . import hook_rollback, hooks_made
 
 
 # The Hermes plugin context register_cli was given: `migrate` writes settings through it (#425).
@@ -466,7 +466,7 @@ def _install_hooks(loop: dict, token_login: str | None, active: bool = False,
 def _create_hooks(loop: dict, token_login: str | None, active: bool, hooks: list) -> list[str]:
     """POST each of ``hooks`` (``(events, url, secret)``); any failure, or Ctrl-C, takes back
     the ones created (``hook_rollback``). ``unsure``: the URL of a POST GitHub has not answered,
-    the only one whose hook may exist unconfirmed (a 4xx made none; a Ctrl-C waits for the ID)."""
+    the only one whose hook may exist unconfirmed (``hooks_made.post`` keeps it and ``created``)."""
     baseline = _hook_listing(loop, token_login, require_active=False)
     created, unsure = [], set()
     try:
@@ -476,16 +476,8 @@ def _create_hooks(loop: dict, token_login: str | None, active: bool, hooks: list
             body = {"name": "web", "active": active, "events": events,
                     "config": {"url": url, "content_type": "json", "secret": secret,
                                "insecure_ssl": "0"}}
-            unsure = {url}
-            with shield.deferred():     # a Ctrl-C waits until the answer is written down
-                result = gh.api(loop, f"/repos/{loop['repo']}/hooks", method="POST", body=body,
-                                login=token_login or loop.get("read_token"))
-                made = isinstance(result, dict) and isinstance(result.get("id"), int)
-                if made:
-                    created.append(hooks_made.note(result["id"]))
-                if made or (result is None and 400 <= (gh.last_status() or 0) < 500):
-                    unsure = set()
-            if not made:
+            if not hooks_made.post(loop, body, token_login or loop.get("read_token"),
+                                   created, unsure):
                 raise config.ConfigError(f"hook creation not confirmed for {url}: "
                                          f"{hook_write_need(loop, token_login)}")
         state = "armed" if active else "paused"
