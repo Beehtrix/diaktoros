@@ -119,19 +119,6 @@ def _proven(lid: str, admin: str, before: dict) -> str:
             f"{loop.get('host')}") if silent else ""
 
 
-def _failed(lid: str, name: str, what: str, left: list[str]) -> int:
-    print(f"\nWebhooks were not set up: {what}.")
-    if left:
-        print("Undoing it did not finish. Still to do, in this order:\n   "
-              + "\n   ".join(left) + f"\nThen check: `hermes dk doctor --loop {lid}`.")
-    else:
-        print("It was undone: the webhooks this part created are deleted and the loop on "
-              f"{name} hears from the watchdog's sweep again, as before. A pull request opened "
-              "in the last few minutes may need a review requested to be seen. Nothing was "
-              "saved.")
-    return 1
-
-
 def _steps(lid: str, moved: dict, admin: str, verb, made: list) -> str:
     """After the move: create the webhooks, arm them, prove them. "" or what failed. ``made``
     is filled with the ID of each webhook created, as it is created."""
@@ -167,7 +154,7 @@ def _move(args, loop: dict, seen: bytes, host: str, admin: str, name: str) -> in
             f"before running anything again: `hermes dk status --loop {lid}`.")
 
     def undone(what: str) -> int:
-        return _failed(lid, name, what, undo.undo(lid, seen, host, made, admin, verb))
+        return undo.failed(lid, name, what, undo.undo(lid, seen, host, made, admin, verb))
     args.dk_loop = lid                    # from here an interrupt has a changed loop to speak of
     try:
         code = verb("set", f"--loop={lid}", f"--host={host}", "--ingress=repo-hooks",
@@ -192,9 +179,8 @@ def _move(args, loop: dict, seen: bytes, host: str, admin: str, name: str) -> in
     if what:
         return undone(what)
     print(f"\nWebhooks are in place: GitHub tells the loop on {name} of a pull request when it "
-          f"happens, at {host}, and each webhook's ping was answered. One opened while this ran was "
-          f"not announced: `hermes dk review --loop {lid} --pr N` asks for it. To go back: `hermes dk "
-          f"set --loop {lid} "
+          f"happens, at {host}, and each webhook's ping was answered. {undo.missed(lid)} To go "
+          f"back: `hermes dk set --loop {lid} "
           + (f"--host {shlex.quote(old)} " if old else "")
           + "--ingress sweep`, then delete the webhooks on the repository's settings page.")
     return 0

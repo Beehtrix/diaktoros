@@ -1184,8 +1184,8 @@ to (one on the watchdog's sweep, with a fixer, the only loop of its repository, 
 the page says what webhooks changes and what it takes, with `hermes dk start --repo=...`. Where
 you said no, it gives the command that asks again, ending in `--webhook-host https://YOUR-GATEWAY`:
 put your gateway's address in place of the placeholder. The page takes no address itself: the
-terminal moves the loop, proves it with GitHub's ping, and undoes it if the ping is not answered
-(see [`start`](commands.md#start), step 4). A loop offered webhooks makes the step read "Next",
+terminal moves the loop, proves it with GitHub's ping, and if the ping is not answered tries to
+undo it and lists anything left for you to do (see [`start`](commands.md#start), step 4). A loop offered webhooks makes the step read "Next",
 and one told no "Declined", as the other two parts do.
 
 **Make it here** has Hermes make that profile. Choose one of the providers Hermes says are signed

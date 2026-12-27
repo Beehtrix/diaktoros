@@ -31,6 +31,9 @@ from diaktoros.cli import start_finish_webhooks_undo as undo  # noqa: E402
 THERE = "https://hooks.example.test"
 UNDONE = ("It was undone: the webhooks this part created are deleted and the loop on "
           "acme/widgets hears from the watchdog's sweep again, as before.")
+MISSED = ("A pull request opened since this part began was not announced to the loop, and is not "
+          "picked up by itself: `hermes dk explain --loop widgets --pr N` says whether the loop has "
+          "seen it, and `hermes dk review --loop widgets --pr N` asks for its review.")
 
 
 def world(**change) -> dict:
@@ -91,8 +94,8 @@ class Loop(tgs.Base):
         code, out = self.move()
         self.assertEqual(code, 0, out)
         self.assertIn("Webhooks are in place", out)
-        self.assertIn("One opened while this ran was not announced: `hermes dk review --loop "
-                      "widgets --pr N` asks for it. To go back: `hermes dk set --loop widgets ", out)
+        self.assertIn(f"and each webhook's ping was answered. {MISSED} To go back: `hermes dk set "
+                      "--loop widgets ", out)
         self.assertNotIn("catches what a webhook misses", out)
         self.assertEqual(undo.state("widgets", self.shown, THERE), "moved")
         made = self.on_github()
@@ -120,6 +123,10 @@ class Loop(tgs.Base):
         self.set_world(ping=401)
         code, out = self.move()
         self.assertEqual(code, 1, out)
+        # However long the move ran: every pull request opened since it began, not "the last
+        # few minutes" (#3494 review, F1).
+        self.assertTrue(out.endswith(f"as before. Nothing was saved.\n{MISSED}\n"), out)
+        self.assertNotIn("last few minutes", out)
         self.assertIn("Webhooks were not set up: `arm` could not make them live, or the gateway "
                       f"refused GitHub's ping.\n{UNDONE}", out)
         self.assertEqual(self.on_github(), [])
@@ -176,6 +183,7 @@ class Loop(tgs.Base):
         self.set_world(ping=401, fail=["DELETE"])
         code, out = self.move()
         self.assertEqual(code, 1, out)
+        self.assertTrue(out.endswith(f"Then check: `hermes dk doctor --loop widgets`.\n{MISSED}\n"), out)
         for number in (101, 102):
             self.assertIn(f"webhook {number} was not deleted (", out)
             self.assertIn(f"`gh api -X DELETE repos/acme/widgets/hooks/{number}`", out)

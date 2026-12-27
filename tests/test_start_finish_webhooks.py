@@ -223,7 +223,9 @@ class Undoes(Asks):
                 made = [] if breaks == "set" else MADE      # what `apply` had created by then
                 self.assertEqual(self.undone, [("widgets", SEEN, THERE, made, "owner")])
                 self.assertIn(f"Webhooks were not set up: {why}.\n{UNDONE}", out)
-                self.assertIn("Nothing was saved.", out)
+                self.assertIn("Nothing was saved.\nA pull request opened since this part began was "
+                              "not announced to the loop, and is not picked up by itself: ", out)
+                self.assertNotIn("last few minutes", out)
                 self.assertNotIn("Webhooks are in place", out)
 
     def test_what_the_undo_left_is_said_in_order_with_the_check(self):
@@ -235,6 +237,8 @@ class Undoes(Asks):
                       "not deleted (HTTP 404): `gh api -X DELETE repos/acme/widgets/hooks/101`\n   "
                       "the loop was not set back\nThen check: `hermes dk doctor --loop widgets`.", out)
         self.assertNotIn("It was undone", out)
+        self.assertIn("Then check: `hermes dk doctor --loop widgets`.\nA pull request opened since "
+                      "this part began was not announced to the loop", out)
 
     def interrupted(self, at_verb: str, where: str) -> tuple:
         """Ctrl-C as ``at_verb`` returns, with the loop then ``where``."""

@@ -227,10 +227,11 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    alone takes a ping nobody saw arrive as a warning; here only a ping that was not there
    before `arm`, and that your gateway answered, counts.
 
-   If any of that fails, or you press Ctrl-C, it is undone: the webhooks this run created are
-   deleted, by the IDs GitHub gave when it made them and no other; the loop is set back onto
+   If any of that fails, or you press Ctrl-C, the wizard tries to undo it: the webhooks this
+   run created are deleted, by the IDs GitHub gave when it made them and no other; the loop is set back onto
    the sweep as it was; and `apply` puts its routes back. It then says one of two things.
-   "It was undone" means all of that happened. "Undoing it did not finish" comes with a list,
+   "It was undone" means all of that happened. Either way it ends by saying that a pull request
+   opened since the part began was not announced to the loop, with the two commands below. "Undoing it did not finish" comes with a list,
    in order, of what is left and the command for each. One line in that list needs a look
    rather than a command: a webhook's creation that "got no answer". GitHub may still act on
    a request it received, so the wizard's webhook can appear after the wizard has looked.
