@@ -211,14 +211,29 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    happens, and needs no address GitHub can reach. With webhooks GitHub tells it at once. That
    takes an address GitHub can reach your Hermes gateway at from the internet; without one, say
    no: the sweep loses nothing but the minutes. It asks one thing, that address
-   (`--webhook-host`), and takes no token: it manages the repository's webhooks as an account
-   the loop already has a token for, the one it reads with unless `--hook-admin LOGIN` names
-   another. That account must be an admin of the repository whose token may manage webhooks
-   (a fine-grained token: Webhooks, read and write). Before anything is changed the part
-   checks only that the account can read the repository's webhooks; one that cannot is told
-   so then, with the two commands that map an admin's token. Whether it may also write them
-   is found out only when the webhooks are created, which is after the loop has been moved:
-   a token that can read and not write fails there, and the move is undone as below.
+   (`--webhook-host`). It manages the repository's webhooks as an account the loop already
+   has a token for, the one it reads with unless `--hook-admin LOGIN` names another. That
+   account must be an admin of the repository whose token may manage webhooks (classic:
+   `admin:repo_hook`; fine-grained: Webhooks, read and write).
+
+   Only when that account cannot does the part ask for a token: the loop's account cannot read
+   the repository's webhooks, or `--hook-admin` names an account the loop has no token for.
+   It then asks for the token of an admin of the repository, typed and not shown, or as a
+   file with `--hook-admin-token-file`. Before anything is saved or changed it asks GitHub
+   whose token it is and whether it reads the repository's webhooks. An account the loop
+   already has a token for (the one it reads with, the reviewer, the fixer) is refused:
+   saving this token would replace that one. Give the token the loop already has the
+   permission, or use another admin account. The token is saved only after your yes to the
+   move: a typed one to `$HERMES_HOME/keys/LOGIN-pat`, mode 0600 and never over a file that
+   is there; a file you named is read where it is and never written. The loop is told to
+   manage its webhooks with it in the same change as the move. If the move is undone, so is
+   that, and a file this run wrote is deleted; a file of yours is left alone.
+
+   Whether an account may write webhooks, not only read them, is found out only when they are
+   created, which is after the loop has been moved: a token that can read and not write fails
+   there, and the move is undone as below. Run the part again with an admin's token
+   (`--hook-admin LOGIN --hook-admin-token-file FILE`, or name the admin and type the token
+   when asked).
 
    It says what will change and asks. Yes runs, in order: [`set --host ADDRESS --ingress
    repo-hooks`](#set), bound to the loop you were shown (`--if-config`);
@@ -304,6 +319,7 @@ wizard gets to the same loop a step at a time, each one optional.
 | `--triage-labels` | `TRIAGE_LABELS` |  | commas between them, as they are spelled on the repository, for example bug,feature,docs,question. It applies at most three to an issue |
 | `--webhook-host` | `WEBHOOK_HOST` |  | its origin, as in https://hooks.example.com. GitHub posts each event there, so it must be reachable from the internet |
 | `--hook-admin` | `HOOK_ADMIN` |  | one this loop already has a token for, and an admin of the repository (a fine-grained token: Webhooks, read and write). Left out: the account the loop reads with |
+| `--hook-admin-token-file` | `HOOK_ADMIN_TOKEN` |  | asked only when the account above cannot manage the repository's webhooks. It is saved for the loop after your yes to the move, and not at all if the move is undone. As a flag it is a file holding the token, never the token itself |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 

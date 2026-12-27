@@ -40,6 +40,7 @@ class Asks(fin.Finish):
         super().setUp()
         self.webhooks, self.found = True, (LOOP, SEEN)
         self.paused, self.unready, self.at, self.unproven = False, "", "moved", ""
+        self.askable, self.admin, self.asked_for, self.undone_with = False, None, [], []
         self.listening, self.left, self.undone = True, [], []
         self.taken, self.creates, self.deliveries, self.proofs = [], MADE, set(), []
 
@@ -47,11 +48,13 @@ class Asks(fin.Finish):
         def recording():                                # what `apply --hooks` would have noted
             yield hooks.hooks_made.Made(self.creates)
         for where, name, does in (
-                (hooks, "_ready", lambda *_a: self.unready),
+                (hooks, "_ready", lambda *_a: (self.unready, self.askable)),
+                (hooks.admins, "ask", lambda *a: self.asked_for.append(a[2:4]) or self.admin),
                 (hooks, "_taken", lambda *_a: (self.taken, "")),
                 (hooks, "_proven", lambda *a: self.proofs.append(a) or self.unproven),
-                (hooks.undo, "state", lambda *_a: self.at),
-                (hooks.undo, "undo", lambda *a: self.undone.append(a[:5]) or self.left),
+                (hooks.undo, "state", lambda *_a, **_k: self.at),
+                (hooks.undo, "undo", lambda *a: (self.undone.append(a[:5]),
+                                                 self.undone_with.append(a[6:8])) and self.left),
                 (hooks.hooks_made, "recording", recording),
                 (hooks.hook_ping, "known", lambda *_a: self.deliveries),
                 (hooks.config, "hook_roles", lambda _loop: ("reviewer", "fixer"))):
@@ -96,9 +99,9 @@ class Moves(Asks):
         code, out = self.start(typed=[*FIXED, "n", *YES])
         self.assertEqual(code, 0, out)
         told = out.index('Another part of "Finish the loop", if you want it: hear of pull requests at once.')
-        for said in ("It needs the address GitHub can reach your Hermes gateway at, an account the "
-                     "loop already has a token for that may manage the repository's webhooks, and "
-                     "your say-so before the loop is changed.",
+        for said in ("It needs the address GitHub can reach your Hermes gateway at, an account that "
+                     "may manage the repository's webhooks: one the loop already has a token for, "
+                     "or an admin's token, and your say-so before the loop is changed.",
                      "without one, say no: the sweep needs none and loses nothing but the minutes."):
             self.assertLess(told, out.index(said))
             self.assertLess(out.index(said), out.index("\nHear of pull requests at once\n"))
@@ -144,10 +147,14 @@ class Moves(Asks):
             known = {flag for action in verbs[argv[0]]._actions for flag in action.option_strings}
             self.assertEqual([flag for flag in argv[1:] if flag.split("=")[0] not in known], [])
         handed = {flag.split("=")[0] for flag in self.moved()[0][1:]}
-        self.assertEqual(set(part.covers), handed)
+        self.assertEqual(set(part.covers), handed | {"--token"})    # the admin's, when one is asked for
+        self.assertIn("--token", {flag for action in verbs["set"]._actions for flag in action.option_strings})
         for ask in part.asks:
-            self.assertFalse(ask.secret, ask.key)       # this part takes no token
             self.assertTrue(ask.optional, ask.key)
+        # Its one token is a file as a flag, and is not a box of the desktop page.
+        self.assertEqual([(ask.flag, ask.secret) for ask in part.asks],
+                         [("--webhook-host", False), ("--hook-admin", False),
+                          ("--hook-admin-token-file", True)])
 
 
 class Refuses(Asks):
@@ -165,7 +172,7 @@ class Refuses(Asks):
         self.assertIn("--hook-admin: a GitHub login is letters, digits and hyphens", out)
 
     def test_what_stands_in_its_way_is_said_and_nothing_is_run(self):
-        self.unready = "owner cannot read the webhooks of acme/widgets (HTTP 404)"
+        self.unready = "acme/widgets already has webhooks for this loop's routes (9)"
         code, out = self.start(typed=[*FIXED, "n", "y", THERE])
         self.assertEqual((code, self.after_fix()), (2, []), out)
         self.assertIn(f"   {self.unready}.\nNothing was changed.", out)
@@ -184,6 +191,105 @@ class Refuses(Asks):
                 self.assertEqual((code, self.after_fix()), (0, []), out)
                 self.assertIn("--webhook-host: the loop on acme/widgets is paused, and setting up "
                               "webhooks would start it. Arm it first: `hermes dk arm --loop widgets`.", out)
+
+
+class Given:
+    """An admin as ``admins.ask`` returns one, with what was done to it."""
+    login, hooks = "boss", ()
+
+    def __init__(self, file="/keys/boss-pat", value="typed", cannot_save=""):
+        self.file, self.value, self.cannot_save, self.did = pathlib.Path(file), value, cannot_save, []
+        self.tokens = {self.login: str(self.file)}
+
+    def says(self, _redact) -> str:
+        return "SAYS WHERE THE TOKEN GOES. "
+
+    def save(self) -> tuple:
+        self.did.append("save")
+        return self.cannot_save, bool(self.value) and not self.cannot_save
+
+    def done(self) -> None:
+        self.did.append("done")
+
+
+class AdminToken(Asks):
+    """The account the loop would use cannot manage webhooks: an admin's token is asked for."""
+
+    def setUp(self):
+        super().setUp()
+        self.unready, self.askable = "owner cannot read the webhooks of acme/widgets (HTTP 404)", True
+        self.admin = Given()
+
+    def moved(self, *_admin) -> list:
+        first, apply, arm = super().moved("--admin-token=boss")
+        return [(*first[:4], "--token=boss=/keys/boss-pat", first[4]), apply, arm]
+
+    def test_it_is_asked_why_and_for_whom_and_the_move_maps_and_uses_that_account(self):
+        code, out = self.start(typed=[*FIXED, "n", *YES])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.asked_for, [(self.unready, "")])
+        self.assertEqual(self.after_fix(), self.moved())
+        self.assertIn("boss creates the loop's webhooks on the repository, and GitHub pings each "
+                      "one. SAYS WHERE THE TOKEN GOES. If a ping is not answered,", out)
+        self.assertEqual(self.admin.did, ["save", "done"], "saved after the yes, scratch removed")
+        self.assertNotIn("Nothing was changed", out)
+
+    def test_the_login_a_flag_named_is_the_one_asked_for(self):
+        code, out = self.start("--hook-admin", "boss", typed=[*FIXED, "n", *YES])
+        self.assertEqual((code, self.asked_for), (0, [(self.unready, "boss")]), out)
+
+    def test_a_token_given_as_a_flag_is_used_though_the_loops_account_could_read(self):
+        # A token that can read webhooks and not write them passes the first look (#3496): the
+        # person who then names an admin's token file means that account to manage them.
+        self.unready, self.askable = "", False
+        code, out = self.start("--hook-admin-token-file", "/home/me/boss.pat", typed=[*FIXED, "n", *YES])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.asked_for, [("A token to manage the webhooks with was given "
+                                           "(--hook-admin-token-file)", "")])
+        self.assertEqual(self.after_fix(), self.moved())
+
+    def test_no_admin_given_stops_it_with_nothing_run_and_one_ending(self):
+        self.admin = None                               # `ask` said why, and that nothing changed
+        code, out = self.start(typed=[*FIXED, "n", "y", THERE])
+        self.assertEqual((code, self.after_fix()), (2, []), out)
+        self.assertNotIn(MOVE, self.asked())
+        self.assertNotIn("Nothing was changed", out, "that is `ask`'s to say, once")
+
+    def test_a_no_at_the_last_question_saves_no_token(self):
+        code, out = self.start(typed=[*FIXED, "n", "y", THERE, "n"])
+        self.assertEqual((code, self.after_fix()), (0, []), out)
+        self.assertEqual(self.admin.did, ["done"])
+
+    def test_a_token_that_cannot_be_saved_stops_it_before_the_loop_is_changed(self):
+        self.admin = Given(cannot_save="/keys is mode 755: group or other can get into it")
+        code, out = self.start(typed=[*FIXED, "n", *YES])
+        self.assertEqual((code, self.after_fix()), (2, []), out)
+        self.assertIn("   /keys is mode 755: group or other can get into it\nNothing was changed.", out)
+        self.assertEqual(self.admin.did, ["save", "done"])
+
+    def test_webhooks_the_admin_can_see_for_the_loops_routes_stop_it_too(self):
+        self.admin.hooks = [{"id": 9, "config": {"url": f"{THERE}/p/critic/webhooks/widgets-review"}}]
+        with mock.patch.object(hooks.cli_common, "_hook_route_names", return_value=["widgets-review"]):
+            code, out = self.start(typed=[*FIXED, "n", "y", THERE])
+        self.assertEqual((code, self.after_fix()), (2, []), out)
+        self.assertIn("acme/widgets already has webhooks for this loop's routes (9).", out)
+        self.assertIn("Nothing was changed.", out)
+        self.assertEqual(self.admin.did, ["done"])
+
+    def test_a_failure_hands_the_undo_the_mapping_and_the_file_this_run_wrote(self):
+        for admin, saved in ((Given(), (pathlib.Path("/keys/boss-pat"), "typed")),
+                             (Given("/home/me/boss.pat", ""), None)):       # their own file
+            with self.subTest(saved):
+                self.admin, self.breaks = admin, "arm"
+                self.setups.clear(), self.undone_with.clear()
+                code, out = self.start(typed=[*FIXED, "n", *YES])
+                self.assertEqual(code, 1, out)
+                self.assertEqual(self.undone_with, [(admin.tokens, saved)])
+
+    def test_with_no_admin_asked_for_the_undo_is_handed_no_mapping(self):
+        self.unready, self.askable, self.breaks = "", False, "arm"
+        code, out = self.start(typed=[*FIXED, "n", *YES])
+        self.assertEqual((code, self.undone_with, self.asked_for), (1, [({}, None)], []), out)
 
 
 class Undoes(Asks):

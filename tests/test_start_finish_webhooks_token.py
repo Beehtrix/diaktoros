@@ -1,0 +1,218 @@
+"""The webhooks part's admin token, against a real loop file and a GitHub that keeps webhooks (#3378).
+
+The loop's own account cannot manage the repository's webhooks, so the part asks for an admin's
+token (``start_finish_webhooks_admin``). These run the real prompt's checks against the stub
+GitHub (tests/_hook_world.py, which also answers whose a token is), then the real ``set``,
+``apply --hooks`` and ``arm``: where the token ends up when the move works, and that neither a
+mapping nor a file of this run's is left when it does not.
+"""
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import argparse
+import io
+import json
+import pathlib
+import stat
+import sys
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import test_start_finish_webhooks_loop as base  # noqa: E402
+from diaktoros import selftest  # noqa: E402
+from diaktoros.trusted_fetch import FetchDenied  # noqa: E402
+from diaktoros.cli import start_command, start_keys  # noqa: E402
+from diaktoros.cli import start_finish_webhooks as hooks  # noqa: E402
+from diaktoros.cli import start_finish_webhooks_admin as admins  # noqa: E402
+from diaktoros.cli import start_finish_webhooks_undo as undo  # noqa: E402
+
+THERE, UNDONE = base.THERE, base.UNDONE
+SECRET = "ghp_adminTOKENadminTOKENadminTOKEN0123"
+WHY = "reader-acct cannot read the webhooks of acme/widgets (HTTP 404)"
+
+
+class Token(base.World):
+    def setUp(self):
+        super().setUp()
+        # The loop's own account cannot read the repository's webhooks; "boss" is an admin.
+        self.set_world(refuse=[self.reader], user="boss")
+        self.theirs = self.tmp / "boss.pat"             # a file of the person's own
+        self.theirs.write_text(SECRET + "\n")
+        self.theirs.chmod(0o600)
+        self.key = start_keys.destination("boss")       # where a typed one is saved
+        self.said = io.StringIO()
+
+        def whose(_token, _repo):                       # GitHub's answer to "whose token is this"
+            login = self.on_github("user")
+            if not login:
+                raise FetchDenied("GitHub did not say")
+            return login
+        self.enterContext(mock.patch.object(admins.try_target, "login", side_effect=whose))
+
+    def ask(self, file=None, typed=(SECRET,), wanted="", loop=None):
+        """The prompt as the part runs it: ``file`` is ``--hook-admin-token-file``, else the
+        token is ``typed`` at the keyboard (one entry per try)."""
+        args = argparse.Namespace(hook_admin_token=str(file) if file else "")
+        keyboard = iter(typed)
+        with mock.patch.object(start_command, "_typed", side_effect=lambda _ask: next(keyboard, "")), \
+                redirect_stdout(self.said):
+            given = admins.ask(args, loop or self.loop, WHY, wanted, selftest.Redactor())
+        if given:
+            self.addCleanup(given.done)
+        return given
+
+    def move(self, given) -> tuple:
+        wrong, wrote = given.save()
+        self.assertEqual(wrong, "")
+        with redirect_stdout(self.said):
+            code = hooks._move(argparse.Namespace(), self.loop, self.shown, THERE, given.login,
+                               "acme/widgets", given, wrote)
+        return code, self.said.getvalue()
+
+    def now(self) -> dict:
+        return json.loads(self.file.read_bytes())
+
+    def test_the_loops_own_account_cannot_so_an_admins_token_would_do(self):
+        wrong, askable = hooks._ready(self.loop, self.after, self.reader)
+        self.assertRegex(wrong, r"^reader-acct cannot read the webhooks of acme/widgets \(.*HTTP 404")
+        self.assertTrue(askable)
+
+    def test_a_typed_token_is_checked_saved_after_the_yes_and_used_for_the_webhooks(self):
+        given = self.ask()
+        self.assertEqual((given.login, given.file, given.value), ("boss", self.key, SECRET))
+        self.assertFalse(self.key.exists(), "nothing is saved by asking")
+        self.assertEqual(self.now(), json.loads(self.shown), "and nothing changed")
+        code, out = self.move(given)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.key.read_text().strip(), stat.S_IMODE(self.key.stat().st_mode)),
+                         (SECRET, 0o600))
+        self.assertEqual(self.now()["tokens"]["boss"], str(self.key))
+        self.assertEqual(undo.state("widgets", self.shown, THERE, tokens=given.tokens), "moved")
+        made = [call for call in self.on_github("calls") if call[0] == "POST" and call[1].endswith("/hooks")]
+        self.assertEqual([call[2] for call in made], ["boss", "boss"], "created as the admin")
+        self.assertEqual(len(self.on_github()), 2)
+        self.assertNotIn(SECRET, out)
+
+    def test_a_file_of_the_persons_own_is_read_where_it_is_and_never_written(self):
+        given = self.ask(file=self.theirs)
+        self.assertEqual((given.login, given.file, given.value), ("boss", self.theirs.resolve(), ""))
+        self.assertIn("read from", given.says(selftest.Redactor()))
+        code, out = self.move(given)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.now()["tokens"]["boss"], str(self.theirs.resolve()))
+        self.assertFalse(self.key.exists(), "no copy of it is made")
+        self.assertEqual(self.theirs.read_text(), SECRET + "\n")
+
+    def test_a_move_that_fails_leaves_no_mapping_and_no_file_of_this_runs(self):
+        self.set_world(ping=401)
+        given = self.ask()
+        code, out = self.move(given)
+        self.assertEqual(code, 1, out)
+        self.assertIn(UNDONE, out)
+        self.assertEqual(self.file.read_bytes(), self.shown, "the mapping is gone with the move")
+        self.assertFalse(self.key.exists(), "and so is the token this run saved")
+        self.assertEqual(self.on_github(), [])
+        self.assertNotIn(SECRET, out)
+
+    def test_a_move_that_fails_never_touches_the_persons_own_file(self):
+        self.set_world(ping=401)
+        code, out = self.move(self.ask(file=self.theirs))
+        self.assertEqual(code, 1, out)
+        self.assertIn(UNDONE, out)
+        self.assertEqual(self.file.read_bytes(), self.shown)
+        self.assertEqual(self.theirs.read_text(), SECRET + "\n")
+
+    def test_a_key_file_that_was_there_before_this_run_is_not_deleted_by_its_undo(self):
+        self.assertEqual(start_keys.save(SECRET, self.key), "")     # an earlier run's, same token
+        self.set_world(ping=401)
+        given = self.ask()
+        self.assertEqual(given.save(), ("", False), "there already: not this run's to delete")
+        code, out = self.move(given)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(self.file.read_bytes(), self.shown)
+        self.assertEqual(self.key.read_text().strip(), SECRET)
+
+    def test_a_loop_changed_meanwhile_keeps_its_mapping_and_the_file_and_both_are_named(self):
+        given = self.ask()
+        code, out = self.move(given)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.run_cli(["set", "--loop", "widgets", "--cap", "7"])[0], 0)
+        left = undo.undo("widgets", self.shown, THERE, [101, 102], "boss", self.verb,
+                         given.tokens, (self.key, SECRET))
+        self.assertEqual(self.on_github(), [], "its webhooks are deleted, as the admin")
+        self.assertEqual(len(left), 2, left)
+        self.assertIn("the loop is no longer as this part left it, so it was not set back", left[0])
+        self.assertIn("the loop still maps boss's token: remove its line under \"tokens\" in "
+                      f"{self.file}", left[1])
+        self.assertEqual(self.now()["tokens"]["boss"], str(self.key), "the loop still reads it")
+        self.assertTrue(self.key.exists(), "so the file stays")
+
+    def test_a_mapping_that_cannot_be_taken_back_keeps_its_file_and_is_named(self):
+        self.set_world(ping=401)
+        given = self.ask()
+        with mock.patch.object(undo, "_unhost", return_value=False):
+            code, out = self.move(given)
+        self.assertEqual(code, 1, out)
+        self.assertIn("Undoing it did not finish.", out)
+        self.assertIn("the loop still maps boss's token: remove its line under \"tokens\"", out)
+        self.assertEqual(self.now()["tokens"]["boss"], str(self.key))
+        self.assertTrue(self.key.exists(), "the loop still reads it, so the file is not deleted")
+        self.assertEqual(self.now()["ingress"], "sweep", "the move itself was set back")
+
+    def refused(self, why: str, **how):
+        self.assertIsNone(self.ask(**how))
+        said = self.said.getvalue()
+        self.assertIn(why, said)
+        self.assertTrue(said.endswith("Nothing was changed and no token was saved.\n"), said)
+        self.assertFalse(self.key.exists())
+        self.assertEqual(self.now(), json.loads(self.shown))
+        self.assertEqual([call for call in self.on_github("calls") if call[0] != "GET"], [])
+        self.assertNotIn(SECRET, said)
+        self.assertEqual(list(pathlib.Path(admins.tempfile.gettempdir()).glob("dk-hook-admin-*")), [],
+                         "the scratch directory that held the token is removed")
+
+    def test_an_account_the_loop_already_has_a_token_for_is_refused(self):
+        for login in (self.reader, self.loop["seats"]["reviewer"]["login"],
+                      self.loop["seats"]["fixer"]["login"]):
+            with self.subTest(login):
+                self.said = io.StringIO()
+                self.set_world(user=login.upper())      # a login is one account whatever its case
+                self.refused(f"that is {login.upper()}, an account this loop already has a token "
+                             "for, and saving this one would replace it.", typed=(SECRET,) * 3)
+
+    def test_a_token_that_cannot_read_the_webhooks_either_is_refused(self):
+        self.set_world(refuse=[self.reader, "try"])
+        self.refused("boss's token cannot read the webhooks of acme/widgets either (",
+                     typed=(SECRET,) * 3)
+
+    def test_a_token_of_another_account_than_the_one_named_is_refused(self):
+        self.refused("that token is boss's, and --hook-admin names chief", file=self.theirs,
+                     wanted="chief")
+
+    def test_a_flags_file_is_tried_once_and_the_keyboard_three_times(self):
+        self.set_world(refuse=[self.reader, "try"])
+        self.assertIsNone(self.ask(file=self.theirs))
+        self.assertEqual(self.said.getvalue().count("cannot read the webhooks of acme/widgets either"), 1)
+        self.said = io.StringIO()
+        self.assertIsNone(self.ask(typed=(SECRET,) * 5))
+        self.assertEqual(self.said.getvalue().count("cannot read the webhooks of acme/widgets either"), 3)
+
+    def test_no_token_given_ends_it(self):
+        self.refused("GitHub token of an admin of the repository: not given. "
+                     "(--hook-admin-token-file)", typed=())
+
+    def test_a_token_whose_account_github_will_not_name_is_refused(self):
+        self.set_world(user="")
+        self.refused("can't tell whose token that is:", file=self.theirs)
+
+    def test_only_a_file_still_holding_this_runs_token_is_deleted(self):
+        self.assertEqual(start_keys.save(SECRET, self.key), "")
+        self.assertIn("no longer holds the token this run saved", admins.remove(self.key, "another"))
+        self.assertTrue(self.key.exists())
+        self.assertEqual(admins.remove(self.key, SECRET), "")
+        self.assertFalse(self.key.exists())
+        self.assertEqual(admins.remove(self.key, SECRET), "", "already gone is gone")
+
+
+if __name__ == "__main__":
+    unittest.main()

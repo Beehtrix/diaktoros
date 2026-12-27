@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 
 from . import config
-from .wizard_steps import Ask, Step, _login, _profile
+from .wizard_steps import Ask, Step, _any, _login, _profile
 
 SPLIT = re.compile(r"[,\s]+")
 
@@ -98,12 +98,17 @@ WEBHOOKS_ASKS = (
         "one this loop already has a token for, and an admin of the repository (a fine-grained "
         "token: Webhooks, read and write). Left out: the account the loop reads with", _login,
         optional=True),
+    Ask("hook_admin_token", "--hook-admin-token-file", "GitHub token of an admin of the repository",
+        "asked only when the account above cannot manage the repository's webhooks. It is "
+        "saved for the loop after your yes to the move, and not at all if the move is undone. "
+        "As a flag it is a file holding the token, never the token itself", _any, secret=True,
+        optional=True),
 )
 
 WEBHOOKS_NEEDS = (
     ("the address GitHub can reach your Hermes gateway at", ("--host",)),
-    ("an account the loop already has a token for that may manage the repository's webhooks",
-     ()),
+    ("an account that may manage the repository's webhooks: one the loop already has a token "
+     "for, or an admin's token", ("--token",)),
     ("and your say-so before the loop is changed", ("--loop", "--ingress", "--if-config")),
 )
 

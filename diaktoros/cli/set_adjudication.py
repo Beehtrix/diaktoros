@@ -21,7 +21,8 @@ from ..config import settings_form
 
 
 BOUND = ("loop", "if_config", "adjudicator_profile")     # all a bound ``set`` may be given,
-WHERE = ("loop", "if_config", "host", "ingress")          # or these: where its events arrive
+# or these: where its events arrive, with a token for the account that then manages its hooks
+WHERE = ("loop", "if_config", "host", "ingress", "token")
 
 
 def unbound(args) -> str:
@@ -41,13 +42,14 @@ def unbound(args) -> str:
                 "digits, and was given something else (an empty value is not the flag left "
                 "out); nothing written")
     on = bool(getattr(args, "adjudicator_profile", None))
-    where = any(getattr(args, dest, None) for dest in WHERE[2:])
+    where = any(getattr(args, dest, None) for dest in ("host", "ingress"))
     if not on and not where:
         return (f"refused: {as_seen.FLAG} goes with --adjudicator-profile, or with --host and "
                 "--ingress: it binds turning adjudication on, or moving where the loop's events "
                 "arrive, to the loop that was shown, and no other change; nothing written")
     allowed, what = (BOUND, "turning adjudication on") if on else (
-        WHERE, "moving where the loop's events arrive (--host, --ingress)")
+        WHERE, "moving where the loop's events arrive (--host, --ingress, and --token for the "
+               "account that manages its hooks)")
     if not on and getattr(args, "ingress", None) == "app-webhook":
         # Onto an App's webhook is more than a config write: its route is installed, with its
         # own write and rollback (set_routes.app_route), which is not done under these locks.

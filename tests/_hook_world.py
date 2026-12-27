@@ -3,8 +3,9 @@
 
 Its world is the JSON file named by ``HOOK_WORLD``: ``hooks`` (as GitHub lists them),
 ``deliveries`` (per hook id), ``ping`` (the status a ping is answered with; ``null`` for one
-nobody sees arrive), ``refuse`` (logins whose every hook request is answered 404) and ``calls``
-(each request it took, as ``[method, path, login]``).
+nobody sees arrive), ``refuse`` (logins whose every hook request is answered 404), ``calls``
+(each request it took, as ``[method, path, login]``) and ``user`` (the login a token that is
+not mapped on the loop acts as: what ``GET /user`` answers).
 """
 import json
 import os
@@ -46,6 +47,8 @@ def main() -> None:
                 hook.update({key: value for key, value in body.items() if key != "config"})
                 hook["config"] = {**hook["config"], **body.get("config", {})}
             answer = hook
+    elif path.split("?")[0] == "/user":
+        answer = {"login": world.get("user", "")}
     with open(file, "w") as handle:
         json.dump(world, handle)
     print(json.dumps(answer))

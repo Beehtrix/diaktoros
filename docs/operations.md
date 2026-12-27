@@ -1176,8 +1176,10 @@ that loop lacks and all optional: name a profile, whose issues, which labels, an
 command** returns the full `hermes dk start` command. Where you said no to an offer, the page
 says so, and naming a profile in that part's box is how to be asked again. A loop that shares its
 repository with another gets no boxes: `hermes dk start` cannot tell them apart, so the page names
-the two commands that add the parts by the loop's id. This step asks for no token; if you decline
-everything the command offers, the wizard asks before it goes on to one review, which does.
+the two commands that add the parts by the loop's id. The boxes ask for no token. The command
+asks for one in the terminal only if you set up webhooks and the loop's own account cannot manage
+the repository's webhooks. If you decline everything the command offers, the wizard asks before
+it goes on to one review, which needs a token.
 
 The step's third part, webhooks, has a line and no boxes. For a loop the terminal would offer it
 to (one on the watchdog's sweep, with a fixer, the only loop of its repository, and not paused)
