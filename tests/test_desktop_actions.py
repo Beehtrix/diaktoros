@@ -147,7 +147,7 @@ except ImportError:
 @unittest.skipUnless(fastapi, 'FastAPI is not installed')
 class Routes(unittest.TestCase):
     def setUp(self):
-        path = pathlib.Path(__file__).resolve().parents[1] / 'dashboard/plugin_api.py'
+        path = pathlib.Path(__file__).resolve().parents[1] / 'dashboard/routes.py'
         spec = importlib.util.spec_from_file_location('desktop_actions_route_test', path)
         self.api = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.api)

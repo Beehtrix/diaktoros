@@ -907,7 +907,7 @@ class OverHttp(Fixture):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         root = pathlib.Path(__file__).resolve().parents[1]
-        spec = util.spec_from_file_location("hrl_retry_plugin_api", root / "dashboard" / "plugin_api.py")
+        spec = util.spec_from_file_location("hrl_retry_plugin_api", root / "dashboard" / "routes.py")
         api = util.module_from_spec(spec)
         spec.loader.exec_module(api)
         app = FastAPI()

@@ -497,7 +497,7 @@ class _HTTPException(Exception):
 
 
 class _Router:
-    """What ``dashboard/plugin_api.py`` uses of FastAPI's router: decorators that register."""
+    """What ``dashboard/routes.py`` uses of FastAPI's router: decorators that register."""
 
     def __init__(self):
         self.routes = {}
@@ -524,7 +524,7 @@ class Routes(unittest.TestCase):
         fake.APIRouter, fake.HTTPException = _Router, _HTTPException
         fake.Body = lambda default=None, **_kwargs: default
         fake.Request = fake.WebSocket = object
-        path = pathlib.Path(__file__).resolve().parents[1] / "dashboard" / "plugin_api.py"
+        path = pathlib.Path(__file__).resolve().parents[1] / "dashboard" / "routes.py"
         spec = importlib.util.spec_from_file_location("dk_plugin_api_setup_routes", path)
         cls.api = importlib.util.module_from_spec(spec)
         with mock.patch.dict(sys.modules, {"fastapi": fake}):

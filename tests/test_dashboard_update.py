@@ -20,16 +20,22 @@ HARNESS = '''
 import importlib.util, json, pathlib, sys, time, types
 root = pathlib.Path(sys.argv[1])
 api, package = root / "dashboard/plugin_api.py", root / "diaktoros"
+ROUTES = "hermes_dashboard_plugin_diaktoros_routes"
 
-broken = []                           # what stops a route from being registered
+broken, built = [], []                # what fails: "router", or a route's path; routers made
+
+def failing(what):                    # and which version of the package was loaded by then
+    if what in broken:
+        mark = getattr(sys.modules.get("diaktoros.wizard_steps"), "MARK", None)
+        raise RuntimeError(f"{what} failed on {mark}")
 
 class Router:
+    def __init__(self):
+        failing("router")
+        built.append(self)
+
     def __getattr__(self, verb):
-        def register(path, *args, **kwargs):
-            if path in broken:
-                raise RuntimeError(f"cannot register {path}")
-            return lambda fn: fn
-        return register
+        return lambda path, *args, **kwargs: failing(path) or (lambda fn: fn)
 
 fastapi = types.ModuleType("fastapi")
 fastapi.APIRouter = Router
@@ -48,7 +54,7 @@ def mount():
 
 def loaded():
     return {name: id(module) for name, module in sys.modules.items()
-            if name == "diaktoros" or name.startswith("diaktoros.")}
+            if name.split(".")[0] in ("diaktoros", ROUTES)}
 
 def replace(path, text):              # an update puts a new file there, later than the load
     time.sleep(0.05)
@@ -93,7 +99,8 @@ replace(api, new_api)
 new = mount()
 kept = sorted(name for name, module in loaded().items() if before.get(name) == module)
 print(json.dumps({{"kept": kept, "finish": hasattr(sys.modules["diaktoros.wizard_steps"], "FINISH"),
-                  "own": new.desktop_setup is sys.modules["diaktoros.desktop_setup"],
+                  "own": sys.modules[ROUTES].desktop_setup is sys.modules["diaktoros.desktop_setup"]
+                         and new.router is sys.modules[ROUTES].router,
                   "old_still_whole": old.wizard_steps.OLD}}))
 ''')
                 self.assertEqual(got, {"kept": [], "finish": True, "own": True,
@@ -116,14 +123,18 @@ print(json.dumps({"said": said, "same": loaded() == before, "modules": len(befor
 ''')
         self.assertEqual(got, {"said": "broken update", "same": True, "modules": True})
 
-    def test_a_route_that_cannot_be_registered_leaves_the_previous_version_too(self):
-        # #3507 review F1: every import had worked by then, and only those were undone.
-        last = re.findall(r'(?m)^@router\.\w+\("([^"]+)"', (self.plugin / "dashboard/plugin_api.py").read_text())[-1]
-        got = self.run_in(f'''
+    def test_an_update_that_fails_after_its_imports_leaves_the_previous_version_too(self):
+        # #3507 review F1: only the imports were undone, then only a first try of the file. The
+        # error names the version loaded when it was raised, so it is the update that failed (F3).
+        last = re.findall(r'(?m)^@router\.\w+\("([^"]+)"', (self.plugin / "dashboard/routes.py").read_text())[-1]
+        for what in ("router", last):
+            with self.subTest(what):
+                self.setUp()
+                got = self.run_in(f'''
 mount()
 before = loaded()
-replace(package / "wizard_steps.py", (package / "wizard_steps.py").read_text())
-broken.append({last!r})
+replace(package / "wizard_steps.py", (package / "wizard_steps.py").read_text() + "\\nMARK = 'new'\\n")
+broken.append({what!r})
 try:
     mount()
     said = "loaded"
@@ -131,36 +142,53 @@ except RuntimeError as exc:
     said = str(exc)
 print(json.dumps({{"said": said, "same": loaded() == before}}))
 ''')
-        self.assertEqual(got, {"said": f"cannot register {last}", "same": True})
+                self.assertEqual(got, {"said": f"{what} failed on new", "same": True})
+
+    def test_the_updated_api_is_built_once(self):
+        # So there is no second run of it to fail with the new modules already in place (F1).
+        got = self.run_in('''
+mount()
+replace(package / "wizard_steps.py", (package / "wizard_steps.py").read_text())
+api = mount()
+print(json.dumps({"built": len(built), "served": api.router is built[-1]}))
+''')
+        self.assertEqual(got, {"built": 2, "served": True})
 
     def test_an_update_that_keeps_a_files_time_and_size_is_not_taken_from_the_old_compiled_one(self):
         # #3507 review F2: Python judges its compiled files by the source's mtime and size.
-        got = self.run_in('''
+        for path, module in (("diaktoros/wizard_steps.py", "diaktoros.wizard_steps"),
+                             ("dashboard/routes.py", "hermes_dashboard_plugin_diaktoros_routes")):
+            with self.subTest(path):
+                self.setUp()
+                got = self.run_in(f'''
 import importlib.util, os
-steps = package / "wizard_steps.py"
-source = steps.read_text()
-steps.write_text(source + "\\nMARK = 'old'\\n")
+changed = root / {path!r}
+source = changed.read_text()
+changed.write_text(source + "\\nMARK = 'old'\\n")
 mount()
-was = steps.stat()
-compiled = pathlib.Path(importlib.util.cache_from_source(str(steps)))
-had = compiled.exists()
-replace(steps, source + "\\nMARK = 'new'\\n")
-os.utime(steps, ns=(was.st_atime_ns, was.st_mtime_ns))
-same = (steps.stat().st_mtime_ns, steps.stat().st_size) == (was.st_mtime_ns, was.st_size)
+was = changed.stat()
+had = pathlib.Path(importlib.util.cache_from_source(str(changed))).exists()
+replace(changed, source + "\\nMARK = 'new'\\n")
+os.utime(changed, ns=(was.st_atime_ns, was.st_mtime_ns))
+same = (changed.stat().st_mtime_ns, changed.stat().st_size) == (was.st_mtime_ns, was.st_size)
 mount()
-print(json.dumps({"compiled": had, "same_time_and_size": same,
-                  "mark": sys.modules["diaktoros.wizard_steps"].MARK}))
+print(json.dumps({{"compiled": had, "same_time_and_size": same,
+                  "mark": sys.modules[{module!r}].MARK}}))
 ''', "-X", "utf8")
-        self.assertEqual(got, {"compiled": True, "same_time_and_size": True, "mark": "new"})
+                self.assertEqual(got, {"compiled": True, "same_time_and_size": True, "mark": "new"})
 
     def test_mounting_again_with_nothing_changed_keeps_what_is_loaded(self):
         got = self.run_in('''
-first = mount()
+first = mount()                       # kept, so no id is used twice
+kept = sys.modules[ROUTES]
 before = loaded()
-second = mount()
-print(json.dumps({"same": loaded() == before, "api": first.desktop_api is second.desktop_api}))
+routes = before.pop(ROUTES)
+mount()
+now = loaded()
+print(json.dumps({"same": {name: now[name] for name in before} == before and len(now) == len(before) + 1,
+                  "routes_again": now[ROUTES] != routes}))
 ''')
-        self.assertEqual(got, {"same": True, "api": True})
+        self.assertEqual(got, {"same": True, "routes_again": True})
 
     def test_another_copy_of_the_package_is_not_dropped(self):
         got = self.run_in('''

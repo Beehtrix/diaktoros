@@ -403,7 +403,7 @@ class SettingsView(unittest.TestCase):
 
     def test_the_route_is_read_only_and_registered(self):
         """The route module exposes GET /settings and no write verb for it."""
-        source = (ROOT / "dashboard" / "plugin_api.py").read_text()
+        source = (ROOT / "dashboard" / "routes.py").read_text()
         self.assertIn('@router.get("/settings")', source)
         self.assertNotIn('@router.post("/settings")', source)
         self.assertNotIn("@router.put", source)
