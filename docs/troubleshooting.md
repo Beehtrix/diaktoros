@@ -146,8 +146,9 @@ permission. Do not treat a failed broker push as a harmless retryable model fail
 - Delivery pending: watchdog retries eligible adjudicator enqueue; a marker is not
   confirmation that the model started.
 - Adjudicator running: allow its own turn budget, not the reviewer's shorter budget.
-- Ruling already recorded: inspect the operator outbox and ledger `rulings`; optional
-  PR comment needs an adjudicator write identity. Observer ruling notices omit reason text.
+- Ruling already recorded: inspect the PR's ruling comment, the operator outbox (sent only when
+  no observer notice linked that comment) and ledger `rulings`; the optional PR comment needs an
+  adjudicator write identity. Observer ruling notices omit reason text.
 - Draft/closed/moved/retargeted PR or new effective approval: live eligibility can
   supersede a queued adjudication.
 - Failed/uncertain turn: follow run recovery below. Do not reset the marker to force

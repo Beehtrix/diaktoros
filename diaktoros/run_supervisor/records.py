@@ -203,7 +203,8 @@ class LedgerRecords(ShadowIssueRecords):
     def ruling_status(self, run_id: str, *, observer: str | None = None,
                       comment: str | None = None, comment_id: int | None = None,
                       comment_error: str | None = None, comment_login: str | None = None,
-                      checked: float | None = None, since: float | None = None) -> None:
+                      checked: float | None = None, since: float | None = None,
+                      told: bool = False) -> None:
         """Record how each delivery of an already durable ruling ended.
 
         A comment never leaves 'posting' except to its outcome: once the POST may have been
@@ -216,7 +217,8 @@ class LedgerRecords(ShadowIssueRecords):
         (#2928). ``updated`` is the row's last change (a feed try, a notice claim, a comment
         state), and the outbox drain recovers pending feeds oldest first by it
         (``_recover_ruling_feeds``): a read of the PR changes nothing there, so it moves no ruling
-        in that order (#2974).
+        in that order (#2974). ``told``: the feed's notice linked the posted comment, so an
+        operator notice not sent yet never is (``notice`` 'feed', #3503).
         """
         if comment is not None and comment not in run_supervisor.COMMENT_STATES:
             raise ValueError('invalid comment state')
@@ -232,13 +234,14 @@ class LedgerRecords(ShadowIssueRecords):
                 if comment not in allowed:
                     raise ValueError('comment state transition refused')
             con.execute('UPDATE rulings SET observer=COALESCE(?,observer),'
+                        "notice=CASE WHEN ? AND notice='pending' THEN 'feed' ELSE notice END,"
                         'comment=COALESCE(?,comment),comment_id=COALESCE(?,comment_id),'
                         'comment_error=COALESCE(?,comment_error),'
                         'comment_login=COALESCE(?,comment_login),'
                         'comment_checked=COALESCE(?,comment_checked),'
                         'comment_since=CASE WHEN ? IS NULL THEN comment_since ELSE ? END,'
                         'updated=CASE WHEN ? THEN updated ELSE ? END WHERE run_id=?',
-                        (observer, comment, comment_id, comment_error, comment_login, checked,
+                        (observer, told, comment, comment_id, comment_error, comment_login, checked,
                          comment, since if since is not None else time.time(),
                          checked is not None and comment is None, time.time(), run_id))
             con.execute('COMMIT')

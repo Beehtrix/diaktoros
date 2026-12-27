@@ -580,12 +580,13 @@ class Ruling(Base):
                 [row] = self.recorded()
                 messages = []
                 Supervisor(self.db).notify(messages.append)
+                self.assertEqual(len(messages), 0 if posted else 1)      # #3503: the feed's links it
                 if posted:
                     [post] = self.posts()
                     self.assertEqual((post[0], post[3]), (f"/repos/{REPO}/issues/7/comments", "adj"))
                     self.assertEqual((row["comment"], row["comment_id"]), ("posted", 991))
-                    self.assertIn(f"posted on the PR: https://github.com/{REPO}/pull/7"
-                                  "#issuecomment-991", messages[0])
+                    self.assertIn(f"comment https://github.com/{REPO}/pull/7#issuecomment-991",
+                                  observer.notify.call_args.kwargs["outcome"])
                 else:
                     self.assertEqual(self.posts(), [])
                     self.assertEqual(row["comment"], "denied")
@@ -599,6 +600,7 @@ class Ruling(Base):
         # #2755 review F1: a drain during delivery (the watchdog's, concurrently) sent the notice
         # before the POST, as "not attempted", and never sent the link.
         self.configure_identity()
+        observer.notify.return_value = False       # no feed notice, so the outbox sends (#3503)
         messages = []
         post = broker_ipc.ruling_comment.post_ruling_comment
 
@@ -625,6 +627,70 @@ class Ruling(Base):
                 Supervisor(self.db).notify(messages.append)   # a lost run has its own notice
                 [ruled] = [m for m in messages if "adjudicator ruling" in m]
                 self.assertIn(says, ruled)
+
+    def test_a_ruling_the_feed_linked_is_not_sent_again_by_the_outbox(self):
+        # #3503: the operator got the feed's notice and then the outbox's long copy of it.
+        self.configure_identity()
+        messages = []
+
+        def drained_meanwhile(*args, **kwargs):       # the watchdog's, between POST and feed
+            self.assertEqual(self.recorded()[0]["comment"], "posted")
+            Supervisor(self.db)._notify_rulings(messages.append)
+            return True
+        observer.notify.side_effect = drained_meanwhile
+        self.assertTrue(self.send(self.start(), self.ruling())["ok"])
+        for run_state in ("running", "succeeded"):
+            with ledger.connect(self.db) as con:
+                con.execute("UPDATE runs SET state=?", (run_state,))
+            self.assertEqual(Supervisor(self.db).notify(messages.append), 0)
+        self.assertEqual(messages, [])
+        observer.notify.assert_called_once()
+        self.assertIn("/pull/7#issuecomment-991", observer.notify.call_args.kwargs["outcome"])
+        [row] = self.recorded()
+        self.assertEqual((row["observer"], row["comment"], row["notice"]), ("sent", "posted", "feed"))
+
+    def test_the_outbox_still_sends_a_ruling_the_feed_did_not_deliver_with_its_link(self):
+        # #3503: dropping the long message must never lose a ruling.
+        original = gh.api.side_effect
+
+        def lost(loop, path, method="GET", body=None, login=None):
+            return None if method == "POST" else original(loop, path, method, body, login)
+        broken = observer.NotRecorded("ledger lock busy")
+        for name, identity, api, feed, observed in (
+                ("no feed, muted, filtered or a failed POST", True, original, [False], "unsent"),
+                ("the observer's ledger is broken", True, original, broken, "pending"),
+                ("no comment identity", False, original, [True], "sent"),
+                ("the comment's POST is unknown", True, lost, [True], "sent")):
+            with self.subTest(name):
+                with ledger.connect(self.db) as con:
+                    con.execute("DELETE FROM rulings")
+                    con.execute("UPDATE runs SET state='running'")
+                self.loop["seats"].pop("adjudicator", None)
+                if identity:
+                    self.configure_identity()
+                gh.api.side_effect, observer.notify.side_effect = api, feed
+                self.assertTrue(self.send(self.start(), self.ruling())["ok"])
+                with ledger.connect(self.db) as con:
+                    con.execute("UPDATE runs SET state='succeeded'")
+                messages = []
+                self.assertEqual(Supervisor(self.db).notify(messages.append), 1)
+                self.assertIn("src/x.rs:3 is fixed", messages[0])
+                [row] = self.recorded()
+                self.assertEqual((row["observer"], row["notice"]), (observed, "delivered"))
+
+    def test_a_link_found_after_the_feed_notice_went_out_does_not_silence_the_outbox(self):
+        # #3503: the feed said "POST outcome unknown"; a later read of the PR found the comment.
+        self.configure_identity()
+        self.sup.record_ruling(self.run_id, REPO, 7, HEAD, "ACCEPT", "src/x.rs:3 is fixed.")
+        self.sup.ruling_status(self.run_id, comment="posting")
+        self.sup.ruling_status(self.run_id, comment="uncertain")
+        self.assertTrue(self.sup.ruling_feed(self.loop, self.run_id))
+        self.sup.ruling_status(self.run_id, comment="posted", comment_id=991)
+        messages = []
+        self.assertEqual(Supervisor(self.db).notify(messages.append), 1)
+        self.assertIn("/pull/7#issuecomment-991", messages[0])
+        self.sup.ruling_status(self.run_id, told=True)       # what was sent stays recorded as sent
+        self.assertEqual(self.recorded()[0]["notice"], "delivered")
 
     def test_a_ruling_whose_delivery_failed_is_noticed_without_waiting_for_the_run(self):
         # #2755 review F1: an undelivered 'pending' comment would hold the notice to the run's end.
