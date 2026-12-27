@@ -52,8 +52,8 @@ def mount():
     spec.loader.exec_module(module)
     return module
 
-def loaded():
-    return {name: id(module) for name, module in sys.modules.items()
+def loaded():                         # the modules, held: an id is used again once one is gone
+    return {name: module for name, module in sys.modules.items()
             if name.split(".")[0] in ("diaktoros", ROUTES)}
 
 def replace(path, text):              # an update puts a new file there, later than the load
@@ -179,8 +179,7 @@ print(json.dumps({{"compiled": had, "same_time_and_size": same,
 
     def test_mounting_again_with_nothing_changed_keeps_what_is_loaded(self):
         got = self.run_in('''
-first = mount()                       # kept, so no id is used twice
-kept = sys.modules[ROUTES]
+mount()
 before = loaded()
 routes = before.pop(ROUTES)
 mount()
@@ -189,6 +188,23 @@ print(json.dumps({"same": {name: now[name] for name in before} == before and len
                   "routes_again": now[ROUTES] != routes}))
 ''')
         self.assertEqual(got, {"same": True, "routes_again": True})
+
+    def test_an_update_that_only_removes_a_file_is_an_update(self):
+        # #3507 review F4: only the files still there were looked at, so its module stayed.
+        got = self.run_in('''
+extra = package / "extra.py"
+extra.write_text("")
+time.sleep(0.05)
+mount()
+from diaktoros import extra as _loaded
+before = loaded()
+extra.unlink()
+mount()
+now = loaded()
+print(json.dumps({"had": "diaktoros.extra" in before, "has": "diaktoros.extra" in now,
+                  "kept": [name for name in now if name != ROUTES and now[name] == before.get(name)]}))
+''')
+        self.assertEqual(got, {"had": True, "has": False, "kept": []})
 
     def test_another_copy_of_the_package_is_not_dropped(self):
         got = self.run_in('''

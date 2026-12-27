@@ -34,14 +34,17 @@ def _take_outdated() -> dict:
     """The ``diaktoros`` modules this process loaded before the plugin's files last changed, taken
     out of ``sys.modules``; empty when what is loaded is what is on disk. A file's ctime is when
     it was put there, whatever its mtime says. A package with no ``LOADED_AT`` is from before it:
-    outdated."""
+    outdated. So is one with a module whose file is gone."""
     package = sys.modules.get("diaktoros")
     folder = _ROOT / "diaktoros"
     origin = getattr(package, "__file__", None)
     if not origin or pathlib.Path(origin).resolve().parent != folder:
         return {}                       # not loaded, or another copy's: not this file's to drop
     files = list(folder.rglob("*.py"))
-    if max(path.stat().st_ctime for path in files) <= getattr(package, "LOADED_AT", 0.0):
+    gone = {origin for name in _package() if (origin := getattr(sys.modules[name], "__file__", None))
+            and not pathlib.Path(origin).exists()}
+    newest = max(path.stat().st_ctime for path in files)
+    if newest <= getattr(package, "LOADED_AT", 0.0) and not gone:
         return {}
     for path in files:
         _drop_old_bytecode(path)
