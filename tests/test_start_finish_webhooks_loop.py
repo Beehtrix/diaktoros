@@ -41,8 +41,9 @@ def world(**change) -> dict:
             **change}
 
 
-class Loop(tgs.Base):
-    """Against a real loop file, the real verbs, and a GitHub that keeps the webhooks."""
+class World(tgs.Base):
+    """A real loop on the sweep, armed, and a GitHub that keeps the repository's webhooks. No
+    test of its own: ``Loop`` and tests/test_start_finish_webhooks_token.py build on it."""
 
     def setUp(self):
         super().setUp()
@@ -72,7 +73,7 @@ class Loop(tgs.Base):
         return [call[0] for call in self.on_github("calls") if call[0] != "GET"]
 
     def move(self, then=lambda: None) -> tuple:
-        self.assertEqual(hooks._ready(self.loop, self.after, self.reader), "")
+        self.assertEqual(hooks._ready(self.loop, self.after, self.reader), ("", False))
         then()                              # what happens while the person reads the last question
         out, code = io.StringIO(), None
         with redirect_stdout(out):
@@ -89,6 +90,10 @@ class Loop(tgs.Base):
     def as_it_was(self):
         self.assertEqual(json.loads(self.file.read_bytes()), json.loads(self.shown))
         self.assertIsNotNone(start_finish.unfinished("acme/widgets", "webhooks"))
+
+
+class Loop(World):
+    """Against a real loop file, the real verbs, and a GitHub that keeps the webhooks."""
 
     def test_it_works_and_the_loop_is_on_webhooks_that_are_live_and_answered(self):
         code, out = self.move()
@@ -156,7 +161,8 @@ class Loop(tgs.Base):
                     "https://old.example.test/webhooks/widgets-fix"):   # another's, same route
             with self.subTest(url):
                 self.set_world(hooks=[{"id": 9, "active": False, "config": {"url": url}}], calls=[])
-                wrong = hooks._ready(self.loop, self.after, self.reader)
+                wrong, askable = hooks._ready(self.loop, self.after, self.reader)
+                self.assertFalse(askable, "another account's token would not help")
                 self.assertIn("acme/widgets already has webhooks for this loop's routes (9). This "
                               "part creates the webhooks it then answers for, and would delete "
                               "them to undo itself", wrong)
@@ -167,17 +173,17 @@ class Loop(tgs.Base):
 
     def test_an_account_that_cannot_read_the_webhooks_is_told_what_it_takes(self):
         self.set_world(refuse=[self.reader])
-        wrong = hooks._ready(self.loop, self.after, self.reader)
-        self.assertIn(f"{self.reader} cannot read the webhooks of acme/widgets (", wrong)
-        self.assertIn("a fine-grained token: Webhooks, read and write", wrong)
-        self.assertIn("`hermes dk set --loop widgets --token LOGIN=/abs/path/to/its/token`, then "
-                      f"`hermes dk start --webhook-host {THERE} --hook-admin LOGIN`", wrong)
+        wrong, askable = hooks._ready(self.loop, self.after, self.reader)
+        self.assertRegex(wrong, rf"^{self.reader}, the account the loop reads with, cannot read the "
+                                r"webhooks of acme/widgets \(.+\)\. On webhooks the loop checks its own")
+        self.assertFalse(askable, "another account's token does not let the loop read them")
         self.assertEqual(self.writes(), [])
 
-    def test_an_account_the_loop_has_no_token_for_is_refused_before_github_is_asked(self):
-        wrong = hooks._ready(self.loop, self.after, "stranger")
-        self.assertIn("--admin-token 'stranger' has no credential mapped on this loop", wrong)
-        self.assertEqual(self.on_github("calls"), [])
+    def test_an_account_the_loop_has_no_token_for_is_one_whose_token_is_asked_for(self):
+        self.assertEqual(hooks._ready(self.loop, self.after, "stranger"),
+                         ("The loop has no token for stranger", True))
+        self.assertEqual(self.on_github("calls"), [["GET", "/repos/acme/widgets/hooks", self.reader]],
+                         "asked only as the reader, and nothing as the stranger")
 
     def test_a_hook_github_will_not_delete_is_named_and_the_loop_still_goes_back(self):
         self.set_world(ping=401, fail=["DELETE"])
@@ -291,10 +297,10 @@ class Found(Loop):
         del raw["host"]
         shown = json.dumps(raw).encode()
         self.file.write_text(json.dumps({**raw, "host": THERE, "cap": 7}))
-        self.assertFalse(undo._unhost("widgets", shown, THERE))
+        self.assertFalse(undo._unhost("widgets", shown, {"host": THERE}))
         self.assertEqual(json.loads(self.file.read_bytes())["cap"], 7)
         self.file.write_text(json.dumps({**raw, "host": THERE}))
-        self.assertTrue(undo._unhost("widgets", shown, THERE))
+        self.assertTrue(undo._unhost("widgets", shown, {"host": THERE}))
         self.assertEqual(self.file.read_bytes(), shown)
 
     def test_ctrl_c_as_the_first_set_returns_puts_the_loop_back(self):             # F2

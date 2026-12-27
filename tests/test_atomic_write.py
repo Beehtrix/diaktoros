@@ -41,6 +41,9 @@ DIFFERENT = {
         {"os.rename": 1, "os.replace": 1}),
     "diaktoros/state/backup.py::_roll_back": ("a failed restore puts the displaced files back",
                                         {"os.replace": 1}),
+    "diaktoros/cli/start_keys.py::_aside": (
+        "moves a token file aside to check it before deleting it, so a file put there meanwhile "
+        "is never the one unlinked (#3498); it publishes nothing", {"os.rename": 1}),
     "diaktoros/state/migrate.py::move_state_dir": (
         "renames a loop's state directory; nothing is written", {"os.rename": 1}),
     "diaktoros/state/migrate.py::_move_ledger_file": (
