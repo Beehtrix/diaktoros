@@ -214,8 +214,11 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    (`--webhook-host`), and takes no token: it manages the repository's webhooks as an account
    the loop already has a token for, the one it reads with unless `--hook-admin LOGIN` names
    another. That account must be an admin of the repository whose token may manage webhooks
-   (a fine-grained token: Webhooks, read and write). One that cannot is said before anything
-   is changed, with the two commands that map an admin's token.
+   (a fine-grained token: Webhooks, read and write). Before anything is changed the part
+   checks only that the account can read the repository's webhooks; one that cannot is told
+   so then, with the two commands that map an admin's token. Whether it may also write them
+   is found out only when the webhooks are created, which is after the loop has been moved:
+   a token that can read and not write fails there, and the move is undone as below.
 
    It says what will change and asks. Yes runs, in order: [`set --host ADDRESS --ingress
    repo-hooks`](#set), bound to the loop you were shown (`--if-config`);
@@ -230,18 +233,43 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    "It was undone" means all of that happened. "Undoing it did not finish" comes with a list,
    in order, of what is left and the command for each. One line in that list needs a look
    rather than a command: a webhook's creation that "got no answer". GitHub may still act on
-   a request it received, so the webhook can appear after the wizard has looked; list the
-   repository's webhooks (`gh api repos/OWNER/REPO/hooks`) and delete one at that address.
-   The same is said, as `ROLLBACK FAILED`, by `init` and `apply --hooks` when a create goes
-   unanswered.
+   a request it received, so the wizard's webhook can appear after the wizard has looked.
+   Do not delete a webhook only because it is at that address: the address does not show who
+   made it. Someone else, or another run, can have made one there in the same moment, and the
+   wizard's own can still arrive beside it. So list the repository's webhooks
+   (`gh api repos/OWNER/REPO/hooks`) and look at each one at that address before deleting
+   any: when it was made (`created_at`, against when you ran the wizard), whether it is
+   paused (the wizard creates its webhooks with `active` false), and whether anyone else who
+   manages the repository's webhooks made it. Nothing on a webhook says which run made it, so
+   where you cannot tell, ask before deleting. Then look again a little later, for one that
+   arrived after you looked. The line names a webhook the wizard saw there and has no ID of
+   its own for ("unless webhook N is it"): that one may be the wizard's or someone else's,
+   and the same care applies. The same is said, as `ROLLBACK FAILED`, by `init` and
+   `apply --hooks` when a create goes unanswered.
 
    The part is not offered to a paused loop, since arming is what proves the webhooks and
    would start it; with `--webhook-host` given it says to arm the loop first. It does not
    start when the repository already has a webhook for one of the loop's routes, and names the
-   three commands to run by hand. Between the move and arming, a minute or less, nothing
-   announces a pull request; the watchdog's sweep of a loop on webhooks finds what was missed.
-   To go back later: `hermes dk set --loop ID --host OLD-ADDRESS --ingress sweep`, then delete
-   the webhooks on the repository's settings page.
+   three commands to run by hand.
+
+   Between the move and arming nothing announces a pull request to the loop. That is usually
+   seconds, and longer when GitHub is slow to answer; no time is promised. A pull request
+   opened then is not picked up afterwards by itself: a loop on webhooks waits for GitHub's
+   own event, and that one was never sent to it. The watchdog's sweep of such a loop comes
+   back only to a pull request that has a review requested of the reviewer. The same holds
+   after an undo, for a pull request opened while the part ran. So after the part, whichever
+   way it ended, check any pull request opened around then with
+   `hermes dk explain --loop ID --pr N`, which says whether the loop has seen it. To have one
+   reviewed, request a review from the reviewer's account on the pull request (as the account
+   the loop reads with, or another maintainer; an author cannot request a review of their own
+   pull request from themselves, but can from the reviewer), or run
+   `hermes dk review --loop ID --pr N`.
+
+   To go back later: `hermes dk set --loop ID --host OLD-ADDRESS --ingress sweep`, with the
+   address the loop had before, then delete the webhooks on the repository's settings page.
+   A loop that had no address before (the sweep needs none) has none to give back: leave
+   `--host` out, `hermes dk set --loop ID --ingress sweep`. The part's own last message gives
+   the command for your loop, with or without the address.
 
    On a later run each part is offered again: once `hermes dk start` knows the repository, and
    finds no loop there that only reviews, it looks for one that has a fixer and lacks the part,

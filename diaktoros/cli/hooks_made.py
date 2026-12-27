@@ -88,6 +88,6 @@ def unanswered(what: str, repo: str, url: str, there: list) -> str:
     run has no ID for, one at ``url`` may be it, or someone else's with it still to come."""
     ids = " or ".join(str(hook["id"]) for hook in there if hook["config"]["url"] == url)
     return (f"the create of the {what} for {url} got no answer and GitHub may still make it"
-            + (f", unless {what} {ids} is it: look for any other {what}" if ids else
-               f": look for a {what}")
-            + f" at that address (`gh api repos/{repo}/hooks`) and delete it")
+            + (f", unless {what} {ids} is it" if ids else "")
+            + f". The address does not show whose a {what} is: look at those there (`gh api "
+            f"repos/{repo}/hooks`), now and again later, and delete only one this run made")

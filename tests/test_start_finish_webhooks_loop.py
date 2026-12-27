@@ -91,6 +91,9 @@ class Loop(tgs.Base):
         code, out = self.move()
         self.assertEqual(code, 0, out)
         self.assertIn("Webhooks are in place", out)
+        self.assertIn("One opened while this ran was not announced: `hermes dk review --loop "
+                      "widgets --pr N` asks for it. To go back: `hermes dk set --loop widgets ", out)
+        self.assertNotIn("catches what a webhook misses", out)
         self.assertEqual(undo.state("widgets", self.shown, THERE), "moved")
         made = self.on_github()
         self.assertEqual(sorted(hook["config"]["url"] for hook in made),
@@ -505,8 +508,9 @@ class Second(Loop):
             self.assertTrue(finished.wait(20))
         return got, before
 
-    UNANSWERED = ("got no answer and GitHub may still make it: look for a {} at that "
-                  "address (`gh api repos/acme/widgets/hooks`) and delete it")
+    UNANSWERED = ("got no answer and GitHub may still make it. The address does not show whose a "
+                  "{} is: look at those there (`gh api repos/acme/widgets/hooks`), now and again "
+                  "later, and delete only one this run made")
 
     def test_a_create_that_finishes_after_the_cleanup_looked_is_reported_not_undone(self):   # F7
         (code, out), before = self.given_up(self.move, 0.2, None)
@@ -600,8 +604,9 @@ class Second(Loop):
 
     # #3490: another hook at the address does not show that the unanswered create is finished.
     THOUGH_55 = ("the create of the {0} for {1} got no answer and GitHub may still make it, unless "
-                 "{0} 55 is it: look for any other {0} at that address (`gh api "
-                 "repos/acme/widgets/hooks`) and delete it")
+                 "{0} 55 is it. The address does not show whose a {0} is: look at those there (`gh "
+                 "api repos/acme/widgets/hooks`), now and again later, and delete only one this "
+                 "run made")
 
     def test_an_unanswered_create_is_reported_though_another_hook_is_at_its_address(self):
         for outcome in (None, 502, KeyboardInterrupt):
