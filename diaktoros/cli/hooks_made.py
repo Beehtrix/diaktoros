@@ -29,6 +29,8 @@ def tracked() -> bool:
     return bool(_open)
 
 
-def note(hook_id: int) -> None:
+def note(hook_id: int) -> int:
+    """Tell every open recording of ``hook_id``; returns it."""
     for made in _open:
         made.append(hook_id)
+    return hook_id

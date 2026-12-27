@@ -11,6 +11,7 @@ import io
 import json
 import os
 import pathlib
+import signal
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -19,7 +20,8 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_gate_shims as tgs  # noqa: E402
 from diaktoros import config, desktop_finish, gh, hook_ping, wizard_finish  # noqa: E402
-from diaktoros.cli import as_seen, setup_command, start_declined, start_finish  # noqa: E402
+from diaktoros.cli import as_seen, setup_command, shield  # noqa: E402
+from diaktoros.cli import start_declined, start_finish  # noqa: E402
 from diaktoros.cli import start_finish_webhooks as hooks  # noqa: E402
 from diaktoros.cli import start_finish_webhooks_undo as undo  # noqa: E402
 
@@ -365,6 +367,59 @@ class Second(Loop):
                                   "may be that hook or someone else's, so it was left: `gh api -X "
                                   "DELETE repos/acme/widgets/hooks/55`", out)
                 self.as_it_was()
+
+    def interrupted_as_answered(self, at: int = 2):
+        """``gh.api`` with a real Ctrl-C (SIGINT) the moment GitHub has made the ``at``-th
+        hook: after the POST succeeded, before its answer is back with the caller."""
+        real, posts = gh.api, []
+
+        def api(loop, path, method="GET", body=None, login=None):
+            answer = real(loop, path, method, body, login)
+            if method == "POST" and path.endswith("/hooks"):
+                posts.append(path)
+                if len(posts) == at:
+                    signal.raise_signal(signal.SIGINT)
+            return answer
+        return mock.patch.object(gh, "api", api)
+
+    def test_ctrl_c_as_a_hook_is_confirmed_still_deletes_it_by_its_id(self):       # F6
+        with self.interrupted_as_answered():
+            code, out = self.move()
+        self.assertEqual(code, "interrupted", out)
+        self.assertEqual((self.on_github(), sorted(self.deleted())), ([], ["101", "102"]))
+        self.assertIn("interrupted while creating hooks: the ones already created were removed", out)
+        self.assertIn("Webhooks were not set up: it was interrupted.\n" + UNDONE, out)
+        self.assertNotIn("is not one this part created", out)
+        self.as_it_was()
+
+    def test_ctrl_c_as_a_hook_is_confirmed_under_plain_apply_leaves_none_behind(self):   # F6
+        self.assertEqual(self.run_cli(["set", "--loop", "widgets", "--host", THERE,
+                                       "--ingress", "repo-hooks"])[0], 0)
+        for at in (1, 2):
+            with self.subTest(at):
+                self.set_world(hooks=[], calls=[])
+                with self.interrupted_as_answered(at), self.assertRaises(KeyboardInterrupt):
+                    self.run_cli(["apply", "--loop", "widgets", "--hooks"])
+                self.assertEqual(self.on_github(), [])
+                self.assertEqual(len(self.deleted()), at)
+
+    def test_a_held_ctrl_c_is_delivered_when_the_block_ends_and_not_before(self):
+        after = []
+        with self.assertRaises(KeyboardInterrupt):
+            with shield.deferred():
+                signal.raise_signal(signal.SIGINT)
+                after.append("the block went on")
+        self.assertEqual(after, ["the block went on"])
+        with shield.deferred():
+            pass                                            # none came: nothing is raised
+        with self.assertRaises(KeyboardInterrupt), shield.deferred():
+            signal.raise_signal(signal.SIGINT)
+            raise ValueError("the block failed as well")    # the interrupt is not lost to it
+        with self.assertRaises(KeyboardInterrupt), shield.deferred(grace=0):
+            signal.raise_signal(signal.SIGINT)
+            after.append("past its grace a Ctrl-C ends the block where it stands")
+        self.assertEqual(after, ["the block went on"])
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
 
     def test_a_create_github_refused_guesses_nothing_for_any_caller(self):
         for argv in (["set", "--loop", "widgets", "--host", THERE, "--ingress", "repo-hooks"],):

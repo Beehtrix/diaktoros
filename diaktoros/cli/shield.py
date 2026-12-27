@@ -96,6 +96,32 @@ def _resume(theirs: tuple, spent: float, owed: bool) -> None:
 
 
 @contextlib.contextmanager
+def deferred(grace: float = GRACE):
+    """Hold a Ctrl-C until the block ends, then deliver it: unlike ``shielded`` it is kept,
+    not dropped. For a step whose answer must be written down before anything can stop the
+    command: a hook GitHub has just made, and the ID that is the only proof it is ours
+    (``cli.common._create_hooks``, #3487). Past ``grace`` seconds a Ctrl-C ends the block
+    where it stands. Off the main thread nothing is changed."""
+    started, got = time.monotonic(), []
+
+    def held(_signum, _frame):
+        if time.monotonic() - started >= grace:
+            raise KeyboardInterrupt
+        got.append(True)
+    try:
+        previous = signal.signal(signal.SIGINT, held)
+    except ValueError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
+        if got:
+            raise KeyboardInterrupt
+
+
+@contextlib.contextmanager
 def shielded(grace: float = GRACE):
     """Hold Ctrl-C off for the block, for at most ``grace`` seconds. Off the main thread
     nothing is changed: Python delivers Ctrl-C to the main thread only, and only it may set a

@@ -27,7 +27,7 @@ from .. import (
 from ..gate import shims as gate_shims
 from ..doctor import hook_checks
 from ..config import host_guards
-from . import hook_rollback, hooks_made
+from . import hook_rollback, hooks_made, shield
 
 
 # The Hermes plugin context register_cli was given: `migrate` writes settings through it (#425).
@@ -466,7 +466,7 @@ def _install_hooks(loop: dict, token_login: str | None, active: bool = False,
 def _create_hooks(loop: dict, token_login: str | None, active: bool, hooks: list) -> list[str]:
     """POST each of ``hooks`` (``(events, url, secret)``); any failure, or Ctrl-C, takes back
     the ones created (``hook_rollback``). ``unsure``: the URL of a POST GitHub has not answered,
-    the only one whose hook may exist unconfirmed; a POST GitHub refused (4xx) made none."""
+    the only one whose hook may exist unconfirmed (a 4xx made none; a Ctrl-C waits for the ID)."""
     baseline = _hook_listing(loop, token_login, require_active=False)
     created, unsure = [], set()
     try:
@@ -477,16 +477,17 @@ def _create_hooks(loop: dict, token_login: str | None, active: bool, hooks: list
                     "config": {"url": url, "content_type": "json", "secret": secret,
                                "insecure_ssl": "0"}}
             unsure = {url}
-            result = gh.api(loop, f"/repos/{loop['repo']}/hooks", method="POST", body=body,
-                            login=token_login or loop.get("read_token"))
-            if not isinstance(result, dict) or not isinstance(result.get("id"), int):
-                if result is None and 400 <= (gh.last_status() or 0) < 500:
+            with shield.deferred():     # a Ctrl-C waits until the answer is written down
+                result = gh.api(loop, f"/repos/{loop['repo']}/hooks", method="POST", body=body,
+                                login=token_login or loop.get("read_token"))
+                made = isinstance(result, dict) and isinstance(result.get("id"), int)
+                if made:
+                    created.append(hooks_made.note(result["id"]))
+                if made or (result is None and 400 <= (gh.last_status() or 0) < 500):
                     unsure = set()
+            if not made:
                 raise config.ConfigError(f"hook creation not confirmed for {url}: "
                                          f"{hook_write_need(loop, token_login)}")
-            unsure = set()
-            created.append(result["id"])
-            hooks_made.note(result["id"])
         state = "armed" if active else "paused"
         return [f"hook {id} → {url} ({state})" for id, (_, url, _) in zip(created, hooks, strict=True)]
     except (Exception, KeyboardInterrupt) as exc:   # Ctrl-C too (#2920); SystemExit keeps its meaning
