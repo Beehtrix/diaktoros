@@ -46,7 +46,7 @@ def cmd_apply(args) -> int:
     rc = _apply(args)
     if rc != 2:                                     # #3132: the form's host-wide destination
         loop = config.load_id(args.loop)
-        rc = max(rc, set_host_notice.apply_form(_loop_form(loop), loop, args.dry_run))
+        rc = max(rc, set_host_notice.apply_form(_loop_form(loop, args), loop, args.dry_run))
     if rc == 2 or not (getattr(args, "hooks", False) or getattr(args, "watchdog_shim", False)):
         return rc
     loop = config.load_id(args.loop)
@@ -167,9 +167,23 @@ def _move_hooks(args, loop: dict, hook_moves: list, attempted: list) -> None:
                                    insecure_ssl=ssl)
 
 
-def _loop_form(loop: dict) -> dict:
+def host_next(updated: dict) -> None:
+    """What follows a ``set --host``, and the settings form's address when it is another one: a
+    plain ``apply`` pushes the form, and would put that address back (#3508)."""
+    print(f"  next: `hermes dk apply --loop {updated['id']}` "
+          "(rewrites the routes' origin; add --hooks to repoint the hooks)")
+    form = str((cli_common._SETTINGS or {}).get("host") or "").strip()
+    if form and form.rstrip("/") != str(updated.get("host") or "").rstrip("/"):
+        print(f"  note: the plugin's settings form still says {form}, and `apply` puts that back. "
+              "Change it there too, or add --no-form")
+
+
+def _loop_form(loop: dict, args) -> dict:
     """The plugin settings as this loop takes them (``ingress.loop_form``): a loop with no fixer
-    seat is told which of the form's fields were not applied to it (#2965)."""
+    seat is told which of the form's fields were not applied to it (#2965). None with
+    ``--no-form``: the routes and hooks are then made what the loop's own config says."""
+    if getattr(args, "no_form", False):
+        return {}
     form, skipped = ingress.loop_form(loop, cli_common._SETTINGS)
     if skipped:
         print(f"[{loop['id']}] has no fixer seat (it only reviews), so these settings were not "
@@ -197,7 +211,7 @@ def _apply(args) -> int:
 
     try:
         # Select before stat: stale PAT fields for App seats are not effective paths (#1197).
-        form = _loop_form(loop)
+        form = _loop_form(loop, args)
         credentials.verify_token_settings(form, loop=loop)
         updated = config.normalize(settings_form.apply_settings(loop, form))
     except config.ConfigError as exc:
@@ -207,7 +221,7 @@ def _apply(args) -> int:
     if _identity_refusal(args, loop, updated):
         return 2
 
-    _stale_pat_notes(updated)
+    _stale_pat_notes(args, updated)
 
     identity, touched = route_sync._seat_diffs(loop, updated)
     # The installed registry can drift independently of the loop and the form. Repair those
@@ -343,8 +357,10 @@ def _busy_refusal(args, loop: dict, rebinding: set) -> bool:
     return False
 
 
-def _stale_pat_notes(updated: dict) -> None:
+def _stale_pat_notes(args, updated: dict) -> None:
     """A note for each form token file this apply leaves unapplied: its login is an App identity."""
+    if getattr(args, "no_form", False):
+        return
     # A form token file for a login the loop gives a GitHub App identity is not applied (the
     # identity keeps its App, #1163): say so, rather than "matches" over it.
     form = settings_form.settings_defaults(cli_common._SETTINGS)
@@ -603,6 +619,9 @@ def add_apply(sub) -> None:  # noqa: ANN001
                            help="loop id (its config file name; `list` shows them)")
     apply_cmd.add_argument("--dry-run", action="store_true",
                            help="show the diff without writing it")
+    apply_cmd.add_argument("--no-form", action="store_true",
+                           help="leave the settings form out: make the routes (and, with --hooks, "
+                                "the repo hooks) what the loop's own config says, after a `set`")
     apply_cmd.add_argument("--identity-from-form", action="store_true",
                            help="move a seat off its GitHub App identity to the login the settings "
                                 "form names (refused otherwise: `identity` moves seats deliberately)")

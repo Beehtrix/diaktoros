@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_token_file_settings as tf  # noqa: E402
-from diaktoros import config, routes  # noqa: E402
+from diaktoros import config, host_notice, routes  # noqa: E402
 from diaktoros.cli import common as cli_common  # noqa: E402
 from diaktoros.config import settings_form  # noqa: E402
 
@@ -169,6 +169,25 @@ class ApplyEveryFormKey(unittest.TestCase):
 
     def test_apply_never_says_already_matches_over_a_change_the_form_makes(self):
         self.every_key("routes installed", (0,))
+
+    def test_no_form_leaves_every_key_out(self):
+        """#3508: the loop file, the routes and the host-wide destination stay as they are, with
+        every key of the form filled in; a plain ``apply`` of the host-wide one still writes it."""
+        def held():
+            loop = config.load_id("widgets")
+            host = host_notice.path()
+            return (self.loop_file().read_bytes(), {name: routes.route(name)
+                                                    for name in cli_common._routes_of(loop).values()},
+                    host.read_bytes() if host.exists() else None)
+        before = held()
+        self.assertIsNone(before[2])
+        rc, out = self.run_cli(["apply", "--loop", "widgets", "--no-form"],
+                               {key: self.value(key) for key in PUSHES})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(held(), before, out)
+        self.addCleanup(lambda: routes.restore_entries({PUSHES["host_notice_route"]: None}))
+        self.run_cli(["apply", "--loop", "widgets"], {key: self.value(key) for key in HOST_KEYS})
+        self.assertIsNotNone(held()[2])
 
     def test_the_same_with_no_route_installed_to_notice_the_change(self):
         # A moved host also drifts the installed routes' URLs, which would hide a missing host

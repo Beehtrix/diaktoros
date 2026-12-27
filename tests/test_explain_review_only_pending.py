@@ -45,5 +45,24 @@ class PendingReviewOnly(te.Base):
         self.assertNotIn("pushes a fix", report["next"]["action"])
 
 
+class NotAskedYet(te.Base):
+    """A PR nobody has asked a review of: its next step names the fixer only when it has one."""
+    explain = te.ParkedReviewOnly.explain
+
+    def test_a_review_only_authors_pr_is_not_told_to_wait_for_a_fixer(self):
+        self.reviews = []
+        for author, starts in (("Owner-Human", "ask for review of head "),
+                               (fg.LIVE["user"]["login"], "the fixer asks for review of head ")):
+            with self.subTest(author):
+                path = config.config_dir() / "one.json"
+                path.write_text(json.dumps({**json.loads(path.read_text()),
+                                            "review_only": ["owner-human"]}))
+                self.loop = config.load_id("one")
+                self.live = {**fg.LIVE, "user": {"login": author}, "requested_reviewers": []}
+                step = self.explain()["next"]
+                self.assertEqual(step["kind"], "review-request", step)
+                self.assertTrue(step["action"].startswith(starts), step["action"])
+
+
 if __name__ == "__main__":
     unittest.main()
