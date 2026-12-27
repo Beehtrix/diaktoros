@@ -1303,6 +1303,8 @@ They read the loop's config, the run ledger and — for `health` — the install
 without mutating loop state. `settings` returns the plugin form's schema and effective values plus
 each loop's effective seats, budgets and flags, so the Desktop form can render what a loop runs
 as without applying anything; a token field is a path and the file is never opened.
+A plugin update under a running dashboard waits up to 10 seconds for the requests still running.
+One sent meanwhile answers 503 before it does anything; try it again.
 Its one ledger write is `POST /retry` with `{loop, pr, seat, head}`, the Retry button's
 confirmation; how it re-reads the ledger and what it refuses are in
 [security](security.md#scoped-write-policy).

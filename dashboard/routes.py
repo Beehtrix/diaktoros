@@ -21,7 +21,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Request, WebSocket
 
-from diaktoros import desktop_api, desktop_events, desktop_setup, profile_setup
+from diaktoros import desktop_api, desktop_events, desktop_setup, page_requests, profile_setup
 
 router = APIRouter()
 
@@ -35,7 +35,10 @@ async def events(websocket: WebSocket):
 
 def _answer(fn, *args):
     try:
-        return fn(*args)
+        with page_requests.running():
+            return fn(*args)
+    except page_requests.Closed as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
     except desktop_api.NotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
     except desktop_api.Forbidden as exc:
