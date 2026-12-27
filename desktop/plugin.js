@@ -1304,6 +1304,12 @@ const SETUP_FINISH_AFTER = 'If you say no to everything it offers, the wizard as
 const SETUP_FINISH = {
   start: 'To be asked about it, run in a terminal:',
   hand: 'The wizard cannot tell this loop from another loop of its repository, so it does not offer it here. hermes dk set and hermes dk triage add them by the loop\u2019s id.' }
+// Webhooks, the step's third part (#3378): shown, with no boxes. The terminal moves the loop,
+// proves it with GitHub's ping and undoes it if that fails; the page gives its command.
+const SETUP_WEBHOOKS_AGAIN = ' --webhook-host https://YOUR-GATEWAY'
+const SETUP_WEBHOOKS = {
+  offer: 'This loop hears of a pull request from the watchdog\u2019s sweep, some minutes after it happens. With webhooks GitHub tells it at once. That takes an address GitHub can reach your Hermes gateway at; without one, the sweep needs none. The terminal sets webhooks up, and undoes it if GitHub\u2019s ping is not answered. This page has no boxes for it.',
+  declined: 'You said no to webhooks for this loop, so the wizard does not ask again by itself. To be asked, run this in a terminal with your gateway\u2019s address in place of https://YOUR-GATEWAY:' }
 // The host's bounds: a profile's name may be as long as a directory's, and is never cut to fit.
 const SETUP_ANSWER_MAX = 200
 const SETUP_PROFILE_MAX = 255
@@ -1365,6 +1371,15 @@ function validateSetup(data) {
         !(loop.finish_way === 'start' ? filled(loop.finish_command) &&
             loop.finish_command.startsWith('hermes dk start --repo=')
           : loop.finish_command === '')) throw invalidResponse('setup')
+    // Webhooks: offered or told no only for a loop with a fixer that the terminal can reach,
+    // and the only command is the wizard's own; told no, it ends in the flag that asks again.
+    const hooks = loop.finish_webhooks
+    const again = loop.finish_webhooks_command
+    if (!['', 'offer', 'declined'].includes(hooks) || (hooks && (!loop.fixer || loop.finish_way === 'hand')) ||
+        !(hooks === '' ? again === ''
+          : filled(again) && again.startsWith('hermes dk start --repo=') &&
+            again.endsWith(SETUP_WEBHOOKS_AGAIN) === (hooks === 'declined')) ||
+        (hooks === 'offer' && loop.finish_way === 'start' && again !== loop.finish_command)) throw invalidResponse('setup')
   }
   return data
 }
@@ -1660,6 +1675,14 @@ function Setup() {
             ' for this loop, so the command below does not ask about that; to be asked again, name its profile in the boxes. ' : '') +
           SETUP_FINISH[loop.finish_way],
         loop.finish_way === 'start' ? jsx(SetupCommand, { text: loop.finish_command, copied, onCopy }) : null] }, 'finish:' + loop.id)),
+      // Webhooks has a line of its own and no boxes. Offered beside a part with boxes, the
+      // one command above asks about both, so it is not given twice.
+      data.loops.filter(loop => Object.hasOwn(SETUP_WEBHOOKS, loop.finish_webhooks)).map(loop => jsxs('div', { className: 'flex min-w-0 flex-col gap-2 text-xs', children: [
+        settingsText(loop.id) + (loop.repo ? ' · ' + settingsText(loop.repo) : '') + ': ' + SETUP_WEBHOOKS[loop.finish_webhooks] +
+          (loop.finish_webhooks !== 'offer' ? '' : loop.finish_way === 'start' ? ' The command above asks about it too.'
+            : ' To be asked about it, run in a terminal:'),
+        loop.finish_webhooks === 'offer' && loop.finish_way === 'start' ? null
+          : jsx(SetupCommand, { text: loop.finish_webhooks_command, copied, onCopy })] }, 'webhooks:' + loop.id)),
       !step ? null : jsxs('div', { className: 'flex min-w-0 flex-col gap-3', children: [
         jsx('h3', { className: 'text-sm font-medium', children: loop
           ? settingsText(step.title) + ': ' + settingsText(loop.id) + (loop.repo ? ' · ' + settingsText(loop.repo) : '')
