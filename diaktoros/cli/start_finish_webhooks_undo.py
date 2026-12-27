@@ -83,6 +83,24 @@ def _unhost(lid: str, seen: bytes, more: dict) -> bool:
     return bool(done)
 
 
+def unmoved(lid: str, at: str, saved: tuple | None) -> str:
+    """What is said of a loop the part's ``set`` did not leave moved (``state``), and of the
+    token file this run wrote (``saved``), which no failed run may leave unsaid (#3498).
+
+    As it was: nothing maps the token, so the file is deleted. Anything else: the loop is not
+    the one shown, and may be using the file, so it is left and named."""
+    if at == "as it was":
+        wrong = _unsaved(saved)
+        return ("The loop is as it was; nothing was changed." + (
+            "" if not saved else f" {wrong[0]}." if wrong else
+            " The token this run saved was deleted."))
+    return ("The loop is not the one this part showed you, so nothing more was done here. Look "
+            f"before running anything again: `hermes dk status --loop {lid}`." + (
+                "" if not saved else
+                f" The token this run saved is at {saved[0]} and was left, since the loop may be "
+                f"using it: delete that file if `hermes dk show --loop {lid}` does not name it."))
+
+
 def missed(lid: str) -> str:
     """What is said, however the part ended, of a pull request opened while it ran. However
     long that was: nothing bounds it, so no "last few minutes"."""

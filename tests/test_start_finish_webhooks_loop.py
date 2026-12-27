@@ -174,14 +174,16 @@ class Loop(World):
     def test_an_account_that_cannot_read_the_webhooks_is_told_what_it_takes(self):
         self.set_world(refuse=[self.reader])
         wrong, askable = hooks._ready(self.loop, self.after, self.reader)
-        self.assertRegex(wrong, rf"^{self.reader} cannot read the webhooks of acme/widgets \(.+\)$")
-        self.assertTrue(askable, "an admin's token is what is asked for next")
+        self.assertRegex(wrong, rf"^{self.reader}, the account the loop reads with, cannot read the "
+                                r"webhooks of acme/widgets \(.+\)\. On webhooks the loop checks its own")
+        self.assertFalse(askable, "another account's token does not let the loop read them")
         self.assertEqual(self.writes(), [])
 
-    def test_an_account_the_loop_has_no_token_for_is_refused_before_github_is_asked(self):
+    def test_an_account_the_loop_has_no_token_for_is_one_whose_token_is_asked_for(self):
         self.assertEqual(hooks._ready(self.loop, self.after, "stranger"),
                          ("The loop has no token for stranger", True))
-        self.assertEqual(self.on_github("calls"), [])
+        self.assertEqual(self.on_github("calls"), [["GET", "/repos/acme/widgets/hooks", self.reader]],
+                         "asked only as the reader, and nothing as the stranger")
 
     def test_a_hook_github_will_not_delete_is_named_and_the_loop_still_goes_back(self):
         self.set_world(ping=401, fail=["DELETE"])

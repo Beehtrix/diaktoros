@@ -113,22 +113,30 @@ def check(value: str, to: pathlib.Path) -> str:
 def save(value: str, to: pathlib.Path) -> str:
     """Save ``value`` at ``to``, mode 0600. "" when it is there (now, or already and safely
     the same token), else what stopped it; never written over a file that is there."""
+    return write(value, to)[0]
+
+
+def write(value: str, to: pathlib.Path) -> tuple[str, bool]:
+    """``save``, and whether this call made the file: ``("", True)`` only when its own
+    exclusive create did. A file that was already there holding the same token is ``("",
+    False)``, whoever wrote it and however lately: a caller that deletes what it wrote must not
+    take another writer's file for its own (#3498)."""
     fd, wrong = _directory(to.parent, make=True)
     if fd is None:
-        return wrong or f"could not make {to.parent}"
+        return wrong or f"could not make {to.parent}", False
     try:
         there = _there(fd, to, value)
         if there is not None:
-            return there
+            return there, False
         try:
             new = os.open(to.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600,
                           dir_fd=fd)
         except OSError as exc:            # it appeared since the look above: not written over
-            return f"could not write {to}: {exc.strerror or exc}"
+            return f"could not write {to}: {exc.strerror or exc}", False
         with os.fdopen(new, "w") as out:
             out.write(value + "\n")
             out.flush()
             os.fsync(out.fileno())
-        return ""
+        return "", True
     finally:
         os.close(fd)

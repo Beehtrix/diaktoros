@@ -71,14 +71,23 @@ def _taken(moved: dict, admin: str) -> tuple[list | None, str]:
 
 
 def _ready(loop: dict, moved: dict, admin: str) -> tuple[str, bool]:
-    """``("", False)`` when the part may start, else ``(why not, whether another account's
-    token would do)``. ``moved``: the loop as it would be on webhooks."""
+    """``("", False)`` when the part may start, else ``(why not, whether the token of the
+    account named would do)``. ``moved``: the loop as it would be on webhooks.
+
+    The account the loop reads with must read the repository's webhooks whoever creates them:
+    on webhooks the gates and the watchdog ask as it whether the loop is armed
+    (``gate.hooks_read``), and a loop they cannot ask about is silent (#3498)."""
+    reader, repo = str(loop.get("read_token") or ""), loop["repo"]
+    taken, error = _taken(moved, reader)
+    if taken is None:
+        return admins.reader_must(reader, repo, error), False
+    if taken:
+        return admins.there(loop, moved, taken), False
     if cli_common.admin_unmapped(loop, admin):
         return f"The loop has no token for {admin}", True
-    taken, error = _taken(moved, admin)
-    if taken is None:
-        return f"{admin} cannot read the webhooks of {loop['repo']} ({error})", True
-    return (admins.there(loop, moved, taken), False) if taken else ("", False)
+    error = "" if admin == reader else _taken(moved, admin)[1]
+    return (f"{admin} cannot read the webhooks of {repo} ({error}). Give the token the loop "
+            f"has for {admin} that permission, or name another account") if error else "", False
 
 
 def _proven(lid: str, admin: str, before: dict) -> str:
@@ -139,8 +148,6 @@ def _move(args, loop: dict, seen: bytes, host: str, admin: str, name: str, given
     saved = (given.file, given.value) if wrote else None
     moved = {**loop, "host": host, "ingress": "repo-hooks",
              **({"tokens": {**(loop.get("tokens") or {}), **tokens}} if tokens else {})}
-    look = ("The loop is not the one this part showed you, so nothing more was done here. Look "
-            f"before running anything again: `hermes dk status --loop {lid}`.")
 
     def undone(what: str) -> int:
         return undo.failed(lid, name, what,
@@ -153,8 +160,7 @@ def _move(args, loop: dict, seen: bytes, host: str, admin: str, name: str, given
         at = undo.state(lid, seen, host, tokens=tokens)
         if at != "moved":
             print(f"\nWebhooks were not set up: `set` {'did not finish' if code else 'finished'} "
-                  f"(exit {code}), and what it said is above. "
-                  + ("The loop is as it was; nothing was changed." if at == "as it was" else look))
+                  f"(exit {code}), and what it said is above. {undo.unmoved(lid, at, saved)}")
             return code or 1
         what = (f"`set` did not finish (exit {code})" if code else
                 _steps(lid, moved, admin, verb, made))
@@ -164,8 +170,8 @@ def _move(args, loop: dict, seen: bytes, host: str, admin: str, name: str, given
         print("\nInterrupted.")
         if at == "moved" or made:
             undone("it was interrupted")
-        elif at != "as it was":
-            print(look)
+        else:
+            print(undo.unmoved(lid, at, saved))
         raise
     if what:
         return undone(what)
@@ -216,10 +222,6 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
     if not wrong and getattr(args, _TOKEN.key, ""):     # given: that account manages them
         wrong, askable = f"A token to manage the webhooks with was given ({_TOKEN.flag})", True
     given = admins.ask(args, loop, wrong, getattr(args, _ADMIN.key, ""), redact) if askable else None
-    there = given and [hook.get("id") for hook in _ours(moved, given.hooks)]
-    if there:                               # as the admin sees them: the loop's account could not
-        given.done()
-        wrong, askable, given = admins.there(loop, moved, there), False, None
     if wrong and not given:
         if not askable:
             print(f"   {wrong}.\nNothing was changed.")

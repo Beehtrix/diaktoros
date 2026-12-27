@@ -1695,7 +1695,7 @@ function Setup() {
             children: settingsText(item.id) + (item.repo ? ' · ' + settingsText(item.repo) : '') }, item.id)) }) : null,
         // #3475: the boxes ask for no token; the command can. Say no to everything it offers
         // and the wizard asks whether to go on to one review, which needs a token.
-        loop ? jsx(Muted, { text: 'Every box is optional: the terminal asks for what is left out, and before it changes the loop. These boxes ask for no token. The terminal asks for one only if you set up webhooks and the loop\u2019s own account cannot manage the repository\u2019s webhooks. ' + SETUP_FINISH_AFTER }) : null,
+        loop ? jsx(Muted, { text: 'Every box is optional: the terminal asks for what is left out, and before it changes the loop. These boxes ask for no token. The terminal asks for one only if you set up webhooks and name another account to create them. ' + SETUP_FINISH_AFTER }) : null,
         loop && loop.finish_declined.length ? jsx('div', { role: 'status', className: 'max-w-lg text-xs', children:
           'You said no to ' + loop.finish_declined.map(part => SETUP_PARTS[part]).join(' and ') +
           ' for this loop, so the wizard does not ask about it again by itself. Name its profile here and the command will ask.' }) : null,

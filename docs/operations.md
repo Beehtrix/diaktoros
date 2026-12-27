@@ -1177,8 +1177,8 @@ command** returns the full `hermes dk start` command. Where you said no to an of
 says so, and naming a profile in that part's box is how to be asked again. A loop that shares its
 repository with another gets no boxes: `hermes dk start` cannot tell them apart, so the page names
 the two commands that add the parts by the loop's id. The boxes ask for no token. The command
-asks for one in the terminal only if you set up webhooks and the loop's own account cannot manage
-the repository's webhooks. If you decline everything the command offers, the wizard asks before
+asks for one in the terminal only if you set up webhooks and name another account to create
+them. If you decline everything the command offers, the wizard asks before
 it goes on to one review, which needs a token.
 
 The step's third part, webhooks, has a line and no boxes. For a loop the terminal would offer it

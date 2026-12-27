@@ -99,8 +99,9 @@ WEBHOOKS_ASKS = (
         "token: Webhooks, read and write). Left out: the account the loop reads with", _login,
         optional=True),
     Ask("hook_admin_token", "--hook-admin-token-file", "GitHub token of an admin of the repository",
-        "asked only when the account above cannot manage the repository's webhooks. It is "
-        "saved for the loop after your yes to the move, and not at all if the move is undone. "
+        "asked when the account above is one the loop has no token for; given as a flag, it is "
+        "the one used. It is saved for the loop after your yes to the move, and not at all if "
+        "the move is undone. "
         "As a flag it is a file holding the token, never the token itself", _any, secret=True,
         optional=True),
 )

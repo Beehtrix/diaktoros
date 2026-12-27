@@ -4133,9 +4133,9 @@ test('setup: the finish step has boxes for exactly what the chosen loop lacks, a
   assert.match(text, /Finish the loop: g · acme\/gadgets/)
   assert.deepEqual(finishInputs(h), [ADJ, ...TRIAGE_BOXES])
   // #3475: the boxes ask for no token, the command can: declined, it goes on to one review.
-  // And for webhooks it asks for an admin's token when the loop's own account cannot (#3378).
+  // And for webhooks it asks for an admin's token when another account is named to create them (#3378).
   const after = /If you say no to everything it offers, the wizard asks before it goes on to one review, which needs a GitHub token and a pull request; a no there ends it with nothing changed\./
-  assert.match(text, /Every box is optional: the terminal asks for what is left out, and before it changes the loop\. These boxes ask for no token\. The terminal asks for one only if you set up webhooks and the loop\u2019s own account cannot manage the repository\u2019s webhooks\. If you say no to everything/)
+  assert.match(text, /Every box is optional: the terminal asks for what is left out, and before it changes the loop\. These boxes ask for no token\. The terminal asks for one only if you set up webhooks and name another account to create them\. If you say no to everything/)
   assert.doesNotMatch(text, /This step asks for no token/)
   assert.match(text, after)
   assert.doesNotMatch(text, /It asks for no token\./)

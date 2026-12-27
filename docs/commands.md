@@ -211,29 +211,37 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    happens, and needs no address GitHub can reach. With webhooks GitHub tells it at once. That
    takes an address GitHub can reach your Hermes gateway at from the internet; without one, say
    no: the sweep loses nothing but the minutes. It asks one thing, that address
-   (`--webhook-host`). It manages the repository's webhooks as an account the loop already
+   (`--webhook-host`). It creates the repository's webhooks as an account the loop already
    has a token for, the one it reads with unless `--hook-admin LOGIN` names another. That
    account must be an admin of the repository whose token may manage webhooks (classic:
    `admin:repo_hook`; fine-grained: Webhooks, read and write).
 
-   Only when that account cannot does the part ask for a token: the loop's account cannot read
-   the repository's webhooks, or `--hook-admin` names an account the loop has no token for.
-   It then asks for the token of an admin of the repository, typed and not shown, or as a
-   file with `--hook-admin-token-file`. Before anything is saved or changed it asks GitHub
+   Whichever account creates them, the account the loop reads with must be able to read the
+   repository's webhooks (classic: `repo` or `read:repo_hook`; fine-grained: Webhooks, read).
+   On webhooks the loop checks its own webhooks as that account to know whether it is armed,
+   and a loop that cannot be asked about is silent. So when it cannot read them the part does
+   not start, and no other account's token is asked for: give the reader's token that
+   permission and run it again.
+
+   The part asks for a token in two cases: `--hook-admin` names an account the loop has no
+   token for, or you give a token file yourself (`--hook-admin-token-file`), which is then
+   the one used. It takes the token of an admin of the repository, typed and not shown, or
+   the file. Before anything is saved or changed it asks GitHub
    whose token it is and whether it reads the repository's webhooks. An account the loop
    already has a token for (the one it reads with, the reviewer, the fixer) is refused:
    saving this token would replace that one. Give the token the loop already has the
    permission, or use another admin account. The token is saved only after your yes to the
    move: a typed one to `$HERMES_HOME/keys/LOGIN-pat`, mode 0600 and never over a file that
    is there; a file you named is read where it is and never written. The loop is told to
-   manage its webhooks with it in the same change as the move. If the move is undone, so is
-   that, and a file this run wrote is deleted; a file of yours is left alone.
+   manage its webhooks with it in the same change as the move. If the move is undone, or
+   never lands, so is that, and a file this run wrote is deleted; a file of yours, or one
+   that was there before, is left alone. Where the wizard cannot tell whether the loop is
+   using the file it wrote, it leaves it and says where it is.
 
    Whether an account may write webhooks, not only read them, is found out only when they are
    created, which is after the loop has been moved: a token that can read and not write fails
-   there, and the move is undone as below. Run the part again with an admin's token
-   (`--hook-admin LOGIN --hook-admin-token-file FILE`, or name the admin and type the token
-   when asked).
+   there, and the move is undone as below. Run the part again with an admin's token:
+   `--hook-admin LOGIN` and type the token when asked, or `--hook-admin-token-file FILE`.
 
    It says what will change and asks. Yes runs, in order: [`set --host ADDRESS --ingress
    repo-hooks`](#set), bound to the loop you were shown (`--if-config`);
@@ -319,7 +327,7 @@ wizard gets to the same loop a step at a time, each one optional.
 | `--triage-labels` | `TRIAGE_LABELS` |  | commas between them, as they are spelled on the repository, for example bug,feature,docs,question. It applies at most three to an issue |
 | `--webhook-host` | `WEBHOOK_HOST` |  | its origin, as in https://hooks.example.com. GitHub posts each event there, so it must be reachable from the internet |
 | `--hook-admin` | `HOOK_ADMIN` |  | one this loop already has a token for, and an admin of the repository (a fine-grained token: Webhooks, read and write). Left out: the account the loop reads with |
-| `--hook-admin-token-file` | `HOOK_ADMIN_TOKEN` |  | asked only when the account above cannot manage the repository's webhooks. It is saved for the loop after your yes to the move, and not at all if the move is undone. As a flag it is a file holding the token, never the token itself |
+| `--hook-admin-token-file` | `HOOK_ADMIN_TOKEN` |  | asked when the account above is one the loop has no token for; given as a flag, it is the one used. It is saved for the loop after your yes to the move, and not at all if the move is undone. As a flag it is a file holding the token, never the token itself |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 

@@ -195,7 +195,7 @@ class Refuses(Asks):
 
 class Given:
     """An admin as ``admins.ask`` returns one, with what was done to it."""
-    login, hooks = "boss", ()
+    login = "boss"
 
     def __init__(self, file="/keys/boss-pat", value="typed", cannot_save=""):
         self.file, self.value, self.cannot_save, self.did = pathlib.Path(file), value, cannot_save, []
@@ -217,8 +217,10 @@ class AdminToken(Asks):
 
     def setUp(self):
         super().setUp()
-        self.unready, self.askable = "owner cannot read the webhooks of acme/widgets (HTTP 404)", True
-        self.admin = Given()
+        self.unready, self.askable = "The loop has no token for boss", True
+        self.admin, self.deleted = Given(), []
+        self.enterContext(mock.patch.object(
+            hooks.undo, "_unsaved", side_effect=lambda saved: self.deleted.append(saved) or []))
 
     def moved(self, *_admin) -> list:
         first, apply, arm = super().moved("--admin-token=boss")
@@ -267,14 +269,55 @@ class AdminToken(Asks):
         self.assertIn("   /keys is mode 755: group or other can get into it\nNothing was changed.", out)
         self.assertEqual(self.admin.did, ["save", "done"])
 
-    def test_webhooks_the_admin_can_see_for_the_loops_routes_stop_it_too(self):
-        self.admin.hooks = [{"id": 9, "config": {"url": f"{THERE}/p/critic/webhooks/widgets-review"}}]
-        with mock.patch.object(hooks.cli_common, "_hook_route_names", return_value=["widgets-review"]):
-            code, out = self.start(typed=[*FIXED, "n", "y", THERE])
-        self.assertEqual((code, self.after_fix()), (2, []), out)
-        self.assertIn("acme/widgets already has webhooks for this loop's routes (9).", out)
-        self.assertIn("Nothing was changed.", out)
-        self.assertEqual(self.admin.did, ["done"])
+    KEY = (pathlib.Path("/keys/boss-pat"), "typed")
+
+    def test_a_set_that_changed_nothing_deletes_the_token_this_run_saved_and_says_so(self):
+        # #3498 review, F2: the file was written before `set`, and no failed run leaves it unsaid.
+        self.breaks, self.at = "set", "as it was"
+        code, out = self.start(typed=[*FIXED, "n", *YES])
+        self.assertEqual((code, self.undone, self.deleted), (1, [], [self.KEY]), out)
+        self.assertIn("The loop is as it was; nothing was changed. The token this run saved was "
+                      "deleted.\n", out)
+
+    def test_a_token_that_could_not_be_deleted_is_named(self):
+        self.breaks, self.at = "set", "as it was"
+        with mock.patch.object(hooks.undo, "_unsaved", return_value=[
+                "the token saved at /keys/boss-pat was not deleted (busy): delete that file"]):
+            code, out = self.start(typed=[*FIXED, "n", *YES])
+        self.assertEqual(code, 1, out)
+        self.assertIn("nothing was changed. the token saved at /keys/boss-pat was not deleted "
+                      "(busy): delete that file.\n", out)
+
+    def test_a_loop_that_is_not_the_one_shown_keeps_the_token_and_names_its_file(self):
+        for at in ("other", "unknown"):
+            with self.subTest(at):
+                self.breaks, self.at = "set", at
+                self.setups.clear(), self.deleted.clear()
+                code, out = self.start(typed=[*FIXED, "n", *YES])
+                self.assertEqual((code, self.undone, self.deleted), (1, [], []), out)
+                self.assertIn("`hermes dk status --loop widgets`. The token this run saved is at "
+                              "/keys/boss-pat and was left, since the loop may be using it: delete "
+                              "that file if `hermes dk show --loop widgets` does not name it.\n", out)
+
+    def test_their_own_file_is_neither_deleted_nor_spoken_of(self):
+        self.admin, self.breaks, self.at = Given("/home/me/boss.pat", ""), "set", "as it was"
+        code, out = self.start(typed=[*FIXED, "n", *YES])
+        self.assertEqual((code, self.deleted), (1, [None]), out)
+        self.assertIn("The loop is as it was; nothing was changed.\n", out)
+        self.assertNotIn("token this run saved", out)
+
+    def test_ctrl_c_before_the_move_landed_deletes_the_token_this_run_saved(self):
+        self.at, out = "as it was", io.StringIO()
+
+        def verb(*_argv):
+            raise KeyboardInterrupt
+        with mock.patch.object(setup_command, "_verb", side_effect=verb), redirect_stdout(out), \
+                self.assertRaises(KeyboardInterrupt):
+            hooks._move(argparse.Namespace(), LOOP, SEEN, THERE, "boss", "acme/widgets",
+                        self.admin, True)
+        self.assertEqual((self.undone, self.deleted), ([], [self.KEY]))
+        self.assertEqual(out.getvalue(), "\nInterrupted.\nThe loop is as it was; nothing was "
+                         "changed. The token this run saved was deleted.\n")
 
     def test_a_failure_hands_the_undo_the_mapping_and_the_file_this_run_wrote(self):
         for admin, saved in ((Given(), (pathlib.Path("/keys/boss-pat"), "typed")),
@@ -373,7 +416,7 @@ class Undoes(Asks):
     def test_an_interrupt_in_a_set_that_changed_nothing_undoes_nothing(self):
         seen, out = self.interrupted("set", "as it was")
         self.assertEqual((seen, self.undone), (["set"], []))
-        self.assertEqual(out, "\nInterrupted.\n")
+        self.assertEqual(out, "\nInterrupted.\nThe loop is as it was; nothing was changed.\n")
 
     def test_an_interrupt_with_a_loop_that_is_not_the_one_shown_says_to_look(self):
         for where in ("other", "unknown"):

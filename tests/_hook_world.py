@@ -3,7 +3,8 @@
 
 Its world is the JSON file named by ``HOOK_WORLD``: ``hooks`` (as GitHub lists them),
 ``deliveries`` (per hook id), ``ping`` (the status a ping is answered with; ``null`` for one
-nobody sees arrive), ``refuse`` (logins whose every hook request is answered 404), ``calls``
+nobody sees arrive), ``refuse`` (logins whose every hook request is answered 404),
+``readonly`` (logins that may read webhooks and are answered 403 for any other request), ``calls``
 (each request it took, as ``[method, path, login]``) and ``user`` (the login a token that is
 not mapped on the loop acts as: what ``GET /user`` answers).
 """
@@ -27,6 +28,9 @@ def main() -> None:
         hooks = world["hooks"]
         if login in world["refuse"] or method in world.get("fail", []):
             answer = {"__gh_stub_response__": {"status": 404, "headers": {}, "body": {"message": "Not Found"}}}
+        elif login in world.get("readonly", []) and method != "GET":
+            answer = {"__gh_stub_response__": {"status": 403, "headers": {}, "body": {
+                "message": "Resource not accessible by personal access token"}}}
         elif number is None and method == "POST":
             answer = {"id": max([hook["id"] for hook in hooks] + [100]) + 1, "active": True, **body}
             hooks.append(answer)

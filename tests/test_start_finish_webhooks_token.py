@@ -19,23 +19,24 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_start_finish_webhooks_loop as base  # noqa: E402
-from diaktoros import selftest  # noqa: E402
+from diaktoros import config, gate, selftest  # noqa: E402
 from diaktoros.trusted_fetch import FetchDenied  # noqa: E402
-from diaktoros.cli import start_command, start_keys  # noqa: E402
+from diaktoros.cli import setup_command, start_command, start_keys  # noqa: E402
 from diaktoros.cli import start_finish_webhooks as hooks  # noqa: E402
 from diaktoros.cli import start_finish_webhooks_admin as admins  # noqa: E402
 from diaktoros.cli import start_finish_webhooks_undo as undo  # noqa: E402
 
 THERE, UNDONE = base.THERE, base.UNDONE
 SECRET = "ghp_adminTOKENadminTOKENadminTOKEN0123"
-WHY = "reader-acct cannot read the webhooks of acme/widgets (HTTP 404)"
+WHY = "The loop has no token for boss"
 
 
 class Token(base.World):
     def setUp(self):
         super().setUp()
-        # The loop's own account cannot read the repository's webhooks; "boss" is an admin.
-        self.set_world(refuse=[self.reader], user="boss")
+        # The loop's own account can read the repository's webhooks and not change them (a
+        # fine-grained token with Webhooks: read); "boss" is an admin.
+        self.set_world(readonly=[self.reader], user="boss")
         self.theirs = self.tmp / "boss.pat"             # a file of the person's own
         self.theirs.write_text(SECRET + "\n")
         self.theirs.chmod(0o600)
@@ -72,10 +73,43 @@ class Token(base.World):
     def now(self) -> dict:
         return json.loads(self.file.read_bytes())
 
-    def test_the_loops_own_account_cannot_so_an_admins_token_would_do(self):
-        wrong, askable = hooks._ready(self.loop, self.after, self.reader)
-        self.assertRegex(wrong, r"^reader-acct cannot read the webhooks of acme/widgets \(.*HTTP 404")
-        self.assertTrue(askable)
+    def test_an_admin_the_loop_has_no_token_for_is_asked_for(self):
+        self.assertEqual(hooks._ready(self.loop, self.after, "boss"), (WHY, True))
+        self.assertEqual(hooks._ready(self.loop, self.after, self.reader), ("", False),
+                         "the loop's own account reads them: whether it may write is not known yet")
+
+    def test_a_reader_that_cannot_read_the_webhooks_stops_it_whoever_would_create_them(self):
+        # #3498 review, F1: on webhooks the gates and the watchdog ask as the reader whether the
+        # loop is armed. An admin's token does not help them, so it is not asked for.
+        self.set_world(refuse=[self.reader], readonly=[])
+        for admin in (self.reader, "boss"):
+            with self.subTest(admin):
+                wrong, askable = hooks._ready(self.loop, self.after, admin)
+                self.assertFalse(askable)
+                self.assertRegex(wrong, r"^reader-acct, the account the loop reads with, cannot read "
+                                        r"the webhooks of acme/widgets \(.*HTTP 404")
+                self.assertIn("On webhooks the loop checks its own webhooks as that account, so its "
+                              "token must be able to read them", wrong)
+        self.assertEqual(self.writes(), [])
+
+    def test_the_readers_own_token_fails_at_the_create_and_the_move_is_undone(self):
+        # Read and not write passes the first look (#3496): it is found out at the create.
+        with redirect_stdout(self.said):
+            code = hooks._move(argparse.Namespace(), self.loop, self.shown, THERE, self.reader,
+                               "acme/widgets")
+        self.assertEqual(code, 1, self.said.getvalue())
+        self.assertIn("`apply --hooks` could not create them", self.said.getvalue())
+        self.assertEqual((self.file.read_bytes(), self.on_github()), (self.shown, []))
+
+    def test_after_the_move_the_gate_and_the_watchdog_can_tell_the_loop_is_armed(self):
+        # #3498 review, F1, end to end: not the wizard's own ping as the admin, but what the
+        # unattended loop asks as its reader.
+        code, out = self.move(self.ask())
+        self.assertEqual(code, 0, out)
+        loop = config.load_id("widgets")
+        self.assertEqual(gate.hooks_read(loop), (True, ""))
+        self.set_world(refuse=[self.reader], readonly=[])       # what it would be otherwise
+        self.assertIsNone(gate.hooks_read(loop)[0])
 
     def test_a_typed_token_is_checked_saved_after_the_yes_and_used_for_the_webhooks(self):
         given = self.ask()
@@ -127,6 +161,7 @@ class Token(base.World):
         self.set_world(ping=401)
         given = self.ask()
         self.assertEqual(given.save(), ("", False), "there already: not this run's to delete")
+        given = self.ask()
         code, out = self.move(given)
         self.assertEqual(code, 1, out)
         self.assertEqual(self.file.read_bytes(), self.shown)
@@ -159,6 +194,89 @@ class Token(base.World):
         self.assertTrue(self.key.exists(), "the loop still reads it, so the file is not deleted")
         self.assertEqual(self.now()["ingress"], "sweep", "the move itself was set back")
 
+    def saved_then(self, verb):
+        """The typed token saved, then the move with ``set`` replaced by ``verb``."""
+        given = self.ask()
+        wrong, wrote = given.save()
+        self.assertEqual((wrong, wrote, self.key.exists()), ("", True, True))
+        code = None
+        with mock.patch.object(setup_command, "_verb", side_effect=verb), redirect_stdout(self.said):
+            try:
+                code = hooks._move(argparse.Namespace(), self.loop, self.shown, THERE, "boss",
+                                   "acme/widgets", given, wrote)
+            except KeyboardInterrupt:
+                code = "interrupted"
+        return code, self.said.getvalue()
+
+    def test_a_set_that_refuses_leaves_no_token_of_this_runs_on_disk(self):            # F2
+        code, out = self.saved_then(lambda *_argv: 2)
+        self.assertEqual(code, 2, out)
+        self.assertIn("The loop is as it was; nothing was changed. The token this run saved was "
+                      "deleted.", out)
+        self.assertFalse(self.key.exists())
+        self.assertEqual(self.file.read_bytes(), self.shown)
+
+    def test_ctrl_c_before_the_move_leaves_no_token_of_this_runs_on_disk(self):         # F2
+        def verb(*_argv):
+            raise KeyboardInterrupt
+        code, out = self.saved_then(verb)
+        self.assertEqual(code, "interrupted", out)
+        self.assertIn("The token this run saved was deleted.", out)
+        self.assertFalse(self.key.exists())
+
+    def test_a_loop_someone_else_changed_before_the_set_keeps_the_file_and_names_it(self):  # F2
+        real = setup_command._verb
+
+        def verb(*argv):                    # another change lands first: the bound `set` refuses
+            self.assertEqual(self.run_cli(["set", "--loop", "widgets", "--cap", "7"])[0], 0)
+            return real(*argv)
+        code, out = self.saved_then(verb)
+        self.assertEqual(code, 2, out)
+        self.assertIn(f"The token this run saved is at {self.key} and was left, since the loop may "
+                      "be using it: delete that file if `hermes dk show --loop widgets` does not "
+                      "name it.", out)
+        self.assertTrue(self.key.exists())
+        self.assertNotIn("boss", self.now()["tokens"])
+
+    def test_a_file_another_run_made_in_the_same_moment_is_not_this_runs_to_delete(self):   # F3
+        real, other = start_keys._there, []
+
+        def before_the_look(fd, to, value):     # the other run saves first: found, not created
+            if not other:
+                other.append(1)
+                self.assertEqual(start_keys.write(SECRET, self.key), ("", True))
+            return real(fd, to, value)
+
+        def after_the_look(fd, to, value):      # it saves between the look and the create
+            found = real(fd, to, value)
+            if not other:
+                other.append(1)
+                self.assertEqual(start_keys.write(SECRET, self.key), ("", True))
+            return found
+        for when, got in ((before_the_look, ""), (after_the_look, "could not write")):
+            with self.subTest(when.__name__):
+                other.clear()
+                self.key.unlink(missing_ok=True)
+                given = self.ask()
+                with mock.patch.object(start_keys, "_there", side_effect=when):
+                    wrong, wrote = given.save()
+                self.assertFalse(wrote, "whatever else: the other run made it")
+                self.assertTrue(wrong.startswith(got), wrong)
+                self.assertEqual(self.key.read_text().strip(), SECRET)
+        # And through the undo of a failed move: the other run's file is still there.
+        self.key.unlink()
+        self.set_world(ping=401)
+        other.clear()
+        given = self.ask()
+        with mock.patch.object(start_keys, "_there", side_effect=before_the_look):
+            wrong, wrote = given.save()
+        self.assertEqual((wrong, wrote), ("", False))
+        with redirect_stdout(self.said):
+            code = hooks._move(argparse.Namespace(), self.loop, self.shown, THERE, "boss",
+                               "acme/widgets", given, wrote)
+        self.assertEqual((code, self.file.read_bytes()), (1, self.shown), self.said.getvalue())
+        self.assertEqual(self.key.read_text().strip(), SECRET, "the other run's file")
+
     def refused(self, why: str, **how):
         self.assertIsNone(self.ask(**how))
         said = self.said.getvalue()
@@ -181,7 +299,7 @@ class Token(base.World):
                              "for, and saving this one would replace it.", typed=(SECRET,) * 3)
 
     def test_a_token_that_cannot_read_the_webhooks_either_is_refused(self):
-        self.set_world(refuse=[self.reader, "try"])
+        self.set_world(refuse=["try"])
         self.refused("boss's token cannot read the webhooks of acme/widgets either (",
                      typed=(SECRET,) * 3)
 
@@ -190,7 +308,7 @@ class Token(base.World):
                      wanted="chief")
 
     def test_a_flags_file_is_tried_once_and_the_keyboard_three_times(self):
-        self.set_world(refuse=[self.reader, "try"])
+        self.set_world(refuse=["try"])
         self.assertIsNone(self.ask(file=self.theirs))
         self.assertEqual(self.said.getvalue().count("cannot read the webhooks of acme/widgets either"), 1)
         self.said = io.StringIO()
