@@ -99,6 +99,20 @@ class Loop(tgs.Base):
         self.assertIsNone(start_finish.unfinished("acme/widgets", "webhooks"), "nothing left to offer")
         self.assertEqual([hook["id"] for hook in made], [101, 102])
 
+    def test_a_loop_that_labels_issues_gets_its_issues_webhook_with_the_others(self):
+        # docs/commands.md, step 4: the webhooks part creates the one for issues when labels are on.
+        rc, out = self.run_cli(["triage", "--loop", "widgets", "--enable", "--triage-profile",
+                                "critic", "--author", "owner", "--labels", "bug,docs"])
+        self.assertEqual(rc, 0, out)
+        self.loop, self.shown = start_finish.unfinished("acme/widgets", "webhooks")
+        self.after = {**self.loop, "host": THERE, "ingress": "repo-hooks"}
+        code, out = self.move()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted((hook["events"], hook["config"]["url"].rsplit("/", 1)[1], hook["active"])
+                                for hook in self.on_github()),
+                         [(["issues"], "widgets-triage", True), (["pull_request"], "widgets-review", True),
+                          (["pull_request_review"], "widgets-fix", True)])
+
     def test_a_ping_the_gateway_refuses_undoes_everything(self):
         self.set_world(ping=401)
         code, out = self.move()

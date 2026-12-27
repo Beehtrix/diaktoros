@@ -202,8 +202,46 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    each sweep that runs queues up to ten [eligible issues](issues.md#a-burst-of-issues-over-the-gateways-rate-limit)
    between five minutes and three days old, oldest first. One it leaves is queued by a later sweep
    only if one runs while the issue is still eligible, and otherwise never.
-   A loop with webhooks is told at once only by one for issues, which this step names but does not
-   set up. Handing an issue to the fixer with a label is not asked here; it is `triage --fix-label LABEL --maintainer LOGIN` when you want it.
+   A loop on webhooks is told at once only by a webhook for issues; the step's third part, below,
+   creates that one with the others when labels are on. Handing an issue to the fixer with a label is
+   not asked here; it is `triage --fix-label LABEL --maintainer LOGIN` when you want it.
+
+   The third part is webhooks, asked about last and whatever the other answers were. The loop
+   from steps 2 and 3 hears of a pull request from the watchdog's sweep, some minutes after it
+   happens, and needs no address GitHub can reach. With webhooks GitHub tells it at once. That
+   takes an address GitHub can reach your Hermes gateway at from the internet; without one, say
+   no: the sweep loses nothing but the minutes. It asks one thing, that address
+   (`--webhook-host`), and takes no token: it manages the repository's webhooks as an account
+   the loop already has a token for, the one it reads with unless `--hook-admin LOGIN` names
+   another. That account must be an admin of the repository whose token may manage webhooks
+   (a fine-grained token: Webhooks, read and write). One that cannot is said before anything
+   is changed, with the two commands that map an admin's token.
+
+   It says what will change and asks. Yes runs, in order: [`set --host ADDRESS --ingress
+   repo-hooks`](#set), bound to the loop you were shown (`--if-config`);
+   [`apply --hooks`](#apply), which creates the loop's webhooks paused; and [`arm`](#arm),
+   which makes them live and has GitHub ping each one. Then it reads each ping back. `arm`
+   alone takes a ping nobody saw arrive as a warning; here only a ping that was not there
+   before `arm`, and that your gateway answered, counts.
+
+   If any of that fails, or you press Ctrl-C, it is undone: the webhooks this run created are
+   deleted, by the IDs GitHub gave when it made them and no other; the loop is set back onto
+   the sweep as it was; and `apply` puts its routes back. It then says one of two things.
+   "It was undone" means all of that happened. "Undoing it did not finish" comes with a list,
+   in order, of what is left and the command for each. One line in that list needs a look
+   rather than a command: a webhook's creation that "got no answer". GitHub may still act on
+   a request it received, so the webhook can appear after the wizard has looked; list the
+   repository's webhooks (`gh api repos/OWNER/REPO/hooks`) and delete one at that address.
+   The same is said, as `ROLLBACK FAILED`, by `init` and `apply --hooks` when a create goes
+   unanswered.
+
+   The part is not offered to a paused loop, since arming is what proves the webhooks and
+   would start it; with `--webhook-host` given it says to arm the loop first. It does not
+   start when the repository already has a webhook for one of the loop's routes, and names the
+   three commands to run by hand. Between the move and arming, a minute or less, nothing
+   announces a pull request; the watchdog's sweep of a loop on webhooks finds what was missed.
+   To go back later: `hermes dk set --loop ID --host OLD-ADDRESS --ingress sweep`, then delete
+   the webhooks on the repository's settings page.
 
    On a later run each part is offered again: once `hermes dk start` knows the repository, and
    finds no loop there that only reviews, it looks for one that has a fixer and lacks the part,
@@ -212,13 +250,13 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    nothing changed. A run that named a pull request (`--pr`) is not asked: it goes on.
 
    A no when a part is offered is remembered for that loop, and the part is not offered to it
-   again. To be asked again, give the part's flag (`--adjudicator-profile`, or any `--triage-`
-   flag). The no is kept in a file of Diaktoros's own under the Hermes home, not in the loop's
+   again. To be asked again, give the part's flag (`--adjudicator-profile`, any `--triage-`
+   flag, or `--webhook-host`). The no is kept in a file of Diaktoros's own under the Hermes home, not in the loop's
    config, and `uninstall` removes it with the loop. A no at the part's last question, after it
    says what will change, is not kept: a later run offers the part again.
 
-The whole loop all at once, with webhooks, is [`setup`](#setup) itself. The wizard does not
-install it; webhooks are to follow as a further part of step 4.
+The whole loop all at once, with webhooks from the start, is [`setup`](#setup) itself. The
+wizard gets to the same loop a step at a time, each one optional.
 
 <!-- flags:start -->
 | flag | value | default | what it does |
