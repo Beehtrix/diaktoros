@@ -10,6 +10,7 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import argparse
 import io
 import json
+import os
 import pathlib
 import stat
 import sys
@@ -322,6 +323,66 @@ class Token(base.World):
     def test_a_token_whose_account_github_will_not_name_is_refused(self):
         self.set_world(user="")
         self.refused("can't tell whose token that is:", file=self.theirs)
+
+    def test_a_file_put_there_while_ours_is_being_removed_is_never_deleted(self):       # F4
+        other, real_rename, real_there = "ghp_ANOTHERcredentialANOTHERcredential01", os.rename, start_keys._there
+
+        def replaced(to):                               # someone swaps the file for theirs
+            to.unlink()
+            self.assertEqual(start_keys.write(other, to), ("", True))
+
+        def before_it_is_moved(src, dst, **kwargs):
+            replaced(self.key)
+            return real_rename(src, dst, **kwargs)
+
+        def after_it_is_moved(fd, to, value):
+            if to != self.key and not self.key.exists():
+                self.assertEqual(start_keys.write(other, self.key), ("", True))
+            return real_there(fd, to, value)
+        for name, patched, says in (
+                ("before it is moved aside", mock.patch.object(start_keys.os, "rename", before_it_is_moved),
+                 "no longer holds the token this run saved, so it was left"),
+                ("after it is moved aside", mock.patch.object(start_keys, "_there", after_it_is_moved), "")):
+            with self.subTest(name):
+                self.key.unlink(missing_ok=True)
+                self.assertEqual(start_keys.write(SECRET, self.key), ("", True))
+                with patched:
+                    said = admins.remove(self.key, SECRET)
+                self.assertIn(says, said)
+                self.assertEqual(self.key.read_text().strip(), other, "theirs is still there")
+                self.assertEqual([path.name for path in self.key.parent.iterdir()], [self.key.name],
+                                 "and nothing is left aside")
+
+    def test_a_token_file_that_cannot_be_finished_is_not_left_behind(self):              # F5
+        for raised, kind in ((OSError(28, "No space left on device"), "an error"),
+                             (KeyboardInterrupt(), "Ctrl-C")):
+            with self.subTest(kind):
+                given = self.ask()
+                with mock.patch.object(start_keys.os, "fsync", side_effect=raised):
+                    try:
+                        got = given.save()
+                    except KeyboardInterrupt:
+                        got = "interrupted"
+                self.assertEqual(got, "interrupted" if kind == "Ctrl-C" else
+                                 (f"could not write {self.key}: No space left on device", False))
+                self.assertFalse(self.key.exists(), "no half-written token is left")
+                self.assertEqual(self.now(), json.loads(self.shown))
+
+    def test_a_write_that_fails_stops_the_part_with_nothing_changed_and_nothing_saved(self):  # F5
+        # Through the wizard's own offer: the last yes, then the save fails.
+        args = argparse.Namespace(webhook_host=THERE, hook_admin="boss", hook_admin_token="")
+        answers, keyboard = iter(["y", "y"]), iter([SECRET])
+        with mock.patch.object(hooks, "_yes", side_effect=lambda _question: next(answers) == "y"), \
+                mock.patch.object(start_command, "_typed", side_effect=lambda _ask: next(keyboard, "")), \
+                mock.patch.object(hooks.hook_checks, "gateway_reachable", return_value=(True, "")), \
+                mock.patch.object(start_keys.os, "fsync", side_effect=OSError(28, "No space left on device")), \
+                redirect_stdout(self.said):
+            code = hooks.offer(args, "acme/widgets", selftest.Redactor(), True)
+        said = self.said.getvalue()
+        self.assertEqual(code, 2, said)
+        self.assertIn(f"could not write {self.key}: No space left on device\nNothing was changed.", said)
+        self.assertFalse(self.key.exists())
+        self.assertEqual((self.file.read_bytes(), self.writes()), (self.shown, []))
 
     def test_only_a_file_still_holding_this_runs_token_is_deleted(self):
         self.assertEqual(start_keys.save(SECRET, self.key), "")

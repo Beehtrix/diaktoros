@@ -154,17 +154,10 @@ def there(loop: dict, moved: dict, taken: list) -> str:
 
 
 def remove(file: pathlib.Path, value: str) -> str:
-    """Delete the token file this run wrote; "" when it is gone, else why it is still there.
-    Only a file that still holds exactly that token is deleted."""
-    try:
-        if file.read_text().strip() != value:
-            return f"{file} no longer holds the token this run saved, so it was left"
-        file.unlink()
-    except FileNotFoundError:
-        return ""
-    except (OSError, UnicodeError) as exc:
-        return f"the token saved at {file} was not deleted ({exc}): delete that file"
-    return ""
+    """Delete the token file this run made; "" when it is gone, else why something is still
+    there (``start_keys.remove``: only a file holding exactly that token, whatever is done to
+    the name meanwhile)."""
+    return start_keys.remove(value, file)
 
 
 def unmapped(lid: str, login: str) -> str:

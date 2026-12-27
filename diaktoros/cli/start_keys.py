@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import secrets
 import shlex
 import stat
 
@@ -133,10 +134,72 @@ def write(value: str, to: pathlib.Path) -> tuple[str, bool]:
                           dir_fd=fd)
         except OSError as exc:            # it appeared since the look above: not written over
             return f"could not write {to}: {exc.strerror or exc}", False
-        with os.fdopen(new, "w") as out:
-            out.write(value + "\n")
-            out.flush()
-            os.fsync(out.fileno())
+        made = os.fstat(new)
+        try:
+            with os.fdopen(new, "w") as out:
+                out.write(value + "\n")
+                out.flush()
+                os.fsync(out.fileno())
+        except BaseException as exc:      # a full disk, Ctrl-C: no half-written token is left
+            kept = _unmake(fd, to, made)
+            if not isinstance(exc, OSError):
+                if kept:
+                    print(kept)
+                raise
+            return f"could not write {to}: {exc.strerror or exc}" + (f". {kept}" if kept else ""), False
         return "", True
+    finally:
+        os.close(fd)
+
+
+def _unmake(fd: int, to: pathlib.Path, made: os.stat_result) -> str:
+    """Take back the file ``write`` has just made and could not finish: it is this call's own,
+    whatever it holds so far. "" when it is gone, else that it is still there. Only the very
+    file that was made is unlinked: a name that now leads elsewhere is left."""
+    try:
+        now = os.stat(to.name, dir_fd=fd, follow_symlinks=False)
+        if (now.st_dev, now.st_ino) == (made.st_dev, made.st_ino):
+            os.unlink(to.name, dir_fd=fd)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        return (f"A token file that could not be finished is still at {to} "
+                f"({exc.strerror or exc}): delete it")
+    return ""
+
+
+def remove(value: str, to: pathlib.Path) -> str:
+    """Delete the token file at ``to`` if it holds exactly ``value``; "" when it is gone, else
+    why something is still there. Never deletes anything else, whatever is done to the name
+    meanwhile (#3498).
+
+    A look and then an unlink by name could delete a file put there in between. So the file is
+    first moved aside under a name of this call's own, which takes whatever the name held at
+    that one instant; it is checked there, as ``save`` checks one (a regular file of this
+    user's, closed to others, holding exactly the token), and only then unlinked. Anything else
+    is put back, by a link that writes over nothing: if another file has taken the name by
+    then, what was moved stays aside and is named."""
+    fd, wrong = _directory(to.parent, make=False)
+    if fd is None:
+        return wrong and f"the token saved at {to} was not deleted: {wrong}"
+    aside = to.with_name(f".{to.name}.{secrets.token_hex(8)}.removing")
+    try:
+        try:
+            os.rename(to.name, aside.name, src_dir_fd=fd, dst_dir_fd=fd)
+        except FileNotFoundError:
+            return ""
+        if _there(fd, aside, value) == "":
+            os.unlink(aside.name, dir_fd=fd)
+            return ""
+        try:
+            os.link(aside.name, to.name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        except OSError:
+            return (f"{to} did not hold the token this run saved, and another file took its "
+                    f"place while that was checked. Nothing was deleted: what was there is at "
+                    f"{aside}")
+        os.unlink(aside.name, dir_fd=fd)
+        return f"{to} no longer holds the token this run saved, so it was left"
+    except OSError as exc:
+        return f"the token saved at {to} was not deleted ({exc.strerror or exc}): delete that file"
     finally:
         os.close(fd)
