@@ -16,7 +16,7 @@ from .. import (
     watch_sweep_ingress,
 )
 from . import common as cli_common
-from . import host_lock
+from . import apply_command, host_lock
 from . import identity_command, merge_check_off
 from . import set_adjudication, set_routes, setup_steps
 from . import shown_loop
@@ -642,8 +642,7 @@ def _print_summary(loop: dict, updated: dict, path, changes: dict, seat_changes:
             print(f"  note: the loop's repo hooks stay until you delete them; the gates now drop "
                   f"what they deliver, and `hermes dk doctor --loop {updated['id']}` lists them")
     if updated.get("host") != loop.get("host"):
-        print(f"  next: `hermes dk apply --loop {updated['id']}` "
-              "(rewrites the routes' origin; add --hooks to repoint the hooks)")
+        apply_command.host_next(updated)
 
     if "turn_budget_s" in changes:
         for seat in ("reviewer", "fixer"):

@@ -89,6 +89,8 @@ class AppSettings(Base):
         rc, out = self.run_cli(["apply", "--loop", "widgets"], settings)
         self.assertEqual(rc, 0, out)
         self.assertIn("stale PAT setting", out)
+        rc, said = self.run_cli(["apply", "--loop", "widgets", "--no-form"], settings)
+        self.assertEqual((rc, "stale PAT setting" in said), (0, False), said)   # #3508: not read
         self.assertNotIn(BOT_REV, self.loop_json()["tokens"])
         self.assertEqual(self.loop_json()["apps"][BOT_REV]["app_id"], 7)
         rc, out = self.run_cli(["apply", "--loop", "widgets"], settings)

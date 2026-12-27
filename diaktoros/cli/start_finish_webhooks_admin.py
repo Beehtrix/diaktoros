@@ -149,7 +149,7 @@ def there(loop: dict, moved: dict, taken: list) -> str:
             f"({', '.join(map(str, taken))}). This part creates the webhooks it then answers "
             "for, and would delete them to undo itself, so it does not start over ones that are "
             f"there. By hand: `hermes dk set --loop {lid} --host {shlex.quote(moved['host'])} "
-            f"--ingress repo-hooks`, then `hermes dk apply --loop {lid} --hooks` and `hermes dk "
+            f"--ingress repo-hooks`, then `hermes dk apply --loop {lid} --hooks --no-form` and `hermes dk "
             f"arm --loop {lid}`")
 
 

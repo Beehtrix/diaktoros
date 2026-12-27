@@ -12,6 +12,8 @@ import io
 import json
 import os
 import pathlib
+import re
+import shlex
 import signal
 import sys
 import threading
@@ -167,7 +169,7 @@ class Loop(World):
                               "part creates the webhooks it then answers for, and would delete "
                               "them to undo itself", wrong)
                 self.assertIn(f"`hermes dk set --loop widgets --host {THERE} --ingress repo-hooks`, "
-                              "then `hermes dk apply --loop widgets --hooks` and `hermes dk arm "
+                              "then `hermes dk apply --loop widgets --hooks --no-form` and `hermes dk arm "
                               "--loop widgets`", wrong)
                 self.assertEqual(self.writes(), [])
 
@@ -263,6 +265,61 @@ class Loop(World):
         code, out = self.move()
         self.assertEqual(code, 0, out)
         self.assertEqual(stands(), ("", ""), "on webhooks: nothing left to offer")
+
+
+class Form(World):
+    """With a settings form that says something else than the loop does (#3508 review F1)."""
+
+    def moved(self, **form) -> tuple:
+        """``move`` with the plugin's settings form as the person filled it in."""
+        with mock.patch.dict(cli_common._SETTINGS, form, clear=True):
+            return self.move()
+
+    def test_the_settings_form_moves_neither_the_webhooks_nor_the_loop(self):
+        # #3508: `apply --hooks` pushed the form too. Its address got the webhooks, "in place" was
+        # said of the one that was asked for, and its other settings went onto the loop unasked.
+        code, out = self.moved(host="https://form.example.test", cap=7)
+        self.assertEqual(code, 0, out)
+        self.assertEqual({hook["config"]["url"].split("/p/")[0] for hook in self.on_github()}, {THERE})
+        now, was = json.loads(self.file.read_bytes()), json.loads(self.shown)
+        self.assertEqual({**now, "host": was["host"], "ingress": was["ingress"]}, was)
+        self.assertEqual((now["host"], now["ingress"]), (THERE, "repo-hooks"))
+
+    def test_the_settings_form_is_left_out_of_the_undo_too(self):
+        self.set_world(ping=500)
+        code, out = self.moved(host="https://form.example.test", cap=7)
+        self.assertEqual(code, 1, out)
+        self.assertIn(UNDONE, out)
+        self.assertEqual(self.on_github(), [])
+        self.as_it_was()
+
+    def test_the_fix_for_an_unreachable_address_moves_the_hooks_whatever_the_form_says(self):
+        # #3508 review F1: the commands as printed, with the form still naming the old address.
+        self.assertEqual(self.move()[0], 0)
+        moved = "https://moved.example.test"
+        said = hook_ping.fix_line(self.loop, 502).replace("https://YOUR-GATEWAY", moved)
+        steps = [shlex.split(step)[2:] for step in re.findall(r"`([^`]+)`", said)]
+        self.assertEqual([step[0] for step in steps], ["show", "set", "apply", "arm"])
+        for step in steps:
+            rc, out = self.run_cli(step, settings={"host": THERE, "cap": 7})
+            self.assertEqual(rc, 0, out)
+        now = json.loads(self.file.read_bytes())
+        self.assertEqual((now["host"], now["cap"]), (moved, json.loads(self.shown)["cap"]))
+        self.assertEqual({hook["config"]["url"].split("/p/")[0] for hook in self.on_github()}, {moved})
+        self.assertTrue(all(hook["active"] for hook in self.on_github()))
+
+    def test_set_host_says_when_the_form_names_another_address(self):
+        for form, said in (({"host": "https://form.example.test"}, True), ({"host": THERE + "/"}, False),
+                           ({"host": ""}, False), ({}, False)):
+            with self.subTest(form):
+                self.verb("set", "--loop", "widgets", "--host", "https://gateway.example")
+                rc, out = self.run_cli(["set", "--loop", "widgets", "--host", THERE], settings=form)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("next: `hermes dk apply --loop widgets`", out)
+                self.assertEqual("settings form still says" in out, said, out)
+                if said:
+                    self.assertIn("note: the plugin's settings form still says https://form.example.test, "
+                                  "and `apply` puts that back. Change it there too, or add --no-form", out)
 
 
 class Found(Loop):

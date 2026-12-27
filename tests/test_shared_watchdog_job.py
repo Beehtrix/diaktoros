@@ -129,6 +129,18 @@ class SharedJobTests(unittest.TestCase):
         # The single job runs the shim with no --loop: the shim sweeps every loop once.
         self.assertEqual(job["script"], cli.SHIM_NAME)
 
+    def test_a_job_already_there_is_said_to_deliver_where_it_does(self):
+        """Not where this install asked for: that is written nowhere for a job that is kept."""
+        cli_install._install_schedule({"id": "widgets"}, "15m", "local")
+        store = self.home / "cron" / "jobs.json"
+        for deliver, said in (("telegram", "(shared job, deliver=telegram)"), (None, "(shared job)")):
+            with self.subTest(deliver):
+                data = json.loads(store.read_text())
+                data["jobs"][0]["deliver"] = deliver
+                store.write_text(json.dumps(data))
+                lines, ok = cli_install._install_schedule({"id": "gizmos"}, "15m", "local")
+                self.assertEqual((ok, lines[0]), (True, f"watchdog already scheduled {said}"))
+
     def test_one_job_sweeps_each_loop_exactly_once(self):
         """The shared job's shim runs the watchdog with no --loop, so every loop is swept once.
 

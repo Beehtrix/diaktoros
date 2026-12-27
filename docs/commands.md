@@ -1622,6 +1622,11 @@ It shows the difference first, then rewrites the
 loop config and any route whose profile, prompt or event no longer matches. A form that changed
 never touches a running loop until you run `apply` for it.
 
+With `--no-form` the form is left out: the loop config stays as it is, and only the routes (and,
+with `--hooks`, the repository's hooks) are made what it says. Use it after `set --host` when the
+form still names another address, which a plain `apply` would put back. The wizard's webhooks step
+always uses it.
+
 It never moves a seat off a GitHub App identity on its own. If the loop's reviewer, fixer or
 adjudicator is an App (moved there with [`identity`](#identity)) and the form still names
 another login for it, `apply` refuses and says so: fix the form, or pass `--identity-from-form`.
@@ -1682,6 +1687,7 @@ require intent repair or explicit recreation; apply never silently invents them.
 | --- | --- | --- | --- |
 | `--loop` | `LOOP` | **required** | loop id (its config file name; `list` shows them) |
 | `--dry-run` |  |  | show the diff without writing it |
+| `--no-form` |  |  | leave the settings form out: make the routes (and, with --hooks, the repo hooks) what the loop's own config says, after a `set` |
 | `--identity-from-form` |  |  | move a seat off its GitHub App identity to the login the settings form names (refused otherwise: `identity` moves seats deliberately) |
 | `--while-busy` |  |  | rebind a seat's profile/login even while a run is in flight (that run keeps the identity it started with) |
 | `--admin-token` | `ADMIN_TOKEN` |  | login whose credential can write the repo's hooks (a token with admin:repo_hook or repo, or a GitHub App with Webhooks: Read and write), for the hook moves and re-keys apply makes (default: the reader) |

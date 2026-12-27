@@ -690,12 +690,13 @@ def _next_run(c) -> tuple[str, str]:
                   f"`trace --loop {c.loop['id']}` its delivery to see why the gate declined")
     else:
         kind = "review-request"
-        detail = ("a fresh PR also wakes the reviewer on opened / ready_for_review, so re-driving "
-                  "that event is the other way in" if not c.spent else "a push alone wakes nobody")
-        action = ((f"ask for review of head {c.short}: `hermes dk review --loop {c.loop['id']} --pr "
-                   f"{c.number}` — the reviewer is a GitHub App, which GitHub cannot request")
-                  if config.reviewer_is_app(c.loop) else
-                  (f"the fixer asks for review of head {c.short}: gh api -X POST "
-                   f"repos/{c.repo}/pulls/{c.number}/requested_reviewers -f "
-                   f"'reviewers[]={c.loop['reviewer_seat']}' — {detail}"))
+        app = config.reviewer_is_app(c.loop)
+        how = (f"`hermes dk review --loop {c.loop['id']} --pr {c.number}` — the reviewer is a "
+               "GitHub App, which GitHub cannot request" if app else
+               f"gh api -X POST repos/{c.repo}/pulls/{c.number}/requested_reviewers -f "
+               f"'reviewers[]={c.loop['reviewer_seat']}' — "
+               + ("a push alone wakes nobody" if c.spent else
+                  "a fresh PR also wakes the reviewer on opened / ready_for_review, so re-driving "
+                  "that event is the other way in"))
+        action = f"{'ask' if app or c.review_only else 'the fixer asks'} for review of head {c.short}: {how}"
     return kind, action

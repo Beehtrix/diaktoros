@@ -156,8 +156,8 @@ def undo(lid: str, seen: bytes, host: str, made: list, admin: str, verb,
         left += still
     else:
         left += _unsaved(saved)
-    if verb("apply", f"--loop={lid}"):
-        left.append(f"its routes were not put back: `hermes dk apply --loop {lid}`")
+    if verb("apply", f"--loop={lid}", "--no-form"):
+        left.append(f"its routes were not put back: `hermes dk apply --loop {lid} --no-form`")
     return left
 
 

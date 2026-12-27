@@ -1325,7 +1325,8 @@ def check_hook_signatures(report: Report, loop: dict, *, ping: bool = False,
             if status == hook_ping.ERROR and line.startswith("⚠️"):
                 mark = WARN
             report.add(step, name, mark, f"{seat}: {detail}",
-                       hook_ping.fix_line(loop) if mark == FAIL else "")
+                       (line.partition("\n  fix: ")[2] or hook_ping.fix_line(loop))
+                       if mark == FAIL else "")
             continue
         found = hook_checks.check_deliveries(loop, hook["id"], seat)
         if isinstance(found, doctor.Check):
