@@ -1,6 +1,7 @@
 """Pinned Hermes preparation fails visibly and exports only explicit fixture inputs."""
 import _home_guard  # noqa: F401
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -107,6 +108,26 @@ class PreparedHermesTests(unittest.TestCase):
             report = json.loads((output/'result.json').read_text())
             self.assertFalse(report['passed'])
             self.assertEqual(report['steps'][-1]['name'], 'hermes_clone')
+
+    def test_preparation_takes_the_uv_ci_installs_and_refuses_the_one_before_it(self):
+        # uv 0.12.19 does not offer the Python that Hermes 1.1.0 pins.
+        workflow = (native_tester.REPO/'.github/workflows/seatbelt.yml').read_text()
+        installed = re.search(r"setup-uv@\S+\n        with:\n          version: '([\d.]+)'", workflow)[1]
+        for version, wrong, last in ((installed, 'hermes_clone failed', 'hermes_clone'),
+                                     ('0.13.5', 'hermes_clone failed', 'hermes_clone'),
+                                     ('0.12.19', 'requires the CI-pinned uv 0.13.5', 'uv_version')):
+            def step(name, argv, output, said=f'uv {version} (fixture)\n', **kwargs):
+                (output/(name+'.log')).write_text(said)
+                return {'name':name, 'log':name+'.log', 'status':'passed' if name == 'uv_version' else 'failed'}
+            with self.subTest(version), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(preparation, 'preflight', return_value={'passed':True}), \
+                    mock.patch.object(preparation.shutil, 'which', side_effect=lambda name:'/fixture/'+name), \
+                    mock.patch.object(preparation, 'run_step', side_effect=step):
+                output = Path(directory).resolve()/'preparation'
+                self.assertEqual(preparation.prepare(output), 1)
+                report = json.loads((output/'result.json').read_text())
+                self.assertIn(wrong, report['error'])
+                self.assertEqual(report['steps'][-1]['name'], last)
 
     def test_invalid_preparation_is_a_failed_tester_manifest_not_a_skipped_hermes_test(self):
         with tempfile.TemporaryDirectory() as directory:

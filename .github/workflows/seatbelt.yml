@@ -164,7 +164,8 @@ jobs:
       matrix:
         runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    # Every turn copies Hermes with one git process a file (#3513): about 20 minutes on Intel.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:

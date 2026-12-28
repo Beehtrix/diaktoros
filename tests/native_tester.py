@@ -111,7 +111,7 @@ def run(mode, output, *, prepared=None):
             steps = plan(mode, output)
             if mode == 'hermes':
                 steps = [('native_hermes', [sys.executable, 'tests/leakguard.py', 'discover', '-v',
-                                           '-s', 'tests', '-p', 'test_native_production.py'], 900)]
+                                           '-s', 'tests', '-p', 'test_native_production.py'], 1800)]
             for name, argv, timeout in steps:
                 print(f'Running {name}; evidence: {output}', flush=True)
                 report['steps'].append(run_step(name, argv, output, timeout=timeout, extra_env=hermes_env))

@@ -130,7 +130,7 @@ dedicated Rust 1.85.1 toolchain and the memchr 2.7.4 vendor fixture. It selects
 the installed Apple SDK and compiles the trusted fork/exec adapter. Downloads,
 toolchains, caches and the venv live inside the new preparation directory; the
 existing Hermes/Rust installs are not used as writable fixtures. Allow roughly
-45 minutes and several GB of free space for this stage. Each preparation step
+an hour and several GB of free space for this stage. Each preparation step
 has a timeout, a log and a recorded result; any failure stops subsequent steps.
 
 The test command verifies the pinned source commit and required staged files
