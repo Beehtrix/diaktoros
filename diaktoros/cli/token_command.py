@@ -9,6 +9,7 @@ from __future__ import annotations
 import pathlib
 
 from .. import config, gh, token_store, util, wizard_steps
+from ..config import install_marker
 from . import host_lock, try_command
 
 
@@ -87,6 +88,23 @@ def _remove(login: str) -> int:
     print(wrong or f"Removed: Hermes no longer keeps {login}'s token. It still works on GitHub "
                    "until it is revoked there.")
     return 1 if wrong else 0
+
+
+def take_back(login: str, value: str) -> str:
+    """Delete the token a run of the wizard had Hermes keep, unless a loop uses it by now: "" when
+    it is gone, else where it is and why. Which loops use it is asked, and the token deleted,
+    under the host's install lock. Every command that maps a token on a loop holds that, so none
+    can start using it in between (review of #3520, F1)."""
+    stays = f"Hermes still keeps the token this run saved for {login}"
+    try:
+        with install_marker.held():
+            users = _users(login)
+            return (f"{stays}: {', '.join(users)} uses it now, so leave it" if users else
+                    token_store.remove(login, value))
+    except (install_marker.Busy, install_marker.Unusable, config.ConfigError) as exc:
+        why = "another command is changing loops" if isinstance(exc, install_marker.Busy) else exc
+        return (f"{stays}, because which loops use it could not be told ({why}): "
+                f"`hermes dk token --remove {login}` deletes it if none does")
 
 
 @host_lock.exclusive

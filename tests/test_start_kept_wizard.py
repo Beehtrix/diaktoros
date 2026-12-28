@@ -55,6 +55,40 @@ class AtTheWizard(review.Review):
         self.assertIn("Hermes did not save it (ValueError: managed by your administrator", out)
         self.assertNotIn(TOKEN, out)
 
+    def second_save_fails(self, meanwhile=lambda: None):
+        """The reader's token is saved and the reviewer's is refused."""
+        save = self.kept.set_declared_secret
+
+        def once(name, value):
+            if "vex-bot" in value:
+                meanwhile()
+                raise ValueError("the disk is full")
+            save(name, value)
+        with mock.patch.object(self.kept, "set_declared_secret", side_effect=once):
+            code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
+        self.assertEqual((code, self.setups), (2, []), out)
+        self.assertIn("the disk is full", out)
+        return out
+
+    def test_a_second_save_that_fails_takes_the_first_one_back(self):           # #3523
+        self.assertIn("Nothing is installed, and no token this run saved is kept.",
+                      self.second_save_fails())
+        self.assertEqual(self.saved(), {})
+
+    def test_a_first_token_that_was_there_before_is_not_taken_back(self):
+        token_store.save("mona", TOKEN)
+        self.second_save_fails()
+        self.assertEqual(self.saved(), {"mona": TOKEN})
+
+    def test_a_first_token_that_cannot_be_taken_back_is_named(self):
+        def refuse():
+            self.enterContext(mock.patch.object(token_store, "remove", return_value=(
+                "mona's token is still kept by Hermes: `hermes dk token --remove mona`")))
+        out = self.second_save_fails(refuse)
+        self.assertIn("Nothing is installed. mona's token is still kept by Hermes: `hermes dk token "
+                      "--remove mona`.", out)
+        self.assertEqual(self.saved(), {"mona": TOKEN})
+
 
 for _name in dir(review.Review):                           # the fixture's own tests are not ours
     if _name.startswith("test_"):
