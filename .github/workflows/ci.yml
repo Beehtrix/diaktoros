@@ -351,7 +351,8 @@ jobs:
   # Two parts in parallel (#850), each with the same setup: `verticals` (the route, the worker,
   # the sandboxed turn and the contained agent, about 2.5 minutes of tests) keeps the name loops
   # already require, and `verticals (seats)` runs the seat wire formats, the inference proxy and
-  # doctor's resolver agreement and the scoped .env resolution (#2374) (about 2). In one job they took 4.9 minutes, the slowest check.
+  # doctor's resolver agreement and the scoped .env resolution (#2374) (about 2), then the scripted
+  # cycle of tools/efficiency.py (#3489) (about 2.5). In one job they took 4.9 minutes, the slowest check.
   # A module added to the verticals goes in exactly one part's list.
   verticals:
     name: >-
@@ -379,6 +380,7 @@ jobs:
               tests.test_seat_models.HermesAgreement
               tests.test_profile_secret_scope.RealHermes
               tests.test_token_store.RealHermes
+              tests.test_efficiency_vertical
     env:
       HERMES_AGENT_SOURCE: ${{ github.workspace }}/hermes
       DIAKTOROS_REQUIRE_HERMES_SOURCE: "1"

@@ -266,6 +266,22 @@ class RuntimePaths(unittest.TestCase):
         trusted_turn._export_committed_source(fd, self.root / "snap")
         self.assertTrue((self.root / "snap" / "run_agent.py").is_file())
 
+    def test_a_source_near_or_over_the_copys_limit_is_said_before_turns_fail(self):
+        # #3512: over it every turn on the host is refused, and nothing said so beforehand.
+        from diaktoros import trusted_turn
+        self.write_runtime()
+        self.assertNotIn("runtime:source-size", self.checks_by_name())
+        source = self.root / "hermes-agent"
+        used = dict((what, used) for what, used, _most in trusted_turn.source_room(source))["files"]
+        for most, status, said in ((used, doctor.UNKNOWN, "close to"), (used - 0.5, doctor.MISMATCH, "over")):
+            with mock.patch.object(trusted_turn, "MAX_SOURCE_FILES", most):
+                check = self.checks_by_name()["runtime:source-size"]
+            self.assertEqual(check.status, status, check.detail)
+            self.assertIn(f"{said} what a turn may copy: {used} files of", check.detail)
+            self.assertIn("hermes plugins update diaktoros", check.fix)
+        with mock.patch.object(trusted_turn, "MAX_SOURCE_LISTING", 1):
+            self.assertIn("no turn can copy", self.checks_by_name()["runtime:source-size"].detail)
+
     def test_venv_without_python_is_mismatch(self):
         bare = self.root / "bare-venv"
         bare.mkdir()
