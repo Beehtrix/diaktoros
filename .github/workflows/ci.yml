@@ -416,7 +416,7 @@ jobs:
           "$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo" --version
       - uses: astral-sh/setup-uv@v10.2.0
         with:
-          version: "0.12.19"
+          version: "0.13.5"
           # Cached below instead: the action saves only after a green job, and a red vertical
           # must not cost the next run a cold dependency install.
           enable-cache: false

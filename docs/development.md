@@ -349,7 +349,7 @@ Required preparation, matching the [CI workflow](../.github/workflows/ci.yml):
 1. Linux with working `bwrap --unshare-all` and permitted unprivileged user namespaces. CI tests that ability explicitly.
 2. A Hermes checkout at CI's `HERMES_PINNED` commit, with `venv/bin/hermes` executable.
 3. The venv interpreter must be uv-managed CPython in its own runtime directory: containment mounts that directory, so a shared system-runtime directory is not an equivalent substitute.
-4. The Python version must come from that checkout's `pm/lock.json`; CI uses uv 0.12.19 to create `venv` and sync the lock with the `anthropic` extra. Installing this environment may require network and native build prerequisites.
+4. The Python version must come from that checkout's `pm/lock.json`; CI uses uv 0.13.5 to create `venv` and sync the lock with the `anthropic` extra. Installing this environment may require network and native build prerequisites.
 5. A stable Rust toolchain at `$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo`, the path the fixtures check. This fixture assumption is not a claim of tested architecture portability.
 
 Inside the prepared Hermes checkout, CI's dependency sync is equivalent to:
