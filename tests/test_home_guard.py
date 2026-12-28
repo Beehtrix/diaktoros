@@ -669,12 +669,13 @@ class LiveHermesSource(unittest.TestCase):
         env.update(HOME=str(self.home), HERMES_AGENT_SOURCE=str(self.live),
                    PYTHONPATH=os.pathsep.join([str(TESTS), str(TESTS.parent)]))
         suites = ["test_contained_agent", "test_inference_proxy", "test_turn_vertical",
-                  "test_route_worker_vertical", "test_oauth_seats.RealHermesWireFormats"]
+                  "test_route_worker_vertical", "test_oauth_seats.RealHermesWireFormats",
+                  "test_efficiency_vertical"]
         result = subprocess.run([sys.executable, "-m", "unittest", *suites], cwd=TESTS.parent, env=env,
                                 text=True, capture_output=True, timeout=120)
         self.assertNotEqual(result.returncode, 0, result.stderr)
         # One refusal per real-Hermes test or class, none of them skipped.
-        self.assertEqual(result.stderr.count("Point HERMES_AGENT_SOURCE at a disposable"), 5,
+        self.assertEqual(result.stderr.count("Point HERMES_AGENT_SOURCE at a disposable"), 6,
                          result.stderr)
         self.assertNotIn("skipped", result.stderr)
         self.assertFalse(self.marker.exists())

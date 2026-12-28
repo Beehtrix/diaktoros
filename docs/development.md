@@ -10,6 +10,7 @@
 - [Offline test lanes](#offline-test-lanes)
 - [Installed-mode checks](#installed-mode-checks)
 - [Real-Hermes verticals with local fakes](#real-hermes-verticals-with-local-fakes)
+- [What a version costs to run](#what-a-version-costs-to-run-3489)
 - [Live operational verification](#live-operational-verification)
 - [CI and scanner policy](#ci-and-scanner-policy)
 - [Change-specific source and test map](#change-specific-source-and-test-map)
@@ -375,7 +376,9 @@ python tests/leakguard.py -v \
   tests.test_contained_agent \
   tests.test_inference_proxy \
   tests.test_oauth_seats \
-  tests.test_seat_models.HermesAgreement
+  tests.test_seat_models.HermesAgreement \
+  tests.test_profile_secret_scope.RealHermes \
+  tests.test_efficiency_vertical
 ```
 
 - The source placeholder is the prepared Hermes checkout. `DIAKTOROS_REQUIRE_HERMES_SOURCE` makes known prerequisite failures explicit, as above.
@@ -386,6 +389,38 @@ python tests/leakguard.py -v \
 Require the `leak guard armed:` line and inspect the complete output for skips. CI refuses any skipped test in this lane in addition to enabling skip-or-fail behavior. Local success with missing vertical prerequisites should be reported as skipped coverage, not success of the contained path.
 
 DirectSDK tests are separate offline adapter/guard tests using disposable plugin/native fixtures. Passing them does not prove a live native subscription round trip, and the vertical selection above is not a DirectSDK live-login lane.
+
+## What a version costs to run (#3489)
+
+[`tools/efficiency.py`](../tools/efficiency.py) counts the database queries and GitHub calls of the same scripted work on two versions:
+
+```sh
+python3 tools/efficiency.py v0.8.0 HEAD           # the old version, then the new one
+python3 tools/efficiency.py v0.8.0 HEAD --json    # the raw counts: by phase, program and statement
+python3 tools/efficiency.py v0.8.0                # one version: a baseline, by phase
+```
+
+It measures commits, so commit a change before you measure it. Each version takes about two and a half minutes. It needs Linux, `bwrap` and a Hermes install with its `venv` (`--hermes`, default `~/.hermes/hermes-agent`), and both versions run with that same Hermes. The loop, its state and its home are temporary: your own are never read or written, and nothing reaches GitHub or a model.
+
+| Scenario | What it runs |
+|---|---|
+| Full cycle | A pull request opens, gets changes requested, is fixed and is approved, and the watchdog sweeps once |
+| Idle sweep | One sweep of that approved pull request once nothing is left to do. The sweep after it must cost exactly the same |
+
+The gates, the watchdog, the worker, the sandbox and Hermes are the real ones. GitHub is scripted ([`tools/efficiency_github.py`](../tools/efficiency_github.py)), and so is what the model answers. The counting is done outside the plugin's code ([`tools/efficiency_probe.py`](../tools/efficiency_probe.py)), so a version can move or rename any function and still be measured.
+
+| Row | What it counts |
+|---|---|
+| Database queries | Statements that read or write rows |
+| Transaction statements | `BEGIN`, `COMMIT` and the like |
+| Table set-up statements | `PRAGMA`, `CREATE`, `ALTER`: what a connection runs to prepare the ledger |
+| GitHub calls that spend, that are free | A 304 to an unchanged read is free on the rate limit. Any other answer spends |
+| Git transfers | Fetches and pushes |
+| Statements per timer beat | What one beat of a running turn's timer runs. How many beats there are depends on the machine, so the total is not shown |
+
+**A scenario that ends in the wrong state prints no counts.** The reviews, the pushed commit, every other GitHub write, the merge check and the ledger's runs must be exactly what the scenario expects, so a skipped review can't read as a saving. A request the scripted GitHub has no answer for also fails, by name: add the answer to `efficiency_github.py`.
+
+`test_efficiency.py` tests the script with a stand-in for the plugin. `test_efficiency_vertical.py` measures the current commit in CI's `verticals (seats)` job.
 
 ## Live operational verification
 

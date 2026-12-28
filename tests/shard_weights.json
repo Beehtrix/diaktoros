@@ -159,6 +159,8 @@
  "test_drain_ack_redrive": 0.5,
  "test_drain_redrive": 6.1,
  "test_drain_snapshot": 4.3,
+ "test_efficiency": 22.1,
+ "test_efficiency_vertical": 0.1,
  "test_env_reads_via_envnames": 8.3,
  "test_epoch_age_decisions": 1.8,
  "test_epoch_callers": 2.9,
