@@ -128,7 +128,7 @@ class ReadyNotice(unittest.TestCase):
         c = SimpleNamespace(loop=self.loop, st=self.st, prs=[], watch=self.st.watch())
         seen: list = []
 
-        def clear(_loop, _st, _prs, w, _log=None):
+        def clear(_loop, _st, _prs, w, *_rest):
             w["stale_approvals"] = {}
 
         def read(*_a, **_k):

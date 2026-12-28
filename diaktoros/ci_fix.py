@@ -344,13 +344,17 @@ def pending_at(repo: str, pr: int, head: str, db=None) -> bool:
     return any(r["head"] == head and r["state"] in LIVE for r in rows(repo, pr, db))
 
 
-def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
+def sweep(loop: dict, st, prs: list, log=lambda _msg: None, sound: dict | None = None) -> None:
     """The watchdog's pass over the open loop PRs (#306): no model.
 
     A required check red at a PR's current head is one ``ci_failed`` notice per head. With
     ``fix_ci`` on, a fixer-authored PR also gets one CI-fix turn per head, unless the bounds hold
     it for the operator (the notice says so). A head red only from jobs that failed before any
     test ran is ``ci_infra``'s instead (#670): re-run once, one notice per job, no CI-fix turn.
+
+    ``sound`` gets the state of each head read with no required check failed, for the sweep that
+    follows (``stale_approval``, #3599). Never a red one: what this pass did about it, such as a
+    re-run, may have changed it.
     """
     from . import ci_infra, gate, observer
     required = config.required_checks(loop)
@@ -362,6 +366,8 @@ def sweep(loop: dict, st, prs: list, log=lambda _msg: None) -> None:
         state = ci.read(loop, head)               # unreadable CI is no notice
         failed = failing(state, required)
         if not failed:
+            if sound is not None:
+                sound[head] = state
             continue
         can_fix = fixable(loop, author)
         # The base first (#3103), as launch, ``explain`` and the held line decide a red head,
