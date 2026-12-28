@@ -402,8 +402,31 @@ def check_runtime_paths(loop: dict) -> list[Check]:
                                 f"point {key} at the Rust toolchain directory"))
         else:
             checks.append(Check(f"runtime:{key}", VERIFIED, f"{key} = {raw}"))
+            if key == "source":
+                checks += check_source_room(p)
     checks.append(check_node(settings))
     return checks
+
+
+def check_source_room(source: pathlib.Path) -> list[Check]:
+    """#3512: how close Hermes is to the size limits of the copy each turn runs. Nothing while
+    there is room: over one, every turn on this host is refused, so it is said well before."""
+    from .. import trusted_turn
+    try:
+        room = trusted_turn.source_room(source)
+    except trusted_turn.TurnDenied as exc:
+        return [Check("runtime:source-size", MISMATCH, f"no turn can copy {source}: {exc}",
+                      "`hermes dk selftest` shows the problem")]
+    near = [(what, used, most) for what, used, most in room if used > most * trusted_turn.SOURCE_NEAR]
+    if not near:
+        return []
+    over = any(used > most for _what, used, most in near)
+    said = "; ".join(f"{used:,} {what} of {most:,}" for what, used, most in near)
+    return [Check("runtime:source-size", MISMATCH if over else UNKNOWN,
+                  f"Hermes is {'over' if over else 'close to'} what a turn may copy: {said}",
+                  "update Diaktoros (`hermes plugins update diaktoros`), which raises the limit"
+                  + ("; until then every turn is refused" if over
+                     else ", before a Hermes update goes past it and every turn is refused"))]
 
 
 def check_node(settings: dict | None = None) -> Check:
