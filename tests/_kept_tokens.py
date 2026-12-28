@@ -16,6 +16,7 @@ class Hermes:
     def __init__(self, tokens: dict | None = None):
         self.secret = json.dumps(tokens) if tokens else ""
         self.refuses = ""                    # what it says instead of saving
+        self.breaks = 0                      # how many of the next writes land and then fail
 
     @property
     def tokens(self) -> dict:
@@ -26,6 +27,9 @@ class Hermes:
         if self.refuses:
             raise ValueError(self.refuses)
         self.secret = value
+        if self.breaks:
+            self.breaks -= 1
+            raise OSError("the connection was lost")
 
     def delete_declared_secret(self, name: str) -> None:
         self.set_declared_secret(name, "")

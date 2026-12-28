@@ -108,6 +108,7 @@ class Saving(Case):
         with mock.patch.object(token_store, "_here", return_value="{}"):
             said, added = token_store.save("rev-bot", OTHER)
         self.assertIn("Hermes did not keep rev-bot's token: something else sets", said)
+        self.assertIn("all the same: once nothing else sets that name", said)
         self.assertFalse(added)
 
     def test_a_refusal_is_said_without_the_token(self):
@@ -116,6 +117,45 @@ class Saving(Case):
         self.assertEqual(added, False)
         self.assertIn("Hermes did not save it (ValueError: cannot set it to", said)
         self.assertNotIn("ghp_", said)
+
+    def test_a_save_that_lands_and_then_fails_is_undone(self):        # review of #3520, F3
+        before = self.hermes.tokens
+        self.hermes.breaks = 1
+        said, added = token_store.save("new-bot", OTHER)
+        self.assertEqual((added, self.hermes.tokens), (False, before))
+        self.assertIn("Hermes did not save it (OSError", said)
+        self.assertNotIn("all the same", said)
+        self.hermes.breaks = 1                              # a replaced one is the old one again
+        self.assertFalse(token_store.save("rev-bot", OTHER, replace=True)[1])
+        self.assertEqual(self.hermes.tokens, before)
+
+    def test_a_save_that_cannot_be_read_back_is_undone_and_said_when_that_cannot_be_told(self):
+        before, down = self.hermes.tokens, token_store.StoreError("it is down")
+        for answers, unsure in ((("", down), False), (("", down, down), False),
+                                (("", down, down, down), True)):
+            left = list(answers)
+
+            def here(left=left):
+                answer = left.pop(0) if left else ""
+                if answer:
+                    raise answer
+                return self.hermes.secret
+            with self.subTest(answers), mock.patch.object(token_store, "_here", here):
+                said, added = token_store.save("new-bot", OTHER)
+            self.assertFalse(added)
+            self.assertIn("it is down", said)
+            self.assertEqual(self.hermes.tokens, before)
+            self.assertEqual("`hermes dk token --remove new-bot` deletes it" in said, unsure, said)
+
+    def test_a_removal_that_fails_says_what_is_there_now_and_not_what_was(self):
+        self.hermes.breaks = 1                              # deleted, and then it failed
+        self.assertEqual(token_store.remove("rev-bot"), "")
+        self.assertEqual(self.hermes.tokens, {"fix-bot": FIX})
+        self.hermes.refuses = "managed"
+        self.assertIn("fix-bot's token is still kept by Hermes", token_store.remove("fix-bot"))
+        with mock.patch.object(token_store, "_here", side_effect=token_store.StoreError("it is down")):
+            self.assertIn("fix-bot's token may still be kept by Hermes (it is down)",
+                          token_store.remove("fix-bot"))
 
     def test_a_hermes_without_the_call_is_named_as_that(self):
         with mock.patch.object(token_store, "_context", return_value=None):

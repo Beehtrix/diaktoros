@@ -154,15 +154,15 @@ def _started(repo: str, reader: str, reviewer: str, author: str, files: dict,
 
 
 def _saved(typed: list[tuple[str, str]]) -> bool:
-    """Have Hermes keep each typed token, all or none: when one cannot be, the ones this run
-    added are deleted again, and any that could not be is named (#3523)."""
+    """Have Hermes keep each typed token, all or none: when one cannot be, ``save`` undoes that
+    one, the ones this run added before it are deleted again, and each is named (#3523)."""
     added = []
     for login, value in typed:
         wrong, new = token_store.save(login, value)
         if wrong:
-            left = [why for one in added if (why := token_command.take_back(*one))]
-            print(f"   {wrong}\nNothing is installed"
-                  + (f". {'. '.join(left)}." if left else ", and no token this run saved is kept."))
+            print(f"   {wrong}\nNothing is installed.")
+            for name, one in added:
+                print(f"{token_command.take_back(name, one) or f'The token saved for {name} was deleted again'}.")
             return False
         added += [(login, value)] if new else []
     return True
