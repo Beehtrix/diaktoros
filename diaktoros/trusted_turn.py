@@ -805,14 +805,14 @@ def _stage_source(root: Path, source: Path, scope):
     return code, home, client
 
 
-def _check_turn(loop, scope, no_write):
+def _check_turn(loop, scope, no_write, source):
     if scope.repo != loop.get('repo') or scope.role not in TOOLS:
         raise TurnDenied('scope mismatch')
     if no_write is not False and (no_write is not True or scope.role != 'reviewer'):
         raise TurnDenied('no-write mode supports only a reviewer turn')
     if sys.platform == 'darwin':
-        from . import native_backend
-        if reason := native_backend.unavailable():
+        from . import native_backend, runtime_detect
+        if reason := native_backend.unavailable() or runtime_detect.native_hermes_problem(source):
             raise TurnDenied(reason)
 
 
@@ -1092,7 +1092,7 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
 
     ``sample`` (``try_turn``, #2857): a look with no loop, whose checkout and broker it supplies.
     """
-    _check_turn(loop, scope, no_write)
+    _check_turn(loop, scope, no_write, source)
     if not model or not prompt or timeout < 1 or not key:
         raise TurnDenied('missing model, prompt or credential')
     parent = _private_work_root(loop, work_root)

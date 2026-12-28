@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from diaktoros import contained, doctor, runtime_detect, selftest
+from diaktoros import contained, doctor, native_backend, runtime_detect, selftest, trusted_turn
 from diaktoros.cli import setup_command
 
 
@@ -37,6 +37,46 @@ class NativeSetup(unittest.TestCase):
                 file.chmod(0o700)
         Path(self.settings["source"], "run_agent.py").touch()
         Path(self.settings["source"], ".git").mkdir()
+
+    def commit(self, *names):
+        """The runtime's Hermes as a real checkout, with ``names`` committed."""
+        source = Path(self.settings["source"])
+        (source / ".git").rmdir()
+        for name in names:
+            (source / name).parent.mkdir(exist_ok=True)
+            (source / name).touch()
+        for argv in (["init", "-q"], ["add", "."], ["commit", "-qm", "hermes"]):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                            "-C", str(source), *argv], check=True, capture_output=True)
+        return source
+
+    def test_a_hermes_that_runs_turns_in_its_gateway_is_refused_before_anything_is_copied(self):
+        # #3522: such a turn could only end in "Gateway connection failed", minutes later.
+        source = self.commit("run_agent.py")
+        self.assertEqual(runtime_detect.native_problems(self.settings), {})
+        (source / "hermes_cli").mkdir()
+        (source / "hermes_cli/gateway_agent.py").touch()        # not committed: no turn gets it
+        self.assertEqual(runtime_detect.native_hermes_problem(source), "")
+        (source / ".git").rename(self.root / "old.git")
+        (source / ".git").mkdir()
+        self.commit("hermes_cli/gateway_agent.py")
+        self.assertEqual(runtime_detect.native_problems(self.settings), {"source": runtime_detect.NATIVE_GATEWAY})
+        loop = {"repo": "acme/widgets", "state_dir": str(self.root)}
+        scope = argparse.Namespace(repo="acme/widgets", role="reviewer")
+        with patch.object(native_backend, "unavailable", return_value=""), \
+                patch.object(trusted_turn, "_stage_source", side_effect=AssertionError("copied")), \
+                self.assertRaisesRegex(trusted_turn.TurnDenied, "do not work on this Hermes.*#3522"):
+            trusted_turn.run_turn(loop, scope, source=source, venv=source, runtime=source, rust=None,
+                                  upstream="", key="k", model="m", prompt="p")
+        report = selftest.Report(io.StringIO())
+        self.assertFalse(selftest.check_native_runtime(report, self.settings))
+        file = self.root / "runtime.json"
+        file.write_text(json.dumps(self.settings))
+        file.chmod(0o600)
+        with patch.object(doctor.config, "host_path", return_value=file):
+            row = next(check for check in doctor.check_runtime_paths({}) if check.name == "runtime:source")
+        self.assertEqual((row.status, row.detail), (doctor.MISMATCH, runtime_detect.NATIVE_GATEWAY))
+        self.assertIn("on Linux until #3522", row.fix)
 
     def test_framework_alias_uses_real_generation_not_homebrew_prefix(self):
         runtime = Path(self.settings["runtime"])

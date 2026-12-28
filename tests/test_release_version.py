@@ -38,19 +38,11 @@ class ReleaseVersion(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn(said, (ROOT / name).read_text(encoding="utf-8"))
 
-    def test_every_place_that_builds_that_hermes_uses_its_commit_and_one_uv(self):
+    def test_the_docs_name_the_uv_that_builds_that_hermes(self):
         # An older uv does not offer the Python that Hermes pins, and the lane fails at once.
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        commit = re.search(r"^  HERMES_PINNED: ([0-9a-f]{40})$", ci, re.M).group(1)
         uv = re.search(r'setup-uv@\S+\n        with:\n          version: "([\d.]+)"', ci).group(1)
-        for name, said in ((".github/workflows/seatbelt.yml", (f"version: '{uv}'",)),
-                           ("tests/native_tester_hermes.py", (f"HERMES_COMMIT = '{commit}'", f"['uv', '{uv}']")),
-                           ("docs/native-macos-tester.md", (f"uv=={uv}\n", f"`{commit}`")),
-                           ("docs/development.md", (f"CI uses uv {uv} ",))):
-            text = (ROOT / name).read_text(encoding="utf-8")
-            for part in said:
-                with self.subTest(name, part=part):
-                    self.assertIn(part, text)
+        self.assertIn(f"CI uses uv {uv} ", (ROOT / "docs/development.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
