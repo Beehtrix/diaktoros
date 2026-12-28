@@ -110,6 +110,40 @@ class SameName(unittest.TestCase):
             state, _github = read(list(order), workflows={1: 7, 2: 7, 3: 7})
             self.assertEqual(said(state), "passed")
 
+    def test_a_job_run_again_in_its_first_suite_is_the_newest_of_its_workflow(self):
+        # Review of #3620, F1: the suite was first seen before the other's failure, and its new
+        # result kept that place, so the older failure stood for the workflow.
+        runs = [run(100, "failure", 1), run(101, "failure", 2), run(102, suite=1)]
+        for order in itertools.permutations(runs):
+            state, _github = read(list(order), workflows={1: 7, 2: 7})
+            self.assertEqual((said(state), state.ids), ("passed", {"test": 102}))
+            state, _github = read(list(order), workflows={1: 7, 2: 8})
+            self.assertEqual((said(state), state.ids), ("failed", {"test": 101}))
+
+    def test_a_run_with_no_suite_is_told_by_its_workflow_and_is_else_no_ones_re_run(self):
+        # F3: two runs with no suite were one suite's, so the later one replaced the failure.
+        def bare(*args, **kw):
+            return {**run(*args, **kw), "check_suite": None}
+        for workflows, want in (({1: 7, 2: 8}, "failed"), ({}, "failed"), ({1: 7, 2: 7}, "passed")):
+            with self.subTest(workflows):
+                state, _github = read([bare(100, "failure", 1), bare(101, suite=2)], workflows=workflows)
+                self.assertEqual(said(state), want)
+        for app in ({}, {"app": None}):                     # no workflow, and no App either
+            runs = [{**bare(100, "failure", actions=False), **app}, {**bare(101, actions=False), **app}]
+            self.assertEqual(said(read(runs)[0]), "failed" if app else "passed")
+
+    def test_a_skipped_job_is_not_covered_by_another_workflows_success(self):
+        # F4: green either way, but the reviewer was told the skipped tests ran.
+        for conclusion in ("skipped", "neutral"):
+            for ids in ((100, 101), (101, 100)):
+                state, _github = read([run(ids[0], conclusion, 1), run(ids[1], suite=2)],
+                                      workflows={1: 7, 2: 8})
+                self.assertTrue(state.green)
+                green, other = ci.coverage_view(state, [], {"test": "the suite"})
+                self.assertEqual((green, other), ({}, {"test": f"{conclusion}, so it proves nothing"}))
+            state, _github = read([run(100, conclusion, 1), run(101, suite=2)], workflows={1: 7, 2: 7})
+            self.assertEqual(ci.coverage_view(state, [], {"test": "the suite"})[0], {"test": "the suite"})
+
     def test_a_workflow_that_cannot_be_read_keeps_its_failure(self):
         for workflows in ({}, {1: 7}, {2: 7}, {1: None, 2: None}):
             with self.subTest(workflows):
@@ -150,6 +184,9 @@ class WholeView(unittest.TestCase):
                                    ((full, full[-1:]), [101, 101], "a repeated run"),
                                    ((full, self.jobs(101, 1)), [102, 101], "a total that fell"),
                                    ((full, self.jobs(101, 1)), [101, 102], "a total that grew"),
+                                   ((full, self.jobs(101, 2)), [102, 101], "one that fell, all in hand"),
+                                   ((full, self.jobs(101, 1)), [101, None], "a page with no total"),
+                                   (([run(1, name="one"), run(1, name="two")],), [2], "an id twice"),
                                    ((full, []), [101, 101], "an empty page")):
             with self.subTest(why):
                 state, _github = read(*pages, totals=totals)
@@ -166,8 +203,14 @@ class WholeView(unittest.TestCase):
         self.assertEqual((state.passed, state.green), (["test"], True))
         self.assertTrue(read([], totals=[0])[0].green)
 
-    def test_a_run_that_is_not_an_object_is_unreadable(self):
-        self.assertIsNone(read([run(1), None])[0])
+    def test_a_run_that_is_not_one_or_has_no_id_is_unreadable(self):
+        for odd in (None, "x", {**run(2), "id": None}, {**run(2), "id": "2"}, {**run(2), "id": True}):
+            self.assertIsNone(read([run(1), odd])[0])
+
+    def test_the_loops_own_check_counts_towards_the_total_and_nothing_else(self):
+        own = run(9, name=ci.MERGE_CHECK, conclusion="failure")
+        self.assertTrue(read([own, run(1)], totals=[2])[0].green)
+        self.assertIsNone(read([own, run(1)], totals=[3])[0])
 
 
 class Annotations(unittest.TestCase):
@@ -185,6 +228,14 @@ class Annotations(unittest.TestCase):
         runs = [run(n, "failure", name=name) for n, name in enumerate(names, 1)]
         _state, github = read(runs, loop={**LOOP, "required_checks": names})
         self.assertEqual(sorted(github.annotated), [1, 2, 3, 4])
+
+    def test_a_run_that_is_not_finished_takes_no_read_from_one_that_is(self):
+        # F5: four running ones were given the four reads, and none was used.
+        running = [run(n, "failure", name=f"a{n}", status="in_progress") for n in range(1, 5)]
+        names = [r["name"] for r in running] + ["z required"]
+        state, github = read([*running, run(50, "failure", name="z required")], notes={50: SHUTDOWN},
+                             loop={**LOOP, "required_checks": names})
+        self.assertEqual((state.cancelled, state.failed, github.annotated), (["z required"], [], [50]))
 
     def test_only_a_finished_failure_is_asked_about(self):
         runs = [run(1, "timed_out", name="a"), run(2, "failure", name="b", status="in_progress"), run(3, name="c")]
