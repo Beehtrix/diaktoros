@@ -388,7 +388,7 @@ class TheList(unittest.TestCase):
         job = (ROOT / ".github/workflows/ci.yml").read_text().split("\n  plugin-guard:\n", 1)[1]
         runs = re.findall(r"^        if: matrix\.hermes == '(\w+)'\n        run: (.*plugin_guard\.py.*)$", job, re.M)
         self.assertEqual(runs, [
-            ("pinned", "python plugin/.github/scripts/plugin_guard.py hermes plugin"),
+            ("pinned", "hermes/.venv/bin/python plugin/.github/scripts/plugin_guard.py hermes plugin"),
             ("main", "hermes/.venv/bin/python plugin/.github/scripts/plugin_guard.py hermes plugin "
                      "--reviewed plugin/catalog/scan-reviewed.json")])
 

@@ -255,6 +255,22 @@ print('FOUNDATION_READY')
             self.assertIn('test result: ok', result.stdout)
 
 
+class NativeEnvironment(unittest.TestCase):
+    def test_hermes_is_told_not_to_look_for_a_container_to_route_to(self):
+        # Without it every native turn on Hermes 1.1 ends at "/etc/hermes/container-mode cannot be
+        # opened". The macOS `hermes-turn` job runs the real thing.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            paths = {name: root / name for name in ('code', 'venv', 'runtime', 'rust', 'checkout', 'home')}
+            paths['query'] = root / 'query'
+            paths['query'].write_text('fixture')
+            (root / 'host').mkdir()
+            volume = mock.Mock(home=root / 'h', work=root / 'w', scratch=root / 's')
+            with mock.patch.object(native_backend, '_copy'):
+                _, _, env = native_backend._layout(paths, volume, root / 'host', True)
+        self.assertEqual(env['HERMES_DEV'], '1')
+
+
 class NativeOptInGate(unittest.TestCase):
     """The DIAKTOROS_NATIVE_MACOS opt-in, pinned on every platform (#2615).
 

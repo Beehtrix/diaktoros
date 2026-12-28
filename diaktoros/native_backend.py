@@ -123,6 +123,10 @@ def _layout(paths, volume, host, checkout_writable):
            'CARGO_NET_OFFLINE': 'true', 'GIT_CONFIG_GLOBAL': '/dev/null',
            'GIT_CONFIG_SYSTEM': '/dev/null', 'GIT_TERMINAL_PROMPT': '0',
            'DIAKTOROS_WORK': str(volume.work), 'DIAKTOROS_EXPORT': str(paths['checkout'])}
+    # Hermes 1.1 looks for /etc/hermes/container-mode, NixOS's routing to a container, and stops on
+    # any answer but "no such file": Seatbelt's is "not permitted". This turns that routing off, and
+    # is all it does. The Linux sandbox has no /etc/hermes to be refused.
+    env['HERMES_DEV'] = '1'
     # CoreFoundation must not fall back to the denied host user-directory service.
     env['__CF_USER_TEXT_ENCODING'] = f'0x{os.getuid():X}:0:0'
     return reads, mapping, env

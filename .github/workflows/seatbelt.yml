@@ -174,7 +174,7 @@ jobs:
           python-version: '3.11'
       - uses: astral-sh/setup-uv@v10.2.0
         with:
-          version: '0.12.19'
+          version: '0.13.5'
           enable-cache: false
       - name: Prepare pinned Hermes using the tester command
         run: |
