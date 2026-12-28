@@ -143,11 +143,11 @@ def _steps(lid: str, moved: dict, admin: str, verb, made: list) -> str:
 def _move(args, loop: dict, seen: bytes, host: str, admin: str, name: str, given=None,
           wrote: bool = False) -> int:
     """``given``: the admin whose token this run maps on the loop (``admins.Admin``), if one
-    was asked for; ``wrote``: whether its file is this run's to delete."""
+    was asked for; ``wrote``: whether Hermes keeps it since this run, whose it is to delete."""
     from . import setup_command
     lid, verb, old = loop["id"], setup_command._verb, json.loads(seen).get("host")
     made, tokens = hooks_made.Made(), given.tokens if given else {}
-    saved = (given.file, given.value) if wrote else None
+    saved = (given.login, given.value) if wrote else None
     moved = {**loop, "host": host, "ingress": "repo-hooks",
              **({"tokens": {**(loop.get("tokens") or {}), **tokens}} if tokens else {})}
 
@@ -228,24 +228,20 @@ def offer(args, repo: str, redact, interactive: bool, settings=None,
         if not askable:
             print(f"   {wrong}.\nNothing was changed.")
         return 2
-    try:
-        admin = given.login if given else admin
-        listening, how = hook_checks.gateway_reachable(host)
-        print(f"\n   This moves the loop on {name} onto webhooks: its address becomes {host}, "
-              f"{_line(redact, admin)} creates the loop's webhooks on the repository, and GitHub "
-              "pings each one. " + (given.says(redact) if given else "")
-              + "If a ping is not answered, the wizard tries to undo all of it and put the loop "
-              "back on the sweep, and lists anything left for you to do. "
-              + ("" if listening else
-                 f"From this host nothing answers at that address ({how}); it may "
-                 "still answer GitHub, and the ping is what finds out. "))
-        if not _yes("Move the loop onto webhooks?"):
-            return _stop(loop['repo'])
-        wrong, wrote = given.save() if given else ("", False)
-        if wrong:
-            print(f"   {wrong}\nNothing was changed.")
-            return 2
-        return _move(args, loop, seen, host, admin, name, given, wrote)
-    finally:
-        if given:
-            given.done()
+    admin = given.login if given else admin
+    listening, how = hook_checks.gateway_reachable(host)
+    print(f"\n   This moves the loop on {name} onto webhooks: its address becomes {host}, "
+          f"{_line(redact, admin)} creates the loop's webhooks on the repository, and GitHub "
+          "pings each one. " + (given.says(redact) if given else "")
+          + "If a ping is not answered, the wizard tries to undo all of it and put the loop "
+          "back on the sweep, and lists anything left for you to do. "
+          + ("" if listening else
+             f"From this host nothing answers at that address ({how}); it may "
+             "still answer GitHub, and the ping is what finds out. "))
+    if not _yes("Move the loop onto webhooks?"):
+        return _stop(loop['repo'])
+    wrong, wrote = given.save() if given else ("", False)
+    if wrong:
+        print(f"   {wrong}\nNothing was changed.")
+        return 2
+    return _move(args, loop, seen, host, admin, name, given, wrote)

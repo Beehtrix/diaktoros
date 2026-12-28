@@ -14,10 +14,10 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import plugin_schema  # noqa: E402
-from diaktoros import config  # noqa: E402
+from diaktoros import config, token_store  # noqa: E402
 from diaktoros.config import settings_form  # noqa: E402
 
-SCHEMA = settings_form.SETTINGS_SCHEMA
+SCHEMA, SECRETS = settings_form.SETTINGS_SCHEMA, settings_form.SECRETS_SCHEMA
 
 
 def manifest() -> str:
@@ -27,7 +27,7 @@ def manifest() -> str:
 class CheckedInBlock(unittest.TestCase):
     def test_the_checked_in_block_is_what_the_schema_renders(self):
         text = manifest()
-        self.assertEqual(plugin_schema.render(text, SCHEMA), text,
+        self.assertEqual(plugin_schema.render(text, SCHEMA, SECRETS), text,
                          "plugin.yaml config_schema is stale: run "
                          "`python3 tests/plugin_schema.py --write`")
         self.assertEqual(plugin_schema.main([]), 0)
@@ -46,8 +46,8 @@ class CheckedInBlock(unittest.TestCase):
     def test_a_yaml_reader_gets_back_the_whole_schema_in_order(self):
         import yaml
         loaded = yaml.safe_load(manifest())["config_schema"]
-        self.assertEqual(list(loaded), list(SCHEMA))
-        self.assertEqual(loaded, SCHEMA)
+        self.assertEqual(list(loaded), [*SCHEMA, *SECRETS])
+        self.assertEqual(loaded, {**SCHEMA, **SECRETS})
         for key, spec in SCHEMA.items():
             self.assertIs(type(loaded[key]["default"]), type(spec["default"]), key)
 
@@ -61,7 +61,7 @@ class HermesRenderedForm(unittest.TestCase):
         from hermes_cli.plugins_settings.fields import plugin_settings_fields
         fields = plugin_settings_fields("diaktoros", plugin_schema.MANIFEST.parent)
         by_key = {field["key"]: field for field in fields}
-        self.assertEqual(list(by_key), list(SCHEMA))
+        self.assertEqual(list(by_key), [*SCHEMA, *SECRETS])
         for mode in config.INGRESS_MODES:
             self.assertIn(mode, by_key["ingress"]["description"])
         for key, spec in SCHEMA.items():
@@ -70,6 +70,25 @@ class HermesRenderedForm(unittest.TestCase):
                 self.assertEqual((field["label"], field["description"], field["default"]),
                                  (spec["label"], spec["description"], spec["default"]))
                 self.assertIs(type(field["default"]), type(spec["default"]))
+
+
+class TheSecret(unittest.TestCase):
+    """#3514: Hermes lets the plugin save the name only when ``optional_env`` has it, and keeps it
+    out of its agents' terminals only when ``config_schema`` calls it a secret. Both, or a token
+    typed into the wizard is refused or is readable by every agent on the host."""
+
+    def test_both_declarations_name_what_the_plugin_saves(self):
+        name, text = token_store.SECRET, manifest()
+        self.assertEqual([spec["env"] for spec in SECRETS.values()], [name])
+        self.assertIn(f"\noptional_env:\n  - name: {name}\n", text)
+        self.assertIn(f"    type: secret\n    env: {name}\n", text)
+
+    def test_a_secret_with_a_default_or_another_type_is_refused(self):
+        good = SECRETS["github_tokens"]
+        for bad in ({**good, "default": ""}, {**good, "type": "str"},
+                    {key: good[key] for key in good if key != "env"}):
+            with self.assertRaises(plugin_schema.SchemaError):
+                plugin_schema.render_secrets({"x": bad})
 
 
 class ManifestOnlyEdits(unittest.TestCase):
@@ -81,7 +100,7 @@ class ManifestOnlyEdits(unittest.TestCase):
         return text.replace(old, new)
 
     def assert_refused(self, text: str):
-        self.assertNotEqual(plugin_schema.render(text, SCHEMA), text)
+        self.assertNotEqual(plugin_schema.render(text, SCHEMA, SECRETS), text)
 
     def test_description_label_type_and_default(self):
         cap = SCHEMA["cap"]
@@ -111,8 +130,8 @@ class Regeneration(unittest.TestCase):
     def test_twice_is_stable_and_leaves_the_rest_of_the_manifest(self):
         text = manifest()
         stale = text.replace("repo-hooks, app-webhook or sweep.", "repo-hooks or app-webhook.", 1)
-        once = plugin_schema.render(stale, SCHEMA)
-        self.assertEqual(plugin_schema.render(once, SCHEMA), once)
+        once = plugin_schema.render(stale, SCHEMA, SECRETS)
+        self.assertEqual(plugin_schema.render(once, SCHEMA, SECRETS), once)
         head, tail = text.split("\nconfig_schema:\n", 1)
         self.assertTrue(once.startswith(head + "\nconfig_schema:\n"))
         self.assertEqual(once, text)

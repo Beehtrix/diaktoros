@@ -26,7 +26,8 @@ from .. import (
 )
 from ..gate import shims as gate_shims
 from ..doctor import hook_checks
-from ..config import host_guards
+from ..config import credentials, host_guards
+from .. import token_store
 from . import hook_rollback, hooks_made
 
 
@@ -97,8 +98,7 @@ def admin_unmapped(loop: dict, admin: str, *, also: set | None = None) -> str:
     """Why ``--admin-token LOGIN`` cannot act on this loop, or "" (#1196): the login needs a
     credential mapped here, a PAT (``tokens``) or a GitHub App's key (``apps``). ``also`` names
     logins this same command is about to map. The fix names both ways to map one."""
-    from .. import gh
-    if not admin or gh.credential_path(loop, admin) is not None:
+    if not admin or token_store.credential_key(loop, admin) is not None:
         return ""
     if util.login_key(admin) in {util.login_key(x) for x in (also or set())}:
         return ""
@@ -159,10 +159,11 @@ def _credential_file(loop: dict, login: str) -> str:
 
 
 def _credential_label(loop: dict, login: str) -> str:
-    """How a credential is shown: the PAT path, or ``App <id>, key <path>``. Never a value."""
+    """How a credential is shown: the PAT path, that Hermes keeps it, or ``App <id>, key
+    <path>``. Never a value."""
     token = _token_ref(loop, login)
     if token:
-        return token
+        return "kept by Hermes" if token_store.kept(token) else token
     app = _app_ref(loop, login)
     return f"App {app.get('app_id')}, key {app.get('key_file')}" if app else ""
 
@@ -728,6 +729,7 @@ def _write_config_locked(loop: dict, *, policy_change: bool = False) -> pathlib.
         if current['repo'] != loop['repo']:
             raise config.ConfigError('repository changed during config update')
         loop = {**loop, 'unattended_fixer_push': current['unattended_fixer_push']}
+    credentials.verify_newly_kept(loop, path)
     payload = json.dumps({k: v for k, v in loop.items() if v not in ({}, [], "")},
                          indent=2, sort_keys=True)
     util.atomic_write(path, payload)

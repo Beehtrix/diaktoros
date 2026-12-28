@@ -36,7 +36,7 @@ class Wizard(fix.Fix):
     def added(self) -> tuple:
         return ("setup", "--yes", "--add-fixer", "--repo=acme/widgets", "--id=by-hand",
                 "--fixer=fix-bot", "--fixer-profile=fixer",
-                f"--fixer-token={self.keys / 'fix-bot-pat'}",
+                "--fixer-token=hermes",
                 f"--if-config={as_seen.digest(SEEN)}")
 
     def test_it_is_asked_right_after_the_repository_and_nothing_else_is_asked_first(self):
@@ -47,7 +47,7 @@ class Wizard(fix.Fix):
         self.assertNotIn("answer", self.turn.seen)          # no review turn was spent
         self.assertNotIn("Step 1.", out[out.index("This host already has a loop"):])
         self.assertIn("mona's stay review-only", out)
-        self.assertEqual(sorted(self.saved()), ["fix-bot-pat"])            # the reader's: never asked
+        self.assertEqual(sorted(self.saved()), ["fix-bot"])            # the reader's: never asked
         self.assertIsNotNone(self.settings["fixer"])        # its model asked for as on this host
 
     def test_the_same_account_as_the_loops_reader_or_reviewer_is_still_refused(self):

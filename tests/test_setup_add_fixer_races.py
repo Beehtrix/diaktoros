@@ -17,8 +17,9 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import _kept_tokens  # noqa: E402
 import test_setup_add_fixer as adds  # noqa: E402
-from diaktoros import config, routes  # noqa: E402
+from diaktoros import config, routes, token_store  # noqa: E402
 from diaktoros.cli import common as cli_common  # noqa: E402
 from diaktoros.cli import setup_add_fixer  # noqa: E402
 
@@ -72,6 +73,43 @@ class ChangedMeanwhile(adds.AddFixer):
         self.assertEqual(rc, 2, out)
         self.assertIn("is being changed by something else. Run it again; nothing written", out)
         self.assertEqual((self.raw()["review_only"], self.ran), (["new-author"], []))
+
+    def test_a_kept_token_removed_meanwhile_is_not_mapped(self):          # review of #3520, F2
+        # By another process, as the wizard's undo or `token --remove` does: what this one read
+        # before the question still says the token is there.
+        hermes = _kept_tokens.install(self, {adds.t.FIXER: "ghp_fixer", "someone": "ghp_other"})
+
+        def add(change):
+            def agree(*_args, **_kwargs):
+                change()
+                return True
+            with mock.patch.object(setup_add_fixer, "_agree", agree):
+                return self.add("--fixer", adds.t.FIXER, "--fixer-profile", "fixer-profile",
+                                "--fixer-token", "hermes", fixer=False)
+        rc, out = add(lambda: setattr(hermes, "secret", '{"someone": "ghp_other"}'))
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"adding the fixer seat FAILED: Hermes keeps no token for {adds.t.FIXER}: "
+                      f"`hermes dk token --save {adds.t.FIXER}`; config and route restored", out)
+        self.unchanged(out)
+        hermes.secret = json.dumps({adds.t.FIXER: "ghp_fixer"})
+        token_store.drop()                                          # the next run is a new process
+        rc, out = add(lambda: None)
+        self.assertEqual((rc, self.raw()["tokens"][adds.t.FIXER]), (0, "hermes"), out)
+
+    def test_every_write_of_a_loop_asks_for_a_token_it_starts_to_use_and_for_no_other(self):
+        hermes = _kept_tokens.install(self, {adds.t.FIXER: "ghp_fixer"})
+        loop = {**config.load_id(adds.base.LOOP_ID), "unattended_fixer_push": False}
+        kept = {**loop, "tokens": {**loop["tokens"], adds.t.FIXER: "hermes"}}
+        with self.assertRaisesRegex(config.ConfigError, "Hermes keeps no token for nobody"):
+            cli_common._write_config({**loop, "tokens": {**loop["tokens"], "nobody": "hermes"}})
+        with self.assertRaisesRegex(config.ConfigError, "Hermes keeps no token for nobody"):
+            cli_common._write_config({**loop, "id": "new-loop", "tokens": {"nobody": "hermes"}})
+        self.assertFalse((config.config_dir() / "new-loop.json").exists())
+        self.assertEqual(json.loads(adds.base.LOOP_FILE.read_bytes()), json.loads(self.before))
+        cli_common._write_config(kept)
+        hermes.secret = ""                      # gone since: `doctor` says so, and `set` still works
+        cli_common._write_config({**kept, "cap": 7})
+        self.assertEqual((self.raw()["cap"], self.raw()["tokens"][adds.t.FIXER]), (7, "hermes"))
 
 
 class TakenBack(adds.AddFixer):

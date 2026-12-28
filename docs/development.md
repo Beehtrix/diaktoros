@@ -379,6 +379,7 @@ python tests/leakguard.py -v \
   tests.test_oauth_seats \
   tests.test_seat_models.HermesAgreement \
   tests.test_profile_secret_scope.RealHermes \
+  tests.test_token_store.RealHermes \
   tests.test_efficiency_vertical
 ```
 

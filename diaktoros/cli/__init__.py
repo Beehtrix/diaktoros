@@ -24,6 +24,7 @@ from . import settings as cli_settings
 from . import setup_parser
 from . import triage_command
 from . import start_command
+from . import token_command
 from . import try_command
 from . import update as cli_update
 # Every command lives in its own module with its parser (#676): register_cli below lists them in
@@ -101,6 +102,7 @@ from .start_command import cmd_start  # noqa: F401
 from .fix_command import cmd_fix  # noqa: F401
 from .release_command import cmd_release  # noqa: F401
 from .redrive_command import cmd_redrive  # noqa: F401
+from .token_command import cmd_token  # noqa: F401
 
 # -- verbs ----------------------------------------------------------------------
 
@@ -117,7 +119,7 @@ _COMMANDS = (
     cli_reports.add_trace, cli_lifecycle.add_migrate, cli_lifecycle.add_backup,
     cli_lifecycle.add_restore, cli_checks.add_doctor, cli_checks.add_selftest,
     cli_checks.add_onboard, cli_update.add_update, cli_checks.add_corpus, cli_reports.add_models,
-    set_parser.add_set, identity_command.add_identity, apply_command.add_apply,
+    set_parser.add_set, identity_command.add_identity, token_command.add_token, apply_command.add_apply,
     cli_settings.add_settings, cli_settings.add_show, cli_checks.add_arm, cli_checks.add_protect,
     cli_checks.add_app_webhook, cli_checks.add_create_apps, triage_command.add_triage,
     identity_command.add_fixer_push, cli_operations.add_retry, redrive_command.add_redrive, cli_operations.add_unstick,

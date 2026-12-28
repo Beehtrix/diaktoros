@@ -49,7 +49,7 @@ import tempfile
 import threading
 from urllib.parse import urlsplit
 
-from . import config, doctor, envnames, gh, onboarding_record, runtime_detect, util
+from . import config, doctor, envnames, gh, onboarding_record, runtime_detect, token_store, util
 from . import selftest_inference   # step 3, inference: selftest_inference.check_seats/check_model
 from .broker import ipc as broker_ipc
 from .config import credentials
@@ -95,6 +95,10 @@ class Redactor:
 
     def add_file(self, path: object) -> None:
         try:
+            held = token_store.held(path)
+            if held is not None:
+                self.add(held)
+                return
             self.add(Path(str(path)).expanduser().read_text())
         except Exception:  # noqa: S110  a file that cannot be read gives nothing to redact
             pass
@@ -598,8 +602,14 @@ def redactor_for(loop: dict) -> "Redactor":
     """The redactor every selftest line passes: it knows each identity's credential, PATs and
     GitHub App private keys (#1163) alike, so none is ever printed."""
     redact = Redactor()
-    for raw in config.credentials_map(loop).values():
-        redact.add_file(raw)
+    for login, raw in config.credentials_map(loop).items():
+        if not token_store.kept(raw):
+            redact.add_file(raw)
+            continue
+        try:
+            redact.add(token_store.token(login, raw))
+        except token_store.StoreError:         # the identity checks say so, with what to do
+            pass
     return redact
 
 
@@ -612,8 +622,9 @@ def host_secret_paths(loop: dict, settings: dict, runtime_file: Path) -> list[st
     paths += [str(runtime_file), str(config.home() / ".env"),
               str(config.config_dir() / f"{loop['id']}.json")]
     # Every identity's credential file: PATs and GitHub App private keys (#1163) alike.
+    # One Hermes keeps is in the root ``.env``, named above.
     paths += [str(Path(str(raw)).expanduser()) for raw in config.credentials_map(loop).values()
-              if raw]
+              if raw and not token_store.kept(raw)]
     return list(dict.fromkeys(paths))
 
 
@@ -836,7 +847,7 @@ def check_identities(report: Report, loop: dict) -> bool:
                 ok = False
                 report.add(step, name, FAIL, check.detail, check.fix)
                 continue
-            files[role] = github_app.key_path(loop, login).resolve()
+            files[role] = token_store.credential_key(loop, login)
             try:
                 account = gh.principal(loop, login)
             except gh.GitHubError as exc:
@@ -870,12 +881,12 @@ def check_identities(report: Report, loop: dict) -> bool:
             ok = False
             report.add(step, name, FAIL, f"{login}: {check.detail}", check.fix)
             continue
-        files[role] = Path(str(raw)).expanduser().resolve()
+        files[role] = token_store.credential_key(loop, login)
         account, error = gh.fetch(loop, "/user", login=login)
         if error or not isinstance(account, dict):
             ok = False
             report.add(step, name, FAIL, f"{login}: GET /user failed ({error or 'no answer'})",
-                       f"the PAT in {raw} is invalid, expired or revoked — regenerate it for {login}")
+                       f"it is invalid or expired: {identity_checks.rotate(loop, login)}")
             continue
         actual, ident = account.get("login"), account.get("id")
         if not isinstance(actual, str) or type(ident) is not int:
@@ -886,7 +897,7 @@ def check_identities(report: Report, loop: dict) -> bool:
         if actual.casefold() != login.casefold():
             ok = False
             report.add(step, name, FAIL, f"the token mapped to {login} belongs to {actual}",
-                       f"put {login}'s own PAT in {raw}")
+                       identity_checks.rotate(loop, login, f"use {login}'s own PAT"))
             continue
         principals[role] = ident
         report.add(step, name, PASS, f"{actual} (id {ident})")

@@ -16,7 +16,6 @@ A no goes on with the wizard as it always went.
 """
 from __future__ import annotations
 
-import pathlib
 
 from .. import app_ingress, config
 from .. import state as state_mod
@@ -56,7 +55,7 @@ def _shown(loop: dict, redact) -> tuple[str, str]:
             f"{reviewer} the pull requests of {authors}, and is {now}."), authors
 
 
-def offer(args, repo: str, scratch: pathlib.Path, redact, interactive: bool,
+def offer(args, repo: str, redact, interactive: bool,
           settings=None) -> int | None:
     """``None`` when there is no such loop, nobody to ask, or the person says no: the wizard
     goes on as it would have. Else the fix step's own exit status, on that loop."""
@@ -73,4 +72,4 @@ def offer(args, repo: str, scratch: pathlib.Path, redact, interactive: bool,
         return None
     seats = {"reader": loop["read_token"], "reviewer": config.seat_login(loop, "reviewer"),
              "profile": config.seat_profile(loop, "reviewer"), "seen": seen, "loop": loop["id"]}
-    return start_fix.step(args, repo, seats, authors, scratch, redact, settings)
+    return start_fix.step(args, repo, seats, authors, redact, settings)

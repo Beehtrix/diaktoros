@@ -11,12 +11,12 @@ import io
 import json
 import pathlib
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_start_fix as fix  # noqa: E402
+from diaktoros import token_store  # noqa: E402
 from diaktoros.cli import start_fix, try_command  # noqa: E402
 
 FIX, REVIEWED, ADD = fix.FIX, fix.REVIEWED, fix.ADD
@@ -28,7 +28,7 @@ class InPlace(unittest.TestCase):
     WAS = {"id": "widgets", "repo": "acme/widgets", "review_only": ["mona"], "fixers": [],
            "tokens": {"mona": "/k/mona-pat"}, "seats": {"reviewer": {"login": "vex-bot"}}}
     NOW = {**WAS, "fixers": ["Fix-Bot"],
-           "tokens": {"mona": "/k/mona-pat", "Fix-Bot": "/k/fix-bot-pat"},
+           "tokens": {"mona": "/k/mona-pat", "Fix-Bot": "hermes"},
            "seats": {"reviewer": {"login": "vex-bot"},
                      "fixer": {"login": "fix-bot", "profile": "fixer"}}}
 
@@ -36,7 +36,7 @@ class InPlace(unittest.TestCase):
         now = json.dumps({**self.NOW, **changed}).encode()
         with mock.patch.object(start_fix.as_seen, "read", return_value=now):
             said, judged = start_fix._in_place("widgets", json.dumps(was or self.WAS).encode(),
-                                               "fix-bot", pathlib.Path("/k/fix-bot-pat"), "fixer")
+                                               "fix-bot", "hermes", "fixer")
         self.assertEqual(judged, now)               # what pushes are then bound to
         return said
 
@@ -54,12 +54,12 @@ class InPlace(unittest.TestCase):
                 ({"seats": {**self.NOW["seats"], "fixer": {**fixer, "profile": "default"}}},
                  "its fixer runs as profile default, not fixer"),
                 ({"tokens": {"mona": "/k/mona-pat", "fix-bot": "/elsewhere"}},
-                 "the fixer's token file is not the one this step named"),
+                 "the fixer's token is not the one this step named"),
                 ({"unattended_fixer_push": True}, "fixer pushes are already on"),
                 ({"review_only": ["someone-else"]}, other),             # Vex's probe
                 ({"repo": "acme/other"}, other),
                 ({"seats": {"reviewer": {"login": "another"}, "fixer": fixer}}, other),
-                ({"tokens": {"mona": "/k/swapped", "fix-bot": "/k/fix-bot-pat"}}, other),
+                ({"tokens": {"mona": "/k/swapped", "fix-bot": "hermes"}}, other),
                 ({"adjudicator": {"profile": "x"}}, other)):
             self.assertIn(said, self.differs(**changed), changed)
         for changed in ({"unattended_fixer_push": True}, {"review_only": ["x"]}):
@@ -69,22 +69,21 @@ class InPlace(unittest.TestCase):
         for now in (b"", b"{not json", b"[]", b'{"seats": 1, "tokens": {}, "fixers": []}'):
             with mock.patch.object(start_fix.as_seen, "read", return_value=now):
                 said, judged = start_fix._in_place("widgets", b"{}", "fix-bot",
-                                                   pathlib.Path("/k"), "fixer")
+                                                   "/k", "fixer")
             self.assertEqual((said[:17], judged), ("it cannot be read", now), now)
 
 
 class Before(fix.Fix):
-    def test_a_place_that_cannot_hold_the_token_ends_it_before_the_person_is_asked(self):
-        def taken():                                # someone else's file where it would go
-            (self.keys / "fix-bot-pat").write_text("another token\n")
-            (self.keys / "fix-bot-pat").chmod(0o600)
+    def test_another_token_kept_for_the_account_ends_it_before_the_person_is_asked(self):
+        def taken():                                # another loop's, saved while this one asked
+            token_store.save("fix-bot", "another token")
             return "fixer"
         code, out = self.start(typed=[*REVIEWED, "y", FIX, taken, "y"])
         self.assertEqual((code, self.after_review()), (2, []), out)
         self.assertNotIn(ADD, self.asked())
-        self.assertIn("is already there and holds something else", out)
+        self.assertIn("Hermes already keeps another token for fix-bot", out)
         self.assertIn("Nothing was changed and no token was saved.", out)
-        self.assertEqual(self.saved()["fix-bot-pat"], "another token\n")
+        self.assertEqual(self.saved()["fix-bot"], "another token")
 
     def test_a_profile_with_no_model_is_hermes_to_give_one_before_anything_is_changed(self):
         self.modelless = {"fixer"}
@@ -96,11 +95,11 @@ class Before(fix.Fix):
         self.prompts.clear()
         self.profiles.add("refused")                    # there, no model, and Hermes is declined
         self.modelless = {"refused"}
-        (self.keys / "fix-bot-pat").unlink()
+        token_store.remove("fix-bot")
         code, out = self.start("--fixer-profile", "refused", typed=[*REVIEWED, "y", FIX, "y"])
         self.assertEqual((code, self.after_review()), (2, []), out)
         self.assertNotIn(ADD, self.asked())
-        self.assertNotIn("fix-bot-pat", self.saved())
+        self.assertNotIn("fix-bot", self.saved())
 
     def test_a_profile_hermes_ran_for_and_left_without_a_model_is_still_not_one(self):
         self.picks = False                          # its commands exit 0; no model was chosen
@@ -120,8 +119,7 @@ class Before(fix.Fix):
         self.assertIn("nothing was installed by this command.", out)
         for upto in ([], ["y", FIX], ["y", FIX, "fixer"], ["y", FIX, "fixer", "y"]):
             self.setups.clear()
-            for path in self.keys.glob("fix-bot-pat"):
-                path.unlink()
+            token_store.remove("fix-bot")
             code, out = self.start(typed=[*REVIEWED, *upto, KeyboardInterrupt])
             self.assertEqual(code, 130, out)
             self.assertNotIn("nothing was installed by this command", out)
@@ -131,14 +129,13 @@ class Before(fix.Fix):
 
     def test_the_typed_token_is_made_known_to_the_redactor_before_github_is_asked(self):
         order, redact = [], mock.Mock()
-        redact.add_file.side_effect = lambda path: order.append(("redact", path.read_text()))
+        redact.add_file.side_effect = lambda token: order.append(("redact", token_store.held(token)))
         args = argparse.Namespace(fixer_token="", fixer_profile="")
-        scratch = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         with mock.patch.object(start_fix.try_target, "login",
                                side_effect=lambda *_a: order.append(("github", "")) or "fix-bot"), \
                 mock.patch.object(start_fix.start_target, "unwritable", return_value=""), \
                 mock.patch("diaktoros.cli.start_command._typed", return_value=FIX):
-            found = start_fix._fixer(args, "acme/widgets", {}, scratch, redact)
+            found = start_fix._fixer(args, "acme/widgets", {}, redact)
         self.assertEqual((found[1], order), ("fix-bot", [("redact", FIX), ("github", "")]))
 
     def test_with_nobody_to_answer_it_asks_nothing_and_changes_nothing(self):
@@ -148,7 +145,7 @@ class Before(fix.Fix):
             code = start_fix.offer(argparse.Namespace(), "acme/widgets",
                                    {"reader": "mona", "reviewer": "vex-bot", "profile": "default",
                                     "seen": b""},
-                                   "mona", pathlib.Path("/nowhere"), try_command.redactor(), False)
+                                   "mona", try_command.redactor(), False)
         self.assertEqual(code, 0)
         self.assertIn("Stopping here is fine: the loop goes on reviewing", out.getvalue())
 

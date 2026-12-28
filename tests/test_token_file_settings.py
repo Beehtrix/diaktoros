@@ -349,7 +349,7 @@ class TokenFileSettingsTests(unittest.TestCase):
         # plugin.yaml's block is generated from SETTINGS_SCHEMA (#3311); it must be current.
         import plugin_schema
         text = (ROOT / "plugin.yaml").read_text()
-        self.assertEqual(plugin_schema.render(text, settings_form.SETTINGS_SCHEMA), text)
+        self.assertEqual(plugin_schema.render(text, *plugin_schema.schema()), text)
         for key in ("reviewer_token_file", "fixer_token_file", "adjudicator_login",
                     "adjudicator_token_file", *(f"{role}_{suffix}" for role in
                     ("reviewer", "fixer", "adjudicator") for suffix in ("app_id", "app_key_file"))):

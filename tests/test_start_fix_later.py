@@ -53,19 +53,18 @@ class Later(installed.Step):
                 raise EOFError
             key = keys.pop(0)
             return key() if callable(key) else key
-        scratch, out = self.root / "scratch-later", io.StringIO()
-        scratch.mkdir(exist_ok=True)
+        out = io.StringIO()
         with mock.patch.object(cli_checks, "cmd_doctor", self.recorder("doctor")), \
                 mock.patch.object(cli_checks, "cmd_selftest", self.recorder("selftest")), \
                 mock.patch("builtins.input", side_effect=read), \
                 mock.patch.object(start_command.getpass, "getpass", side_effect=read), \
                 mock.patch.object(try_target, "login", side_effect=lambda file, _repo: self.whose[
-                    pathlib.Path(file).read_text().strip()]), \
+                    installed._kept_tokens.value(file)]), \
                 mock.patch.object(try_target, "can_push", side_effect=lambda file, _repo: self.push[
-                    self.whose[pathlib.Path(file).read_text().strip()]]), \
+                    self.whose[installed._kept_tokens.value(file)]]), \
                 contextlib.redirect_stdout(out):
             t.parser_for(None)
-            code = start_fix_later.offer(argparse.Namespace(), t.REPO, scratch,
+            code = start_fix_later.offer(argparse.Namespace(), t.REPO,
                                          try_command.redactor(), interactive)
         self.left = keys
         return code, out.getvalue()

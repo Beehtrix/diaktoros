@@ -14,7 +14,7 @@ import json
 import shlex
 
 from .. import config, gh, route_rebind
-from . import as_seen, hooks_made, host_lock
+from . import as_seen, hooks_made, host_lock, token_command
 from . import start_finish_webhooks_admin as admins
 from . import common as cli_common
 
@@ -85,10 +85,10 @@ def _unhost(lid: str, seen: bytes, more: dict) -> bool:
 
 def unmoved(lid: str, at: str, saved: tuple | None) -> str:
     """What is said of a loop the part's ``set`` did not leave moved (``state``), and of the
-    token file this run wrote (``saved``), which no failed run may leave unsaid (#3498).
+    token this run had Hermes keep (``saved``), which no failed run may leave unsaid (#3498).
 
-    As it was: nothing maps the token, so the file is deleted. Anything else: the loop is not
-    the one shown, and may be using the file, so it is left and named."""
+    As it was: nothing maps the token, so it is deleted. Anything else: the loop is not the one
+    shown, and may be using it, so it is left and named."""
     if at == "as it was":
         wrong = _unsaved(saved)
         return ("The loop is as it was; nothing was changed." + (
@@ -97,8 +97,9 @@ def unmoved(lid: str, at: str, saved: tuple | None) -> str:
     return ("The loop is not the one this part showed you, so nothing more was done here. Look "
             f"before running anything again: `hermes dk status --loop {lid}`." + (
                 "" if not saved else
-                f" The token this run saved is at {saved[0]} and was left, since the loop may be "
-                f"using it: delete that file if `hermes dk show --loop {lid}` does not name it."))
+                f" Hermes still keeps the token this run saved for {saved[0]}, since the loop may "
+                f"be using it: `hermes dk token --remove {saved[0]}` if `hermes dk show --loop "
+                f"{lid}` does not name that account."))
 
 
 def missed(lid: str) -> str:
@@ -125,9 +126,9 @@ def failed(lid: str, name: str, what: str, left: list[str]) -> int:
 def undo(lid: str, seen: bytes, host: str, made: list, admin: str, verb,
          tokens: dict | None = None, saved: tuple | None = None) -> list[str]:
     """``tokens``: the admin's token mapping the part added with its move, if it asked for one.
-    ``saved``: ``(file, token)`` when this run wrote that token's file. The mapping is taken
-    back with the move, and only then is the file deleted: while the loop still maps it, for
-    whatever reason, the file stays and is named."""
+    ``saved``: ``(login, token)`` when this run had Hermes keep that token. The mapping is taken
+    back with the move, and only then is the token deleted: while the loop still maps it, for
+    whatever reason, it stays and is named."""
     was = json.loads(seen)
     old, mapped = was.get("host"), _with(was, tokens)
     left = _hooks({**was, "host": host, "ingress": "repo-hooks", **mapped}, made, admin)
@@ -162,6 +163,7 @@ def undo(lid: str, seen: bytes, host: str, made: list, admin: str, verb,
 
 
 def _unsaved(saved: tuple | None) -> list[str]:
-    """Delete the token file this run wrote, now that nothing maps it; what stopped that."""
-    wrong = admins.remove(*saved) if saved else ""
+    """Delete the token this run had Hermes keep, now that this loop does not map it; why it is
+    still there, when it is: another loop may use it by now."""
+    wrong = token_command.take_back(*saved) if saved else ""
     return [wrong] if wrong else []

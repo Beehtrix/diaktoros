@@ -64,8 +64,7 @@ def _secrets(loop: dict, seats: dict) -> list:
     found = [inference.key for inference in (seats or {}).values() if inference is not None]
     for login in (loop.get("tokens") or {}):
         try:
-            path = gh.token_path(loop, login)
-            found.append(path.read_text().strip() if path else "")
+            found.append(gh.token(loop, login))
         except Exception:          # noqa: BLE001, S112 - record() withholds when a file is unreadable
             continue
     return [secret for secret in found if secret]

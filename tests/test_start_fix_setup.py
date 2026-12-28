@@ -46,7 +46,7 @@ class Fix(installed.Step):
         seat = loop["seats"]["fixer"]
         self.assertEqual((config.loop_seats(loop), loop["fixers"], seat["login"], seat["profile"]),
                          (("reviewer", "fixer"), [t.FIXER], t.FIXER, PROFILE))
-        self.assertEqual(loop["tokens"][t.FIXER], str(self.keys / f"{t.FIXER}-pat"))
+        self.assertEqual(loop["tokens"][t.FIXER], "hermes")
         self.assertEqual(loop["review_only"], [t.READ_LOGIN])      # theirs: still review-only
         self.assertFalse(config.unattended_fixer_push_enabled(loop))
         self.assertFalse(app_ingress.paused(state_mod.state_for(loop)))   # reviewing throughout
@@ -67,7 +67,7 @@ class Fix(installed.Step):
         self.assertEqual((code, self.left, self.prompts[-1]), (0, [], "Add the fixer? [y/N]:"), out)
         loop = config.load_id("widgets")
         self.assertEqual((config.loop_seats(loop), loop["fixers"]), (("reviewer",), []))
-        self.assertEqual(self.saved(), sorted(f"{who}-pat" for who in (t.READ_LOGIN, t.REVIEWER)))
+        self.assertEqual(self.saved(), sorted((t.READ_LOGIN, t.REVIEWER)))
         self.assertEqual(self.ran, ["doctor", "selftest"])
 
     def test_a_loop_changed_while_the_person_answered_gets_no_fixer(self):

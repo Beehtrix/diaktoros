@@ -34,7 +34,7 @@ class PushAccess(fix.Fix):
         self.assertIn(NO.format("vex-bot"), out)
         self.assertEqual(self.asked()[4:6], [fix.review.REV_Q] * 2)       # asked again
         self.assertIn("--reviewer=rex-bot", self.setups[0])
-        self.assertNotIn("vex-bot-pat", self.saved())
+        self.assertNotIn("vex-bot", self.saved())
 
         self.setups.clear()
         code, out = self.start(typed=[*TO_REVIEWER, REV, REV, REV, "", "y"])
@@ -46,7 +46,7 @@ class PushAccess(fix.Fix):
         self.assertEqual((code, self.after_review()), (2, []), out)
         self.assertEqual(out.count(NO.format("fix-bot")), 3)
         self.assertNotIn(fix.PROFILE_Q, self.asked())
-        self.assertNotIn("fix-bot-pat", self.saved())
+        self.assertNotIn("fix-bot", self.saved())
 
     def test_accounts_that_can_push_go_on_and_nothing_is_said_of_it(self):
         code, out = self.start(typed=[*REVIEWED, "y", FIX, "fixer", "y", ""])

@@ -5,15 +5,13 @@ GitHub's answers stood in for, including whose token each is. ``setup`` is recor
 what this proves is what the step asks, what it hands ``setup``, and when a token becomes a file.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
-import os
 import pathlib
-import shutil
-import stat
 import sys
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import _kept_tokens  # noqa: E402
 import test_start_command as base  # noqa: E402
 from diaktoros import config, try_target  # noqa: E402
 from diaktoros.cli import start_review  # noqa: E402
@@ -31,13 +29,6 @@ class Review(base.Start):
     def setUp(self):
         super().setUp()
         self.accounts[REV] = "vex-bot"
-        self.keys = config.home() / "keys"
-        shutil.rmtree(self.keys, True)
-        for path in (config.home(), *config.home().parents):   # whatever this machine's umask:
-            info = path.stat()                                 # a home nobody else can write
-            if info.st_uid == os.getuid() and info.st_mode & 0o022 and not info.st_mode & 0o1000:
-                path.chmod(info.st_mode & 0o7755)
-        self.addCleanup(shutil.rmtree, self.keys, True)
         # ``setup`` is recorded here, not run, so no loop is there to read back: what the step
         # makes of the loop ``setup`` left is ``test_start_review_setup``'s, on the real one.
         self.differs = ""
@@ -65,14 +56,14 @@ class Review(base.Start):
     def argv(self, reviewer_file=None, reader_file=None, author="mona", profile="default",
              port=8644) -> tuple:
         return ("setup", "--yes", "--new", "--held-as=run-1", "--no-fixer", "--ingress=sweep", "--repo=acme/widgets",
-                "--reviewer=vex-bot", f"--reviewer-token={reviewer_file or self.keys / 'vex-bot-pat'}",
-                "--read-token=mona", f"--read-token-file={reader_file or self.keys / 'mona-pat'}",
+                "--reviewer=vex-bot", f"--reviewer-token={reviewer_file or 'hermes'}",
+                "--read-token=mona", f"--read-token-file={reader_file or 'hermes'}",
                 f"--review-only={author}", f"--host=http://127.0.0.1:{port}",
                 f"--reviewer-profile={profile}")
 
     def saved(self) -> dict:
-        return {path.name: path.read_text() for path in sorted(self.keys.glob("*"))} \
-            if self.keys.exists() else {}
+        """What Hermes keeps now, by login."""
+        return self.kept.tokens
 
 
 class Installs(Review):
@@ -82,13 +73,10 @@ class Installs(Review):
         self.assertEqual(self.asked()[3:], [GO, REV_Q, WHOSE_Q, INSTALL, GO])   # GO: the fixer
         self.assertEqual(self.prompts[4][0], "hidden")            # the token is never echoed
         self.assertEqual(self.setups, self.verbs())
-        self.assertEqual(self.saved(), {"mona-pat": TOKEN + "\n", "vex-bot-pat": REV + "\n"})
-        for path in self.keys.glob("*"):
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, path)
-        self.assertEqual(stat.S_IMODE(self.keys.stat().st_mode), 0o700)
+        self.assertEqual(self.saved(), {"mona": TOKEN, "vex-bot": REV})
         self.assertNotIn(TOKEN, out)
         self.assertNotIn(REV, out)
-        self.assertNotIn(REV, " ".join(self.setups[0]))            # a path, never the token
+        self.assertNotIn(REV, " ".join(self.setups[0]))            # never the token
         self.assertIn("The first token is mona's: the loop reads GitHub as that account.", out)
         self.assertIn("reviews mona's pull requests as vex-bot", out)
         self.assertIn("The loop is installed.", out)
@@ -98,12 +86,12 @@ class Installs(Review):
         seen = {}
 
         def at_the_question():
-            seen["files"] = self.saved()
+            seen["kept"] = self.saved()
             return "y"
         code, out = self.start(typed=[*TO_TRY, "y", REV, "", at_the_question])
-        self.assertEqual((code, seen["files"]), (0, {}), out)      # nothing saved before the yes
-        self.assertIn(f"saved, mode 0600: mona's to {self.keys / 'mona-pat'}; vex-bot's to "
-                      f"{self.keys / 'vex-bot-pat'}.", out)
+        self.assertEqual((code, seen["kept"]), (0, {}), out)      # nothing saved before the yes
+        self.assertIn(f"Hermes keeps mona's and vex-bot's tokens with its own secrets "
+                      f"({config.home() / '.env'}), as DIAKTOROS_GITHUB_TOKENS.", out)
 
     def test_another_author_and_a_named_profile_go_to_setup(self):
         code, out = self.start("--reviewer-profile", "vex", typed=[*TO_TRY, "y", REV, "octo", "y"])
@@ -123,8 +111,8 @@ class Installs(Review):
                                typed=["acme/widgets", "7", "y", "", "y"], env={})
         self.assertEqual(code, 0, out)
         self.assertEqual(self.setups, self.verbs(theirs.resolve(), mine.resolve()))
-        self.assertFalse(self.keys.exists())
-        self.assertNotIn("saved, mode 0600", out)
+        self.assertEqual(self.saved(), {})
+        self.assertNotIn("with its own secrets", out)
         self.assertNotIn(REV_Q, self.asked())
 
     def test_the_gateways_own_port_is_the_address(self):
@@ -145,10 +133,10 @@ class Installs(Review):
         self.setup_status = 3
         code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
         self.assertEqual(code, 3, out)
-        self.assertIn("picks up from the token files: `hermes dk setup "
+        self.assertIn("picks up from the tokens already kept: `hermes dk setup "
                       + " ".join(self.argv()[4:]) + "`", out)
         self.assertNotIn("The loop is installed", out)
-        self.assertEqual(sorted(self.saved()), ["mona-pat", "vex-bot-pat"])
+        self.assertEqual(sorted(self.saved()), ["mona", "vex-bot"])
         self.assertNotIn(REV, out)
 
 
@@ -162,7 +150,7 @@ class Stops(Review):
             self.nothing(code, out)
             self.assertIn(base.STOPPING, out)
 
-    def test_the_end_of_input_or_ctrl_c_anywhere_before_the_yes_leaves_no_file(self):
+    def test_the_end_of_input_or_ctrl_c_anywhere_before_the_yes_saves_no_token(self):
         # No token: it could not start. A token and then nothing: the author is the reader, and
         # no answer to "Install it?" is a no.
         for typed, want in (([*TO_TRY, "y"], 2), ([*TO_TRY, "y", REV], 0),
@@ -172,7 +160,6 @@ class Stops(Review):
             with self.subTest(typed=len(typed), want=want):
                 code, out = self.start(typed=typed)
                 self.nothing(code, out, want)
-        self.assertFalse(self.keys.exists())
 
     def test_the_readers_own_token_is_not_a_reviewer_and_is_asked_again_three_times(self):
         code, out = self.start(typed=[*TO_TRY, "y", TOKEN, TOKEN, TOKEN, "y"])
@@ -205,7 +192,7 @@ class Stops(Review):
         inside = self.turn.s.answer
 
         def answer(loop, path, login, limit, accept):
-            held = pathlib.Path(loop["tokens"][login]).read_text().strip()
+            held = _kept_tokens.value(loop["tokens"][login])
             if held == "ghp_outsider" and path.endswith("/pulls/7"):
                 self.denied(path)
             return inside(loop, path, login, limit, accept)
@@ -214,7 +201,7 @@ class Stops(Review):
         self.assertEqual((code, self.setups), (0, self.verbs()), out)
         self.assertEqual(out.count("that token can't read acme/widgets#7:"), 1)
         self.assertIn("Add its account to the repository (a review needs write access)", out)
-        self.assertEqual(sorted(self.saved()), ["mona-pat", "vex-bot-pat"])
+        self.assertEqual(sorted(self.saved()), ["mona", "vex-bot"])
 
     def test_a_login_that_is_not_one_is_refused_before_anything_is_saved(self):
         code, out = self.start(typed=[*TO_TRY, "y", REV, "acme/widgets", "y"])

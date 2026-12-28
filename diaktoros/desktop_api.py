@@ -40,7 +40,7 @@ import stat
 import time
 
 from . import (arm_action, config, config_refused, doctor, findings, pacing, retry_action, route_intent,
-               run_supervisor, stats, stats_shadow, util)
+               run_supervisor, stats, stats_shadow, token_store, util)
 from .gate import decisions as gate_decisions
 from .run_supervisor import views
 from .config import settings_form
@@ -1235,7 +1235,7 @@ def _seat_credential(loop: dict, login: str) -> dict:
         (name for name in mapped if util.login_key(name) == util.login_key(login)), "")
     if not login or not actual:
         return result
-    path = gh.credential_path(loop, actual)
+    path = mapped[actual] if token_store.stored(loop, actual) else gh.credential_path(loop, actual)
     if path is None:
         return result
     app = (loop.get("apps") or {}).get(actual)

@@ -28,6 +28,14 @@ platforms:
   # Linux only: every seat turn runs in bubblewrap (user namespaces), which macOS lacks.
   - linux
 python_dependencies: []
+# The one secret this plugin keeps, through Hermes (diaktoros/token_store.py). Listed here so Hermes
+# lets the plugin save it (`ctx.set_declared_secret`), and in config_schema below as `type: secret`
+# so Hermes keeps it out of its agents' terminals. Optional: a loop may use token files or GitHub
+# Apps instead.
+optional_env:
+  - name: DIAKTOROS_GITHUB_TOKENS
+    description: "GitHub tokens for your loops, by login. `hermes dk start` and `hermes dk token --save` write it"
+    secret: true
 # Settings the operator can edit in the desktop (Capabilities → Plugins → Diaktoros). They are
 # the defaults a NEW loop starts from, and what `hermes dk apply --loop <id>` pushes onto
 # an existing one — a form that silently renumbered a running loop would be a nasty thing to debug.
@@ -128,12 +136,12 @@ config_schema:
     label: "Reviewer's token file (path only)"
     type: str
     default: ""
-    description: "Absolute path (~ allowed) to the file holding the reviewer login's GitHub PAT — the path only, never the token itself. Must be your own mode-600 regular file. Blank = not set here"
+    description: "Absolute path (~ allowed) to the file holding the reviewer login's GitHub PAT — the path only, never the token itself. Must be your own mode-600 regular file. Or the word hermes, when Hermes keeps the token (`hermes dk token --save`). Blank = not set here"
   fixer_token_file:
     label: "Fixer's token file (path only)"
     type: str
     default: ""
-    description: "Absolute path (~ allowed) to the file holding the fixer login's GitHub PAT — the path only, never the token itself. Must be your own mode-600 regular file. Blank = not set here"
+    description: "Absolute path (~ allowed) to the file holding the fixer login's GitHub PAT — the path only, never the token itself. Must be your own mode-600 regular file. Or the word hermes, when Hermes keeps the token (`hermes dk token --save`). Blank = not set here"
   adjudicator_login:
     label: "Adjudicator's GitHub login (optional)"
     type: str
@@ -143,7 +151,7 @@ config_schema:
     label: "Adjudicator's token file (path only, optional)"
     type: str
     default: ""
-    description: "Absolute path (~ allowed) to the file holding the adjudicator login's GitHub PAT — the path only, never the token itself. Must be your own mode-600 regular file, not shared with any other login. Blank = not set here"
+    description: "Absolute path (~ allowed) to the file holding the adjudicator login's GitHub PAT — the path only, never the token itself. Must be your own mode-600 regular file, not shared with any other login. Or the word hermes, when Hermes keeps the token (`hermes dk token --save`). Blank = not set here"
   reviewer_app_id:
     label: "Reviewer's GitHub App id"
     type: str
@@ -454,3 +462,8 @@ config_schema:
     type: bool
     default: true
     description: "On: every review, comment and commit the loop itself posts ends with 'Automated by Diaktoros' and a link (commits get an Automated-By trailer). Off: nothing is added. Never touches what people or agents post by hand."
+  github_tokens:
+    label: "GitHub tokens (managed by `hermes dk token`)"
+    type: secret
+    env: DIAKTOROS_GITHUB_TOKENS
+    description: "The GitHub tokens Hermes keeps for your loops, as JSON. Leave this field alone: `hermes dk start` and `hermes dk token --save` write it, and check each token first"

@@ -230,7 +230,7 @@ def cmd_identity(args) -> int:
             return 2
         login, spec = split
         try:
-            credentials.check_token_file(spec, f"--pat {login}")
+            credentials.check_token(spec, f"--pat {login}", login=login)
         except config.ConfigError as exc:
             print(f"refused: {exc}")
             return 2
@@ -324,7 +324,8 @@ def add_identity(sub) -> None:  # noqa: ANN001
     identity.add_argument("--app", default="", metavar="LOGIN=APP_ID:KEY",
                           help="the App: <app-slug>[bot]=APP_ID:/abs/path/to/key.pem (mode 0600)")
     identity.add_argument("--pat", default="", metavar="LOGIN=PATH",
-                          help="or a person's account: login=/abs/path/to/pat (mode 0600)")
+                          help="or a person's account: login=/abs/path/to/pat (mode 0600), "
+                               "or login=hermes when Hermes keeps it (`token --save`)")
     identity.add_argument("--dry-run", action="store_true",
                           help="prove the identity on GitHub and print the change; write nothing")
     identity.set_defaults(func=cmd_identity)

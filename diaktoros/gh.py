@@ -33,8 +33,8 @@ import urllib.parse
 import urllib.request
 from typing import NamedTuple
 
-from .util import epoch, log, login_entry, lost
-from . import envnames, gh_paging, token_refused
+from .util import epoch, log, lost
+from . import envnames, gh_paging, token_refused, token_store
 
 API = "https://api.github.com"
 # The reads that inspect the credential itself, read for their headers (scopes, expiry, limits):
@@ -168,8 +168,9 @@ def _outcome(method: str, path: str, response: "Response") -> "Response":
 
 
 def token_path(loop: dict, login: str | None = None) -> pathlib.Path | None:
-    raw = login_entry(loop.get("tokens"), login or loop.get("read_token"))
-    return pathlib.Path(str(raw)).expanduser() if raw else None
+    """The file ``login``'s PAT is in; None without one, and for one in no file (``token_store``)."""
+    raw = token_store.entry(loop, login)
+    return pathlib.Path(raw).expanduser() if raw and not token_store.stored(loop, login) else None
 
 
 def credential_path(loop: dict, login: str | None = None) -> pathlib.Path | None:
@@ -188,6 +189,11 @@ def token(loop: dict, login: str | None = None) -> str:
     """The token to send as ``login``: its PAT, or a minted installation token for an App
     identity (``github_app``). Raises ``GitHubError`` without the credential in the message."""
     name = login or loop.get("read_token")
+    if token_store.stored(loop, login):
+        try:
+            return token_store.token(str(name), token_store.entry(loop, login))
+        except token_store.StoreError as exc:
+            raise GitHubError(f"no token for {name!r}: {exc}") from None
     if token_path(loop, name) is None:
         from . import github_app
         if github_app.is_app(loop, name):
@@ -341,6 +347,7 @@ def refusal(loop: dict, login: str | None, sent: str, status: int | None) -> Non
     token_refused.answered(login or loop.get("read_token"), status)
     if status == 401:
         from . import github_app
+        token_store.drop()                  # it may have been replaced since this process read it
         github_app.refused(loop, login or loop.get("read_token"), sent)
 
 

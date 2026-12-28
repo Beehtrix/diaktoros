@@ -12,17 +12,16 @@ import argparse
 import contextlib
 import io
 import json
-import os
 import pathlib
-import shutil
 import sys
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import _kept_tokens  # noqa: E402
 import run_tests as t  # noqa: E402
 import test_setup as base  # noqa: E402
-from diaktoros import app_ingress, config, runtime_detect, try_target  # noqa: E402
+from diaktoros import app_ingress, config, runtime_detect, token_store, try_target  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.cli import checks as cli_checks  # noqa: E402
 from diaktoros.cli import start_command, start_loop, start_review, try_command  # noqa: E402
@@ -34,13 +33,7 @@ class Step(base.Setup):
     def setUp(self):
         super().setUp()
         self.addCleanup(WIZARDS.unlink, missing_ok=True)
-        self.keys = config.home() / "keys"
-        shutil.rmtree(self.keys, True)
-        for path in (config.home(), *config.home().parents):   # whatever this machine's umask:
-            info = path.stat()                                 # a home nobody else can write
-            if info.st_uid == os.getuid() and info.st_mode & 0o022 and not info.st_mode & 0o1000:
-                path.chmod(info.st_mode & 0o7755)
-        self.addCleanup(shutil.rmtree, self.keys, True)
+        self.hermes = _kept_tokens.install(self)
         self.reader, self.reviewer = t.READ_PAT.read_text().strip(), t.SEAT_PATS[0].read_text().strip()
         self.whose = {self.reader: t.READ_LOGIN, self.reviewer: t.REVIEWER}
         self.prompts: list[str] = []
@@ -61,10 +54,7 @@ class Step(base.Setup):
             if not keys:
                 raise EOFError
             return keys.pop(0)
-        scratch = self.root / "scratch"
-        scratch.mkdir(exist_ok=True)
-        token = scratch / "token"
-        token.write_text(self.reader)
+        token = token_store.hold(self.reader)
         args = argparse.Namespace(reviewer_token="", review_only="")
         out = io.StringIO()
         with mock.patch.object(cli_checks, "cmd_doctor", self.recorder("doctor")), \
@@ -73,20 +63,21 @@ class Step(base.Setup):
                 mock.patch.object(start_command.getpass, "getpass", side_effect=read), \
                 mock.patch.object(try_target, "login",
                                   side_effect=lambda file, _repo: self.whose[
-                                      pathlib.Path(file).read_text().strip()]), \
+                                      _kept_tokens.value(file)]), \
                 mock.patch.object(try_target, "readable"), \
                 mock.patch.object(try_target, "can_push", return_value=True), \
                 (mock.patch.object(start_loop, "existing", return_value=existing)
                  if existing is not None else contextlib.nullcontext()), \
                 contextlib.redirect_stdout(out):
             t.parser_for(None)                       # as `hermes dk` starts: the verbs' parser
-            code = start_review.offer(args, {"repo": t.REPO, "pr": "7"}, token, scratch,
+            code = start_review.offer(args, {"repo": t.REPO, "pr": "7"}, token,
                                       try_command.redactor(), True)
         self.left = keys
         return code, out.getvalue()
 
     def saved(self) -> list[str]:
-        return sorted(path.name for path in self.keys.glob("*")) if self.keys.exists() else []
+        """The logins whose tokens Hermes keeps now."""
+        return sorted(self.hermes.tokens)
 
 
 class Installs(Step):
@@ -98,8 +89,8 @@ class Installs(Step):
                           loop["review_only"], loop["read_token"], loop["repo"]),
                          (("reviewer",), True, [t.REVIEWER], [t.READ_LOGIN], t.READ_LOGIN, t.REPO))
         self.assertEqual({login: path for login, path in loop["tokens"].items()},
-                         {t.READ_LOGIN: str(self.keys / f"{t.READ_LOGIN}-pat"),
-                          t.REVIEWER: str(self.keys / f"{t.REVIEWER}-pat")})
+                         {t.READ_LOGIN: "hermes", t.REVIEWER: "hermes"})
+        self.assertEqual(self.hermes.tokens, {t.READ_LOGIN: self.reader, t.REVIEWER: self.reviewer})
         self.assertFalse(app_ingress.paused(state_mod.state_for(loop)))    # live, as it says
         self.assertEqual(self.ran, ["doctor", "selftest"])     # then the real `arm`, the step's
         self.assertIn("  held: paused until `hermes dk arm --loop widgets`", out)
@@ -123,8 +114,7 @@ class Installs(Step):
             raw = json.loads(WIZARDS.read_text())
             raw.update(changed)
             WIZARDS.write_text(json.dumps(raw))
-        files = {t.READ_LOGIN: self.keys / f"{t.READ_LOGIN}-pat",
-                 t.REVIEWER: self.keys / f"{t.REVIEWER}-pat"}
+        files = {t.READ_LOGIN: "hermes", t.REVIEWER: "hermes"}
         return start_loop.not_as_asked(t.REPO, t.READ_LOGIN, t.REVIEWER, t.READ_LOGIN, files)
 
     def test_what_it_reads_back_is_exactly_the_loop_it_asked_for(self):
@@ -144,10 +134,9 @@ class Installs(Step):
                          "alone")
         other = {**whole["tokens"], t.REVIEWER: str(t.SEAT_PATS[0])}
         self.assertEqual(self.read_back(**{**whole, "tokens": other}),
-                         "its token files are not the ones this step named")
+                         "its tokens are not the ones this step named")
         self.assertEqual(self.read_back(**whole), "")
-        files = {t.READ_LOGIN: self.keys / f"{t.READ_LOGIN}-pat",
-                 t.REVIEWER: self.keys / f"{t.REVIEWER}-pat"}
+        files = {t.READ_LOGIN: "hermes", t.REVIEWER: "hermes"}
         self.assertEqual(start_loop.not_as_asked(          # a login is one account however spelled
             t.REPO, t.READ_LOGIN.upper(), t.REVIEWER.upper(), t.READ_LOGIN.upper(),
             {login.upper(): path for login, path in files.items()}), "")

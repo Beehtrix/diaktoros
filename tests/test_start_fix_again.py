@@ -98,8 +98,7 @@ class Profile(Loops):
                 contextlib.redirect_stdout(io.StringIO()):
             code = start_fix.step(argparse.Namespace(), REPO,
                                   {"reader": "r", "reviewer": "v", "profile": "p", "loop": "a",
-                                   "seen": b"{}"}, "ada", pathlib.Path("."),
-                                  try_command.redactor())
+                                   "seen": b"{}"}, "ada", try_command.redactor())
         self.assertEqual((code, len(asked)), (2, 1))
         self.assertIn(BY_HAND, asked[0]())                 # read when printed (review, F1)
 

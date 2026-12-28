@@ -9,7 +9,7 @@ import os
 import pathlib
 import re
 
-from .. import config, util
+from .. import config, token_store, util
 from ..config import lists, number_settings
 
 
@@ -63,7 +63,8 @@ def _adjudicator_seat(raw, loop: dict, where: str) -> dict:
                           "comment")
     mine = config.expand_path(util.login_entry(tokens, login))
     for other, raw_path in tokens.items():
-        if str(other).casefold() == login.casefold() or not raw_path:
+        if (str(other).casefold() == login.casefold() or not raw_path
+                or token_store.kept(raw_path) or token_store.kept(mine)):    # kept by login
             continue
         theirs = config.expand_path(raw_path)
         same = os.path.realpath(mine) == os.path.realpath(theirs)

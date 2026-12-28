@@ -7,7 +7,7 @@ core and calls them as ``loop_checks.<name>``. Each step reaches the core throug
 from __future__ import annotations
 
 
-from .. import config, toolchains, util
+from .. import config, token_store, toolchains, util
 from ..config import blocks, credentials, lists, number_settings, prices
 
 
@@ -182,8 +182,9 @@ def _check_tokens(loop: dict, where: str) -> None:
         if login != login.strip():
             raise config.ConfigError(f"{where}: tokens.{login!r}: the login has leading or "
                                      f"trailing whitespace — write it as {login.strip()!r}")
-        # A relative path would resolve from whatever the current directory is at use time.
-        problem = config.relative_path_problem(token_path)
+        # A relative path would resolve from whatever the current directory is at use time. The
+        # one word that is not a path: Hermes keeps this login's token (#3514).
+        problem = "" if token_store.kept(token_path) else config.relative_path_problem(token_path)
         if problem:
             raise config.ConfigError(f"{where}: tokens.{login}: {problem}")
     loop["apps"] = blocks.check_apps(loop.get("apps"), loop["tokens"], where)

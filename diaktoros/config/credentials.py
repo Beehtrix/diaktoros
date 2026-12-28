@@ -7,11 +7,12 @@ the package, so a test that patches one reaches these checks too.
 from __future__ import annotations
 
 import os
+import json
 import pathlib
 import shlex
 import stat
 
-from .. import config, path_safety, util
+from .. import config, path_safety, token_store, util
 
 
 def token_file_problem(value, *, way: bool = True) -> str:
@@ -87,6 +88,44 @@ def check_token_file(value, what: str, *, way: bool = True) -> None:
         raise config.ConfigError(f"{what}: {problem}")
 
 
+def check_token(value, what: str, *, way: bool = True, login: str = "") -> None:
+    """``check_token_file`` for a PAT, which may also be the word ``hermes``: Hermes keeps it
+    (#3514). With ``login``, that it keeps one for that login."""
+    if not token_store.kept(value):
+        check_token_file(value, what, way=way)
+    elif login:
+        missing = kept_problem(login)
+        if missing:
+            raise config.ConfigError(f"{what}: {missing}")
+
+
+def kept_problem(login: str) -> str:
+    """Why the token Hermes is said to keep for ``login`` cannot be used, or ""."""
+    try:
+        return "" if token_store.has(login) else (
+            f"Hermes keeps no token for {login}: {token_store.save_command(login)}")
+    except token_store.StoreError as exc:
+        return str(exc)
+
+
+def verify_newly_kept(loop: dict, path: pathlib.Path) -> None:
+    """Refuse a write that starts using a token Hermes no longer keeps. Asked of Hermes again, and
+    here, where every loop is written: a command that checked it, then waited for a yes and only
+    then took the install lock, may find it removed since (review of #3520, F2). A token the loop
+    used already is `doctor`'s to report, so a missing one never stops another change."""
+    try:
+        before = json.loads(path.read_bytes()).get("tokens") or {}
+    except (OSError, ValueError, AttributeError):
+        before = {}
+    new = [login for login, raw in (loop.get("tokens") or {}).items()
+           if token_store.kept(raw) and not token_store.kept(util.login_entry(before, login))]
+    if new:
+        token_store.drop()                  # what this process read before may be old
+    for login in new:
+        if missing := kept_problem(login):
+            raise config.ConfigError(missing)
+
+
 def verify_adjudicator_token(loop: dict) -> None:
     """The adjudicator comment identity's token file must be a private absolute path.
 
@@ -97,8 +136,8 @@ def verify_adjudicator_token(loop: dict) -> None:
     """
     login = config.adjudicator_login(loop)
     if login:
-        check_token_file(util.login_entry(config.credentials_map(loop), login),
-                         f"credential file for the adjudicator login {login!r}")
+        check_token(util.login_entry(config.credentials_map(loop), login),
+                    f"credential file for the adjudicator login {login!r}", login=login)
 
 
 def verify_token_settings(settings: dict | None, *, loop: dict | None = None) -> None:
@@ -122,7 +161,8 @@ def verify_token_settings(settings: dict | None, *, loop: dict | None = None) ->
                 *(f"{role}_app_key_file" for role in config.TOKEN_FILE_SETTINGS)]
         paths = {key: d[key] for key in keys if str(d.get(key) or "").strip()}
     for key, path in paths.items():
-        check_token_file(path, key, way=moved is None or _expanded(path) in moved)
+        check = check_token if key in config.TOKEN_FILE_SETTINGS.values() else check_token_file
+        check(path, key, way=moved is None or _expanded(path) in moved)
 
 
 def _expanded(path) -> str:
@@ -142,7 +182,10 @@ def _assigned(tokens, apps) -> dict:
 def _shared_token_file(first, second) -> str:
     """How two credential-file references (a PAT file or an App key, #2243) may be one file, or
     ``""`` when they are provably two. Metadata only; the credential is never read. A file that cannot be compared (missing, unstatable)
-    is never taken as distinct: a missing one used to read as "not the same file" (#1475)."""
+    is never taken as distinct: a missing one used to read as "not the same file" (#1475). One
+    Hermes keeps is in no file and is kept by login, so it is no other login's."""
+    if token_store.kept(first) or token_store.kept(second):
+        return ""
     mine, theirs = config.expand_path(first), config.expand_path(second)
     same = "read the same credential file — one account wearing two hats"
     if os.path.realpath(mine) == os.path.realpath(theirs):
@@ -254,6 +297,31 @@ def verify_reader(loop: dict) -> None:
         raise config.ConfigError(f"{where}: {problem} — {config.FOUR_IDENTITY_RULE}")
 
 
+def _verify_pat(where: str, login: str, raw_path: str) -> None:
+    """Refuse a PAT mapping whose token is not there: a missing or empty file, or one Hermes is
+    said to keep and does not."""
+    if not raw_path:
+        raise config.ConfigError(f"{where}: tokens.{login} names no file")
+    if token_store.kept(raw_path):
+        if missing := kept_problem(login):
+            raise config.ConfigError(f"{where}: {missing}")
+        return
+    path = config.expand_path(raw_path)
+    if path.is_dir():
+        raise config.ConfigError(f"{where}: token for {login!r} points at a directory ({path}), "
+                          "not the file holding the PAT")
+    if not path.is_file():
+        raise config.ConfigError(f"{where}: token file for {login!r} is missing ({path}) — the seats "
+                          "read that file at use time")
+    try:
+        empty = not path.read_text().strip()
+    except OSError as exc:
+        raise config.ConfigError(f"{where}: token file for {login!r} is unreadable ({path}): {exc}") from exc
+    if empty:
+        raise config.ConfigError(f"{where}: token file for {login!r} is empty ({path}) — an empty PAT "
+                          "reads as an unauthenticated call, not as a loud failure")
+
+
 def verify_credentials(loop: dict, roles: set[str] | None = None) -> None:
     """Check the loop's token *references* — never their values.
 
@@ -268,22 +336,7 @@ def verify_credentials(loop: dict, roles: set[str] | None = None) -> None:
         raise config.ConfigError(f"{where}: {clash}")
     tokens = {str(k).lower(): str(v or "") for k, v in (loop.get("tokens") or {}).items()}
     for login, raw_path in sorted(tokens.items()):
-        if not raw_path:
-            raise config.ConfigError(f"{where}: tokens.{login} names no file")
-        path = config.expand_path(raw_path)
-        if path.is_dir():
-            raise config.ConfigError(f"{where}: token for {login!r} points at a directory ({path}), "
-                              "not the file holding the PAT")
-        if not path.is_file():
-            raise config.ConfigError(f"{where}: token file for {login!r} is missing ({path}) — the seats "
-                              "read that file at use time")
-        try:
-            empty = not path.read_text().strip()
-        except OSError as exc:
-            raise config.ConfigError(f"{where}: token file for {login!r} is unreadable ({path}): {exc}") from exc
-        if empty:
-            raise config.ConfigError(f"{where}: token file for {login!r} is empty ({path}) — an empty PAT "
-                              "reads as an unauthenticated call, not as a loud failure")
+        _verify_pat(where, login, raw_path)
 
     # A GitHub App identity (#1163) has a private key, not a PAT: the key file must be there,
     # private and non-empty; it is never read here. The way to it is checked where it is named.
@@ -326,6 +379,8 @@ def verify_credentials(loop: dict, roles: set[str] | None = None) -> None:
 def _distinct_seat_files(where: str, reviewer_file, fixer_file) -> None:
     """Refuse a reviewer and a fixer reading one credential file (a PAT or an App key). A file that cannot be compared now
     (gone since it was checked, or unstatable) is refused too, never taken as distinct (#1475)."""
+    if token_store.kept(reviewer_file) or token_store.kept(fixer_file):
+        return                               # kept by login, so each its own
     try:
         same_file = config.expand_path(reviewer_file).samefile(config.expand_path(fixer_file))
     except OSError as exc:

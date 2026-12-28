@@ -469,11 +469,11 @@ def _init_cli_credentials(args) -> tuple[dict, dict] | int:
             return 2
         login, path = split
         try:
-            credentials.check_token_file(path, f"--token {login}")
+            credentials.check_token(path, f"--token {login}", login=login)
         except config.ConfigError as exc:
             print(f"refused: {exc}")
             return 2
-        tokens[login] = path
+        tokens[login] = path.strip()
     apps = {}
     for pair in getattr(args, "app", None) or []:
         split = cli_common._split_app_pair(pair)
@@ -1181,7 +1181,9 @@ def _init_place_flags(init, d) -> None:  # noqa: ANN001
                       help="where this loop keeps its state files (default: "
                            "~/.hermes/state/diaktoros/<id>; ~/.hermes/state/review-loops/<id> "
                            "is only a leftover until `migrate` moves it)")
-    init.add_argument("--token", action="append", default=[], help="login=/path/to/pat (repeatable)")
+    init.add_argument("--token", action="append", default=[], 
+                      help="login=/path/to/pat, or login=hermes when Hermes keeps it "
+                           "(`token --save`) (repeatable)")
     init.add_argument("--app", action="append", default=[], metavar="LOGIN=APP_ID:KEY",
                       help="a GitHub App identity instead of a PAT, for a seat, the reader, the adjudicator or the hook admin (--admin-token): <app-slug>[bot]=APP_ID:/abs/path/to/key.pem (repeatable; the key stays on the host, mode 0600)")
     init.add_argument("--read-token", default="",

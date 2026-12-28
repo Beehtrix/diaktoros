@@ -64,7 +64,7 @@ import zlib
 from .ledger import LOCK_WAIT_S, read_only
 from ..config import credentials
 from ..config import install_marker
-from .. import config, route_intent, routes, run_supervisor, util
+from .. import config, route_intent, routes, run_supervisor, token_store, util
 
 VERSION = 1
 MANIFEST = "manifest.json"
@@ -637,6 +637,11 @@ def missing_tokens(manifest: dict) -> list[str]:
     out = []
     for loop_id, tokens in sorted((manifest.get("tokens") or {}).items()):
         for login, path in sorted(tokens.items()):
+            if token_store.kept(path):
+                problem = credentials.kept_problem(login)
+                if problem:
+                    out.append(f"{loop_id}: {problem}")
+                continue
             problem = credentials.token_file_problem(path)
             if problem:
                 out.append(f"{loop_id}: credential file for {login} ({path}): {problem}")

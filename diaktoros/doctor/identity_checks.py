@@ -11,7 +11,7 @@ from __future__ import annotations
 import pathlib
 import time
 
-from .. import config, doctor, gh, util
+from .. import config, doctor, gh, token_store, util
 from ..config import credentials
 
 
@@ -21,6 +21,26 @@ def _token_file_facts(path: pathlib.Path) -> str:
     private = exists and not credentials.token_file_problem(str(path))
     return (f"{path} (exists: {'yes' if exists else 'no'}, "
             f"private: {'yes' if private else 'no'})")
+
+
+def rotate(loop: dict, login: str, what: str = "") -> str:
+    """How to give ``login`` another PAT, by where its token is. ``what``: what is wrong with this
+    one, when it is not that it is running out."""
+    what = what or f"rotate the PAT for {login}"
+    if token_store.stored(loop, login):
+        return f"{what}: {token_store.save_command(login)} asks for the new one"
+    return f"{what} and rewrite {gh.token_path(loop, login)}"
+
+
+def check_kept(login: str, name: str) -> doctor.Check:
+    """A token Hermes keeps (#3514): that it is there. It is read, and never printed, hashed or
+    compared."""
+    problem = credentials.kept_problem(login)
+    if problem:
+        return doctor.Check(name, doctor.ABSENT, f"{login} → {problem}",
+                            f"{token_store.save_command(login)}, which asks for it")
+    return doctor.Check(name, doctor.VERIFIED, f"{login} → kept by Hermes, nonempty (identity and "
+                        "API access not checked)")
 
 
 def check_app_identity(loop: dict, login: str, name: str) -> doctor.Check:
@@ -160,6 +180,8 @@ def check_credential(loop: dict, seat: str) -> doctor.Check:
     from .. import github_app
     if login and gh.token_path(loop, login) is None and github_app.is_app(loop, login):
         return check_app_identity(loop, login, f"credential:{seat}")
+    if login and token_store.stored(loop, login):
+        return check_kept(login, f"credential:{seat}")
     if login:
         path = gh.token_path(loop, login)
         if path and path.is_file() and path.stat().st_size > 0:
@@ -217,6 +239,8 @@ def check_adjudicator_identity(loop: dict) -> doctor.Check | None:
                                 f"{login} is also the {role} — a ruling would post as that identity",
                                 "set seats.adjudicator.login to its own account, or remove it for "
                                 "operator-only rulings")
+    if token_store.stored(loop, login):         # kept by login, so no other identity's
+        return check_kept(login, "credential:adjudicator")
     path = gh.token_path(loop, login)
     from .. import github_app
     # An App adjudicator's credential is its private key, not a token file (#1687, #1675).
@@ -261,6 +285,8 @@ def check_adjudicator_identity(loop: dict) -> doctor.Check | None:
 
 def check_token(login: str, raw: str) -> doctor.Check:
     """One named credential file. The PAT's *bytes* are never printed, hashed or compared."""
+    if token_store.kept(raw):
+        return check_kept(login, f"token:{login}")
     path = pathlib.Path(str(raw)).expanduser()
     if not path.exists():
         return doctor.Check(f"token:{login}", doctor.ABSENT, f"no file at {path}",
@@ -327,7 +353,7 @@ ROLE_SCOPES = {"reviewer": ("repo",), "fixer": ("repo",), "triage": ("repo",),
 
 
 def _token_roles(loop: dict) -> dict[str, list[str]]:
-    """``{login: [roles]}`` for every identity with a nonempty token file."""
+    """``{login: [roles]}`` for every identity with a nonempty token."""
     roles: dict[str, list[str]] = {}
     seats = loop.get("seats") or {}
     named = [(str((seats.get(seat) or {}).get("login") or ""), seat) for seat in ("reviewer", "fixer")]
@@ -337,7 +363,8 @@ def _token_roles(loop: dict) -> dict[str, list[str]]:
     named.append((config.adjudicator_login(loop) or "", "adjudicator"))
     for login, role in named:
         path = gh.token_path(loop, login) if login else None
-        if path is not None and path.is_file() and path.stat().st_size > 0:
+        there = path is not None and path.is_file() and path.stat().st_size > 0
+        if there or (login and token_store.stored(loop, login) and not credentials.kept_problem(login)):
             roles.setdefault(login, []).append(role)
     return roles
 
@@ -367,8 +394,7 @@ def check_token_expiry_scopes(loop: dict, offline: bool, now: float | None = Non
         headers = {str(k).lower(): str(v) for k, v in (response.headers or {}).items()}
         raw = headers.get(gh.TOKEN_EXPIRY_HEADER)
         expires = gh.parse_token_expiry(raw) if raw else None
-        fix = (f"rotate the PAT for {login} and rewrite {gh.token_path(loop, login)} "
-               "before it lapses")
+        fix = f"{rotate(loop, login)} before it lapses"
         if raw and expires is None:
             checks.append(doctor.Check(name, doctor.UNKNOWN, f"unreadable expiry header {raw!r}"))
         elif expires is None:

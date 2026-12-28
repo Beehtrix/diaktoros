@@ -135,8 +135,8 @@ class Probe:
 
     @staticmethod
     def _ask(loop: dict, login: str) -> str:
-        from . import gh, github_app
-        if gh.credential_path(loop, login) is None:
+        from . import gh, github_app, token_store
+        if token_store.credential_key(loop, login) is None:
             return "accepted"
         if gh.token_path(loop, login) is None and github_app.is_app(loop, login):
             # The key itself, and first: a token minted before GitHub refused it works for up to

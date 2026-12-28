@@ -2,13 +2,14 @@
 
 [Documentation map](README.md) · Previous: [Concepts](concepts.md) · Next: [Getting started](getting-started.md)
 
-Prepare GitHub identities before installing a loop. A **PAT** (personal access token) acts as its issuing GitHub account. A **token file** contains one PAT; the loop stores only its path. A Hermes profile chooses inference, not GitHub identity.
+Prepare GitHub identities before installing a loop. A **PAT** (personal access token) acts as its issuing GitHub account. A PAT is kept in one of two places: Hermes keeps it (what `hermes dk start` does with one you type), or a **token file** of yours contains it. The loop stores only which. A Hermes profile chooses inference, not GitHub identity.
 
 ## Contents
 
 - [Choose the accounts](#choose-the-accounts)
 - [Create accounts and grant repository access](#create-accounts-and-grant-repository-access)
 - [Choose PAT type and permissions](#choose-pat-type-and-permissions)
+- [Let Hermes keep the tokens](#let-hermes-keep-the-tokens)
 - [Store token files privately](#store-token-files-privately)
 - [Map accounts to the loop](#map-accounts-to-the-loop)
 - [Verify files, accounts and access](#verify-files-accounts-and-access)
@@ -17,7 +18,7 @@ Prepare GitHub identities before installing a loop. A **PAT** (personal access t
 
 ## Choose the accounts
 
-The reader, reviewer and fixer must be three distinct GitHub accounts with three distinct files. If an adjudicator posts rulings as comments, that login/file must be a fourth. This is the source's **four-identity rule**; the fourth role is optional. Separate tokens for the same account are not separate principals. Symlink/hardlink aliases of the same file do not create distinct files.
+The reader, reviewer and fixer must be three distinct GitHub accounts, each with its own token. If an adjudicator posts rulings as comments, that login must be a fourth. This is the source's **four-identity rule**; the fourth role is optional. Separate tokens for the same account are not separate principals. Symlink/hardlink aliases of the same file do not create distinct files.
 
 | Role | Account placeholder | Purpose | Configuration |
 | --- | --- | --- | --- |
@@ -92,7 +93,19 @@ Organization approval, SSO and branch protections can still reject an operation 
 3. For **fine-grained**: generate a token, choose the correct resource owner, select only the target repository and set the permissions above. Obtain organization approval if needed.
 4. For **classic**: generate a classic token with the required scope (normally `repo` for collaborator seats). Authorize SSO if your organization requires it.
 5. Choose an expiration you can operationally manage; schedule rotation before expiry.
-6. Copy the once-shown PAT directly into its private token file using your local editor/secure credential workflow. Do not put the value in shell history, a command argument, a screenshot or a checked-in file.
+6. Copy the once-shown PAT directly into `hermes dk start` or `hermes dk token --save LOGIN`, which do not show it, or into its private token file using your local editor/secure credential workflow. Do not put the value in shell history, a command argument, a screenshot or a checked-in file.
+
+## Let Hermes keep the tokens
+
+```bash
+hermes dk token --save "<reader-login>"
+hermes dk token --save "<reviewer-login>"
+hermes dk token --save "<fixer-login>"
+```
+
+Each asks for that account's PAT without showing it, and checks with GitHub whose it is. Hermes keeps it with its own secrets. Then write `hermes` where a command takes a token file, as in `--token "<reviewer-login>=hermes"` or `--reviewer-token hermes`. [`token`](commands.md#token) says where it is kept and how to replace or remove one.
+
+A token file is the other way, for a PAT another tool also reads or a host where Hermes's `.env` is managed for you.
 
 ## Store token files privately
 
@@ -120,7 +133,7 @@ chmod 600 "$HOME/.hermes/keys/<reader-login>-pat" \
 
 Paste one PAT per file, with no login, JSON or shell assignment; a trailing newline is fine. For an optional adjudicator/admin, create its own file by the same procedure. Token-path settings validate absolute paths (after `~` expansion), existing regular files, ownership, restrictive permissions and non-empty contents; a symlink's target must meet the checks. Supply mode 600 for predictable behavior.
 
-Do **not** copy GitHub tokens into seat `.env` files or put PAT values into plugin settings, loop JSON or runtime JSON. `GH_TOKEN` in a profile is not a substitute for the broker's mapped file. The installed host plugin/broker reads secrets when needed; “not mounted into the sandbox” does not mean the trusted host never opens a token file.
+Do **not** copy GitHub tokens into `.env` files by hand (the root one or a seat's), or put PAT values into plugin settings, loop JSON or runtime JSON. A token in `.env` under a name Hermes does not know as a secret is visible in the terminal of every agent on the host; `hermes dk token --save` uses the one it does know. `GH_TOKEN` in a profile is not a substitute for the broker's mapped file. The installed host plugin/broker reads secrets when needed; “not mounted into the sandbox” does not mean the trusted host never opens a token file.
 
 ## Map accounts to the loop
 
@@ -135,7 +148,7 @@ For a first installation, follow the full [getting-started examples](getting-sta
 | `init` | `--read-token`, `--reviewer`, `--fixer` | Repeated `--token "<login>=<absolute-token-path>"` |
 | `init` optional adjudicator | `--adjudicator-login "<adjudicator-login>"` plus adjudicator route/profile | Its own `--token` mapping |
 
-`--token` is a mapping **argument**, never the secret itself. The desktop form supplies reviewer/fixer/adjudicator login and token-path defaults; it has no reader field. Explicit flags normally win over defaults, but invalid stored token-path settings are still refused. An adjudicator comment login only works when an adjudicator route is configured.
+`--token` is a mapping **argument**, never the secret itself. Wherever this table takes a path, the word `hermes` means Hermes keeps that login's token. The desktop form supplies reviewer/fixer/adjudicator login and token-path defaults; it has no reader field. Explicit flags normally win over defaults, but invalid stored token-path settings are still refused. An adjudicator comment login only works when an adjudicator route is configured.
 
 ### Change the reader or add an admin later
 

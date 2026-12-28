@@ -5,12 +5,11 @@ found by the watchdog's sweep. It needs one new thing from the person, a second 
 token for the reviewer; the token ``try`` used becomes the reader. What installs the loop is
 ``setup --no-fixer --ingress sweep``: this collects its answers and adds no second way to install.
 
-Tokens. A loop reads its credentials from files. One the person gave as a file is used where it
-is. One they typed (or the environment's) is saved to ``$HERMES_HOME/keys/<login>-pat``, mode
-0600, and only at the last moment: after they have seen what will be installed and where each
-token goes, and said yes. Stopping anywhere before that leaves no file. A file already there
-is never written over, and the place must be the person's own (``start_keys``). ``try``
-itself still saves nothing.
+Tokens. One the person gave as a file is used where it is. One they typed (or the environment's)
+is held in memory (``token_store.hold``) and given to Hermes to keep (``token_store.save``) only
+at the last moment: after they have seen what will be installed and where each token goes, and
+said yes. Stopping anywhere before that leaves nothing. Another token Hermes already keeps for
+that account is never written over. ``try`` itself still saves nothing.
 
 It installs a new loop and never stands in for one: where this host already has a loop for
 the repository the step is not offered, and after ``setup`` the loop that is there is read
@@ -22,10 +21,10 @@ import pathlib
 import secrets
 import shlex
 
-from .. import try_target, util, wizard_steps
+from .. import token_store, try_target, util, wizard_steps
 from ..gate import failures
 from ..trusted_fetch import FetchDenied
-from . import as_seen, start_keys, start_loop, start_target
+from . import as_seen, start_loop, start_target, token_command
 from .try_output import _line
 
 STEP = wizard_steps.step("review")
@@ -66,9 +65,9 @@ def _wrong_reviewer(token, answers: dict, reader: str, redact) -> tuple[str, str
                     "(a review needs write access)")
 
 
-def _reviewer(args, answers: dict, scratch: pathlib.Path, reader: str, redact):
+def _reviewer(args, answers: dict, reader: str, redact):
     """``(token file, login)`` of the reviewer: the flag's file where it is, else typed and held
-    in ``scratch``; ``None`` after saying what is wrong. A flag is not asked again."""
+    (``try_command.token_file``); ``None`` after saying what is wrong. A flag is not asked again."""
     from . import start_command, try_command
     named = getattr(args, _TOKEN.key, "")
     for _attempt in range(1 if named else start_command.TRIES):
@@ -76,9 +75,7 @@ def _reviewer(args, answers: dict, scratch: pathlib.Path, reader: str, redact):
         if not named and not typed:
             print(f"   {_TOKEN.question}: not given. ({_TOKEN.flag})")
             return None
-        held = scratch / "reviewer"
-        held.mkdir(mode=0o700, exist_ok=True)
-        token, wrong = try_command.token_file(held, named, typed)
+        token, wrong = try_command.token_file(named, typed)
         if token is None:
             print(f"   {_line(redact, wrong)}")
             return None
@@ -115,12 +112,10 @@ def _host() -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def _destination(token: pathlib.Path, login: str, scratch: pathlib.Path) -> pathlib.Path:
-    """Where the loop will read ``login``'s token: the person's own file where it is, else the
-    file this step saves (``start_keys``)."""
-    if scratch.resolve() not in token.resolve().parents:
-        return token.resolve()
-    return start_keys.destination(login)
+def destination(token: pathlib.Path) -> str:
+    """Where the loop will read a token: the person's own file where it is, else Hermes, which
+    is given it (``token_store``)."""
+    return str(token.resolve()) if token_store.held(token) is None else token_store.HERMES
 
 
 def _stop(repo: str, redact) -> int:
@@ -158,6 +153,21 @@ def _started(repo: str, reader: str, reviewer: str, author: str, files: dict,
     return 0
 
 
+def _saved(typed: list[tuple[str, str]]) -> bool:
+    """Have Hermes keep each typed token, all or none: when one cannot be, ``save`` undoes that
+    one, the ones this run added before it are deleted again, and each is named (#3523)."""
+    added = []
+    for login, value in typed:
+        wrong, new = token_store.save(login, value)
+        if wrong:
+            print(f"   {wrong}\nNothing is installed.")
+            for name, one in added:
+                print(f"{token_command.take_back(name, one) or f'The token saved for {name} was deleted again'}.")
+            return False
+        added += [(login, value)] if new else []
+    return True
+
+
 def _confirmed(repo: str, *asked) -> tuple[int, bytes]:
     """``_started``, with the loop's config file as it was throughout: the loop this run read
     back and started, which is the one the next step asks about and the only one it changes
@@ -172,7 +182,7 @@ def _confirmed(repo: str, *asked) -> tuple[int, bytes]:
     return code, seen
 
 
-def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redact,
+def offer(args, answers: dict, token: pathlib.Path, redact,
           interactive: bool, settings=None) -> int:
     """After ``try`` worked: what this step needs, then the step if the person goes on.
     0 when they stop or the loop is installed, 2 when it could not start, else ``setup``'s."""
@@ -190,34 +200,29 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
     if not reader:
         return 2
     print(f"   The first token is {reader}'s: the loop reads GitHub as that account.")
-    found = _reviewer(args, answers, scratch, reader, redact)
+    found = _reviewer(args, answers, reader, redact)
     author = found and _author(args, reader)
     host = author and _host()
     if not host:
         return 2
     held = ((reader, token), (found[1], found[0]))
-    files = {login: _destination(file, login, scratch) for login, file in held}
-    typed = [(login, file) for login, file in held if files[login] != file.resolve()]
-    for login, file in typed:             # before the person is asked: a place that is not safe
-        wrong = start_keys.check(file.read_text().strip(), files[login])
+    files = {login: destination(file) for login, file in held}
+    typed = [(login, value) for login, file in held if (value := token_store.held(file))]
+    for login, value in typed:            # before the person is asked: one Hermes cannot keep
+        wrong = token_store.problem(login, value)
         if wrong:
             print(f"   {wrong}\nNothing is installed and no token was saved.")
             return 2
-    saved = [f"{login}'s to {files[login]}" for login, _file in typed]
     print(f"\n   This installs a loop on {_line(redact, repo)} that reviews {author}'s pull "
           f"requests as {found[1]}. It finds them itself each time the watchdog job runs (one is "
           "scheduled every 2 minutes if this host has none); nothing is ever pushed, and "
           "nothing outside this machine has to reach it.")
-    if saved:
-        print("   The loop reads its tokens from files, so each one not given as a file is "
-              f"saved, mode 0600: {'; '.join(saved)}.")
+    if typed:
+        print(f"   {token_store.will_keep([login for login, _value in typed])}")
     if not _yes("Install it?"):
         return _stop(repo, redact)
-    for login, file in typed:
-        wrong = start_keys.save(file.read_text().strip(), files[login])
-        if wrong:
-            print(f"   {wrong}\nNothing is installed.")
-            return 2
+    if not _saved(typed):
+        return 2
     argv = ["--no-fixer", "--ingress=sweep", f"--repo={repo}", f"--reviewer={found[1]}",
             f"--reviewer-token={files[found[1]]}", f"--read-token={reader}",
             f"--read-token-file={files[reader]}", f"--review-only={author}", f"--host={host}",
@@ -232,7 +237,7 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
     again = _line(redact, "hermes dk setup " + " ".join(shlex.quote(part) for part in argv))
     if code:
         print(f"\nThe install did not finish; what it said is above. Re-running is safe, and "
-              f"picks up from the token files: `{again}`")
+              f"picks up from the tokens already kept: `{again}`")
         return code
     code, seen = _confirmed(repo, reader, found[1], author, files, under)
     if code:
@@ -240,4 +245,4 @@ def offer(args, answers: dict, token: pathlib.Path, scratch: pathlib.Path, redac
     from . import start_fix               # here: it imports this module
     seats = {"reader": reader, "reviewer": found[1], "seen": seen,
              "profile": answers.get("reviewer_profile") or "default"}
-    return start_fix.offer(args, repo, seats, author, scratch, redact, interactive, settings)
+    return start_fix.offer(args, repo, seats, author, redact, interactive, settings)

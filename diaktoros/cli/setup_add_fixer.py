@@ -54,7 +54,7 @@ def _answers(args, loop: dict, interactive: bool) -> tuple[str, str, str] | int:
                             "fixes, and pushes the fixes)")
     profile = ask(args.fixer_profile, "fixer's Hermes profile (not the reviewer's)")
     file = ask(args.fixer_token, f"token file for {login or 'the fixer'} (it needs write access "
-                                 "to the repository)")
+                                 "to the repository; or hermes)")
     missing = [flag for flag, value in (("--fixer", login), ("--fixer-profile", profile),
                                         ("--fixer-token", file)) if not value]
     if missing:
@@ -66,7 +66,7 @@ def _updated(args, loop: dict, login: str, profile: str, file: str) -> dict:
     """The loop with its fixer seat, normalized and checked as ``init`` checks a new loop's:
     the token file, the profiles and logins (each identity its own), the route's ownership and
     the gate shim. Raises ``ConfigError``."""
-    credentials.check_token_file(file, "--fixer-token")
+    credentials.check_token(file, "--fixer-token", login=login)
     raw = {**loop, "fixers": [login],
            "tokens": {**(loop.get("tokens") or {}), login: str(config.expand_path(file))},
            "seats": {**loop["seats"], "fixer": {
