@@ -7,6 +7,7 @@ the package, so a test that patches one reaches these checks too.
 from __future__ import annotations
 
 import os
+import json
 import pathlib
 import shlex
 import stat
@@ -105,6 +106,24 @@ def kept_problem(login: str) -> str:
             f"Hermes keeps no token for {login}: {token_store.save_command(login)}")
     except token_store.StoreError as exc:
         return str(exc)
+
+
+def verify_newly_kept(loop: dict, path: pathlib.Path) -> None:
+    """Refuse a write that starts using a token Hermes no longer keeps. Asked of Hermes again, and
+    here, where every loop is written: a command that checked it, then waited for a yes and only
+    then took the install lock, may find it removed since (review of #3520, F2). A token the loop
+    used already is `doctor`'s to report, so a missing one never stops another change."""
+    try:
+        before = json.loads(path.read_bytes()).get("tokens") or {}
+    except (OSError, ValueError, AttributeError):
+        before = {}
+    new = [login for login, raw in (loop.get("tokens") or {}).items()
+           if token_store.kept(raw) and not token_store.kept(util.login_entry(before, login))]
+    if new:
+        token_store.drop()                  # what this process read before may be old
+    for login in new:
+        if missing := kept_problem(login):
+            raise config.ConfigError(missing)
 
 
 def verify_adjudicator_token(loop: dict) -> None:

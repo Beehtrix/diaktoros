@@ -205,7 +205,7 @@ class Stops(Fix):
         self.assertEqual(code, 1, out)
         self.assertEqual(self.after_review(), [self.add()])
         self.assertNotIn(PUSH, self.asked())
-        self.assertIn("Re-running is safe: `hermes dk setup --add-fixer --repo=acme/widgets "
+        self.assertIn("Re-running is safe, and uses the token Hermes keeps for fix-bot: `hermes dk setup --add-fixer --repo=acme/widgets "
                       "--id=widgets --fixer=fix-bot --fixer-profile=fixer", out)
 
     def test_a_fixer_that_is_not_the_one_asked_for_is_said_and_pushes_are_not_offered(self):

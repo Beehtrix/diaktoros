@@ -233,7 +233,8 @@ def step(args, repo: str, seats: dict, author: str, redact,
     if code:
         again = "hermes dk setup " + " ".join(shlex.quote(part) for part in argv)
         print("\nThe fixer was not added, or its checks did not pass; what `setup` said is "
-              f"above. Re-running is safe: `{_line(redact, again)}`")
+              f"above. Re-running is safe{f', and uses the token Hermes keeps for {login}' if typed else ''}: "
+              f"`{_line(redact, again)}`")
         return code
     differs, seen = _in_place(lid, seats["seen"], login, file, profile)
     if differs:

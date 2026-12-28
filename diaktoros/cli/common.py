@@ -26,7 +26,7 @@ from .. import (
 )
 from ..gate import shims as gate_shims
 from ..doctor import hook_checks
-from ..config import host_guards
+from ..config import credentials, host_guards
 from .. import token_store
 from . import hook_rollback, hooks_made
 
@@ -729,6 +729,7 @@ def _write_config_locked(loop: dict, *, policy_change: bool = False) -> pathlib.
         if current['repo'] != loop['repo']:
             raise config.ConfigError('repository changed during config update')
         loop = {**loop, 'unattended_fixer_push': current['unattended_fixer_push']}
+    credentials.verify_newly_kept(loop, path)
     payload = json.dumps({k: v for k, v in loop.items() if v not in ({}, [], "")},
                          indent=2, sort_keys=True)
     util.atomic_write(path, payload)
