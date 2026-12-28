@@ -36,7 +36,7 @@ import json
 from secrets import token_hex
 from pathlib import Path
 
-from . import config, hostdirs, prompts, util
+from . import config, hostdirs, prompts, token_store, util
 
 STAGES = ("identities", "loop", "model", "live_turn", "armed")
 PASSED, FAILED, SKIPPED = "passed", "failed", "skipped"
@@ -196,6 +196,14 @@ def _file_hash(file: Path) -> str:
         return "absent"
 
 
+def _kept_hash(login: str) -> str:
+    """The same for a token Hermes keeps (#3514)."""
+    try:
+        return hashlib.sha256(token_store.token(login, token_store.HERMES).encode()).hexdigest()
+    except token_store.StoreError:
+        return "absent"
+
+
 def _runtime_hash(runtime_file: Path) -> str:
     return _file_hash(runtime_file)
 
@@ -211,7 +219,8 @@ def _credential_hashes(loop: dict) -> dict:
 
     Raises ``CredentialUnreadable`` when a file is unset or unreadable: an unreadable file then
     and an unreadable file now are not the same credential, so that must never match."""
-    found = {login: _file_hash(Path(raw)) if raw else "absent"
+    found = {login: _kept_hash(login) if token_store.kept(raw) else
+             _file_hash(Path(raw)) if raw else "absent"
              for login, raw in config.credentials_map(loop).items()}
     missing = sorted(login for login, digest in found.items() if digest == "absent")
     if missing:
@@ -397,7 +406,13 @@ def _redactor(loop: dict, runtime_file: Path, seats: dict, stage: str, secrets=(
     redact = selftest.redactor_for(loop)
     texts = [inference.key for inference in seats.values() if inference is not None]
     texts += [secret for secret in secrets if secret]
-    files = [Path(str(raw)).expanduser() for raw in config.credentials_map(loop).values() if raw]
+    withheld, mapped = "", config.credentials_map(loop)
+    files = [Path(str(raw)).expanduser() for raw in mapped.values() if raw and not token_store.kept(raw)]
+    for login in [login for login, raw in mapped.items() if token_store.kept(raw)]:
+        try:
+            texts.append(token_store.token(login, token_store.HERMES))
+        except token_store.StoreError:
+            withheld = "a token Hermes keeps could not be read"
     try:
         settings = seat_model.load_runtime(runtime_file)
     except (OSError, ValueError):
@@ -406,7 +421,6 @@ def _redactor(loop: dict, runtime_file: Path, seats: dict, stage: str, secrets=(
         for block in [seat_model.legacy_override(settings), *(settings.get("seats") or {}).values()]:
             if block:
                 files.append(Path(block["key_file"]).expanduser())
-    withheld = ""
     for file in files:
         try:
             texts.append(file.read_text())

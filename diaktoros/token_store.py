@@ -115,7 +115,7 @@ def _asked() -> str:
     try:
         settings = seat_model.load_runtime(path) if path.exists() else None
         python, source = seat_model.hermes_interpreter(settings)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, seat_model.SeatModelError) as exc:
         raise StoreError(f"cannot find Hermes to ask for the tokens it keeps ({exc})") from None
     home = config.home()
     env = util.leak_guard_env(seat_model.child_env(home), pythonpath=False)

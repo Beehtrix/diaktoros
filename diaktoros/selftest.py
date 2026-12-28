@@ -887,7 +887,7 @@ def check_identities(report: Report, loop: dict) -> bool:
         if error or not isinstance(account, dict):
             ok = False
             report.add(step, name, FAIL, f"{login}: GET /user failed ({error or 'no answer'})",
-                       f"it is invalid, expired or revoked: {identity_checks.rotate(loop, login)}")
+                       f"it is invalid or expired: {identity_checks.rotate(loop, login)}")
             continue
         actual, ident = account.get("login"), account.get("id")
         if not isinstance(actual, str) or type(ident) is not int:
@@ -898,7 +898,7 @@ def check_identities(report: Report, loop: dict) -> bool:
         if actual.casefold() != login.casefold():
             ok = False
             report.add(step, name, FAIL, f"the token mapped to {login} belongs to {actual}",
-                       identity_checks.rotate(loop, login, "its own"))
+                       identity_checks.rotate(loop, login, f"use {login}'s own PAT"))
             continue
         principals[role] = ident
         report.add(step, name, PASS, f"{actual} (id {ident})")

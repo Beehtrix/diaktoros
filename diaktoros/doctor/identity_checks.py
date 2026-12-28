@@ -23,11 +23,13 @@ def _token_file_facts(path: pathlib.Path) -> str:
             f"private: {'yes' if private else 'no'})")
 
 
-def rotate(loop: dict, login: str, whose: str = "a new") -> str:
-    """What to do to give ``login`` another PAT, by where its token is."""
+def rotate(loop: dict, login: str, what: str = "") -> str:
+    """How to give ``login`` another PAT, by where its token is. ``what``: what is wrong with this
+    one, when it is not that it is running out."""
+    what = what or f"rotate the PAT for {login}"
     if token_store.stored(loop, login):
-        return f"make {whose} PAT for {login}, then {token_store.save_command(login)}"
-    return f"write {whose} PAT for {login} to {gh.token_path(loop, login)}"
+        return f"{what}: {token_store.save_command(login)} asks for the new one"
+    return f"{what} and rewrite {gh.token_path(loop, login)}"
 
 
 def check_kept(login: str, name: str) -> doctor.Check:

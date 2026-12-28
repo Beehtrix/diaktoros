@@ -98,6 +98,7 @@ shared rules.
 | point a GitHub App's webhook at a loop that takes its events from it | [`app-webhook`](#app-webhook) |
 | change a setting | [`set`](#set), [`apply`](#apply), [`settings`](#settings) |
 | move an account (a seat, the reader, the adjudicator) to a GitHub App, or back | [`identity`](#identity) |
+| save, replace or remove a GitHub token Hermes keeps for your loops | [`token`](#token) |
 | see every setting a loop has, its value and where it came from | [`show`](#show) |
 | let the fixer push on its own | [`fixer-push`](#fixer-push) |
 | label new issues automatically | [`triage`](#triage) |
@@ -231,12 +232,12 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    already has a token for (the one it reads with, the reviewer, the fixer) is refused:
    saving this token would replace that one. Give the token the loop already has the
    permission, or use another admin account. The token is saved only after your yes to the
-   move: a typed one to `$HERMES_HOME/keys/LOGIN-pat`, mode 0600 and never over a file that
-   is there; a file you named is read where it is and never written. The loop is told to
+   move: Hermes keeps a typed one ([`token`](#token)), never over another it keeps for that
+   account; a file you named is read where it is and never written. The loop is told to
    manage its webhooks with it in the same change as the move. If the move is undone, or
-   never lands, so is that, and a file this run wrote is deleted; a file of yours, or one
-   that was there before, is left alone. Where the wizard cannot tell whether the loop is
-   using the file it wrote, it leaves it and says where it is.
+   never lands, so is that, and a token this run saved is deleted; a file of yours, or a token
+   kept before, is left alone. Where the wizard cannot tell whether the loop is using the
+   token it saved, it leaves it and says how to remove it.
 
    Whether an account may write webhooks, not only read them, is found out only when they are
    created, which is after the loop has been moved: a token that can read and not write fails
@@ -331,30 +332,22 @@ wizard gets to the same loop a step at a time, each one optional.
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 
-- **Step 2 saves a token only after you have said yes to the install.** A loop reads its
-  tokens from files. One you gave as a file (`--token-file`, `--reviewer-token`) is used
-  where it is. One you typed, or the environment's, is saved to
-  `$HERMES_HOME/keys/<login>-pat`, mode 0600. Where each goes is shown before the last
-  question, and nothing is written until you answer yes. The place is checked first, before
-  you are asked: `keys` must be a real directory of your own that group and other cannot
-  get into (it is made that way when it is not there), every directory on the way to it
-  must be yours or root's and not writable by group or other unless sticky; a link on
-  the way must be yours or root's as well, and every directory on the way must already
-  exist (only `keys` itself is made). Group write is refused whoever is in the group
-  (as ssh does for a home): on an account whose umask is 002, `~/.hermes` is
-  group-writable, and the step names the one command, `chmod go-w`, that settles it (the loop reads the
-  token by its path, so a parent someone else can write is a token they can swap), and a file already at that name is
-  used only if it is a regular file of yours, closed to group and other, holding that
-  token and nothing else. Anything else (an open directory, a link, another token, the same token in a
-  file others can read) stops the step with what to change; nothing is written over,
-  corrected or installed. Step 1 alone still saves nothing.
+- **Step 2 saves a token only after you have said yes to the install.** One you gave as a
+  file (`--token-file`, `--reviewer-token`) is used where it is. One you typed, or the
+  environment's, is held in memory and written to no file. After your yes, Hermes keeps it
+  with its other secrets, in `$HERMES_HOME/.env`, under the one name this plugin declares,
+  `DIAKTOROS_GITHUB_TOKENS`. The step says so before the last question. No agent this plugin
+  runs can read it, and Hermes leaves it out of its other agents' terminals. If Hermes already
+  keeps another token for that account, the step stops before asking and names the command
+  that replaces it ([`token`](#token)): nothing is written over. Step 1 alone still saves
+  nothing.
 - **Step 2 installs a new loop and never stands in for one.** `setup` keeps a loop that is
   already there and applies none of its flags to it. So where this host already has a loop
   for the repository, step 2 is not offered: the wizard says which loop and how to look at
   it or change it, and asks for no token. After `setup` it reads the loop back, and calls
   it installed only if it is exactly the one it asked for: no fixer, on the sweep, that
   reader, that reviewer and no other, that author's pull requests and nobody else's, those
-  token files. Only then does it start the loop, with `arm`: `setup` leaves a new loop on the
+  tokens. Only then does it start the loop, with `arm`: `setup` leaves a new loop on the
   sweep held, and the step never arms a loop `setup` merely kept. If `arm` is not confirmed,
   it reads the loop again and says what it finds. Only when the loop is still this step's own
   install, still held, does it say the loop is installed and held, and how to start it. A loop
@@ -375,7 +368,7 @@ wizard gets to the same loop a step at a time, each one optional.
 - **The address it uses is this machine's own.** The sweep hands a pull request to the Hermes
   gateway's webhook platform on `127.0.0.1`, at the port the gateway is configured with
   (8644 unless set). Nothing outside the machine has to reach it. If `setup` then fails, what
-  it said is above, and the `setup` command that picks up from the saved token files is
+  it said is above, and the `setup` command that picks up from the tokens already kept is
   printed; re-running it is safe.
 - **Step 0 separates what blocks a review from what only matters later.** A missing Hermes
   checkout, venv or sandbox stops it, with the fix. Rust, Node and Go do not: each is listed
@@ -1606,6 +1599,49 @@ hermes dk identity --loop "<loop-id>" --seat reviewer --pat "rev-account=/abs/re
 | `--app` | `LOGIN=APP_ID:KEY` |  | the App: <app-slug>[bot]=APP_ID:/abs/path/to/key.pem (mode 0600) |
 | `--pat` | `LOGIN=PATH` |  | or a person's account: login=/abs/path/to/pat (mode 0600) |
 | `--dry-run` |  |  | prove the identity on GitHub and print the change; write nothing |
+<!-- /flags -->
+
+### token
+
+<!-- usage:token -->
+List, save or remove the GitHub tokens Hermes keeps for your loops.
+
+```
+usage: hermes dk token [options]
+```
+<!-- /usage -->
+
+```bash
+hermes dk token                                  # whose tokens Hermes keeps, and which loops use each
+hermes dk token --save rev-account               # asks for the token, and does not show it
+hermes dk token --save rev-account --from-file "$HOME/.hermes/keys/rev-account-pat"
+hermes dk token --remove rev-account
+```
+
+A loop finds each account's token in one of two places: a file of yours, or Hermes. This is
+for the second. `start` puts the tokens you type there by itself.
+
+- **To use a kept token, write `hermes` where a command takes a token file:**
+  `--token rev-account=hermes` (`init`, `set`, `triage`), `--reviewer-token hermes` (`setup`),
+  `identity --pat rev-account=hermes`, or `hermes` in the settings form or the loop file.
+- **To move a loop off its token files:** `token --save LOGIN --from-file PATH` for each, then
+  `identity --loop ID --seat SEAT --pat LOGIN=hermes`. Your files are left as they are: delete
+  them when the loop no longer names them (`show`).
+- **GitHub is asked whose token it is before it is saved,** and one that is not LOGIN's is refused.
+- **`--save` replaces the one kept for that account,** and running loops use the new one from their
+  next turn. Rotating a token is one command.
+- **`--remove` is refused while a loop uses it.** It deletes Hermes's copy only: revoke the token on
+  GitHub too.
+- **Where it is:** Hermes writes it to `$HERMES_HOME/.env`, mode 0600, as `DIAKTOROS_GITHUB_TOKENS`,
+  a JSON object of login to token. The plugin never opens that file: it saves through Hermes's
+  plugin API and reads through Hermes's `get_secret`. A backup does not hold it.
+
+<!-- flags:token -->
+| flag | value | default | what it does |
+| --- | --- | --- | --- |
+| `--save` | `LOGIN` |  | have Hermes keep LOGIN's token, asked for and not shown; replaces the one it keeps. A loop uses it as LOGIN=hermes (one of `--save`, `--remove`) |
+| `--remove` | `LOGIN` |  | have Hermes delete LOGIN's token; refused while a loop uses it (one of `--save`, `--remove`) |
+| `--from-file` | `PATH` |  | with --save: take the token from this file instead of asking. The file is left as it is |
 <!-- /flags -->
 
 ### apply

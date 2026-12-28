@@ -1030,6 +1030,7 @@ class LockInventory(unittest.TestCase):
         "gateway.lock": "a Hermes gateway's own lock in a profile home, only probed by doctor",
         ".webhook_subscriptions.lock": "Hermes's own route registry lock, beside that registry",
         "fetch.lock": "lives in the deps cache, not a state directory",
+        "diaktoros-tokens.lock": "lives in the home's state/ root, not a loop's state directory",
         "ownership.lock": "native recovery lease inside a private cleanup pool or volume",
         "disposal.lock": "native creator lease inside a private cleanup volume",
         ".fixer-push-policy.lock": "lives in the config directory (*.json only is archived)",

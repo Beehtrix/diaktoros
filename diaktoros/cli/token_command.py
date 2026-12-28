@@ -94,6 +94,9 @@ def cmd_token(args) -> int:
             print("refused: --from-file goes with --save LOGIN; nothing changed")
             return 2
         return _remove(args.remove.strip()) if args.remove else _list()
+    except config.ConfigError as exc:            # which loops use it cannot be told
+        print(f"refused: {exc}")
+        return 2
     except token_store.StoreError as exc:
         print(f"refused: {exc}")
         return 1
