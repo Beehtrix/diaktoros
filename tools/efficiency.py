@@ -73,6 +73,8 @@ FIX = """sed -i 's/nme/name/' /work/greeting.py
 printf 'F1: the name is spelled as the argument is.\\n' > /work/answers.md
 """ + CLIENT + "push --files greeting.py --message 'Greet by the name given' && " + (
     CLIENT + "request_review --answers-file /work/answers.md --findings F1=fixed")
+FIXED = [("greeting.py", "@@ -1,2 +1,2 @@\n def greet(name):\n"
+                         "-    return 'Hello ' + nme\n+    return 'Hello ' + name")]
 SECOND_REVIEW = """cat > /work/review.md <<'END'
 F1: fixed
 
@@ -309,12 +311,12 @@ class Host:
 def sweep(host: Host, quiet: bool = True) -> dict:
     """One sweep, ``SWEEP_EVERY`` after the last, and what it cost."""
     host.settings(ahead=host.ahead + SWEEP_EVERY)
+    shown = host.world.shown
     host.said = host.run("watchdog")
     if host.said and quiet:
         raise Failed(f"the watchdog reported a problem: {host.said[-600:]}")
     cost = host.counts()
-    asked = [request for requests in cost["github"].values() for request in requests]
-    if host.world.is_open and not any("/pulls" in request for request in asked):
+    if host.world.is_open and host.world.shown == shown:
         raise Failed("the sweep never read the pull request: it did not do its work")
     return cost
 
@@ -352,6 +354,8 @@ def full_cycle(host: Host) -> dict:
     after = world.repo.sha(github.BRANCH)
     host.expect("the commit the fix was made on", world.repo.commit(after)["parents"],
                 [{"sha": before}])
+    host.expect("the fix that was pushed", [(changed["filename"], changed["patch"]) for changed in
+                                            world.repo.files(before, after)], FIXED)
     phases["fix"] = host.counts()
     host.deliver(SECOND_REVIEW)
     host.expect("reviews after the third turn",

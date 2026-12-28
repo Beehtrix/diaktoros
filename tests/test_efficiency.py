@@ -78,7 +78,7 @@ if payload["review"]["state"] != "changes_requested":
 model()
 with tempfile.TemporaryDirectory() as work:
     git("clone", "-q", "-b", "add-greeting", "https://github.com/acme/widgets.git", work)
-    (pathlib.Path(work) / "greeting.py").write_text("def greet(name):\\n    return name\\n")
+    (pathlib.Path(work) / "greeting.py").write_text("def greet(name):\\n    return 'Hello ' + name\\n")
     git("commit", "-qam", "fix", cwd=work)
     git("push", "-q", "https://github.com/acme/widgets.git", "HEAD:add-greeting", cwd=work)
 call("fixer", REPO + "/issues/7/comments", {"body": "F1: fixed"})
@@ -179,6 +179,10 @@ class Measuring(StandIn):
         for why, changes, said in (
                 ("no review", {"gate_reviewer": ("model()", "sys.exit()")}, "reviews after the first turn"),
                 ("no fix", {"gate_fixer": ("model()", "sys.exit()")}, "the commit the fix was made on"),
+                ("a fix that fixes nothing", {"gate_fixer": ("+ name", "+ nmae")},
+                 "the fix that was pushed"),
+                ("a fix of something else", {"gate_fixer": ('"greeting.py"', '"widgets.py"')},
+                 "the fix that was pushed"),
                 ("a write sent twice", {"gate_fixer": (
                     'call("fixer", REPO + "/issues/7/comments", {"body": "F1: fixed"})',
                     'call("fixer", REPO + "/issues/7/comments", {"body": "F1: fixed"})\n' * 2)},
@@ -190,6 +194,10 @@ class Measuring(StandIn):
                 ("a turn too many", {"watchdog": ("etag=etag)", "etag=etag)\nmodel()")}, "turns: expected 3"),
                 ("a sweep that skips its work", {"watchdog": (
                     "status, body, etag", "sys.exit()\nstatus, body, etag")}, "never read the pull request"),
+                *((f"a sweep that asks only for {asked}", {"watchdog": (
+                    '/pulls")\ncall("reader", REPO + "/pulls"',
+                    f'{asked}")\ncall("reader", REPO + "{asked}"')}, "never read the pull request")
+                  for asked in ("/pulls/7/reviews", "/pulls?state=closed")),
                 ("a sweep that complains", {"watchdog": (
                     "etag=etag)", 'etag=etag)\nif json.loads(body):\n    print("stuck")')},
                  "the watchdog reported a problem: stuck"),

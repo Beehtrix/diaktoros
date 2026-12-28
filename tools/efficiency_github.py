@@ -127,6 +127,7 @@ class World:
         self.calls: collections.Counter = collections.Counter()
         self.writes: list[str] = []
         self.unknown: list[str] = []
+        self.shown = 0                         # answers that held the open pull request itself
         self.ids = 100
         self.updated = self.opened
 
@@ -284,7 +285,12 @@ def _pulls(world: World, query: str) -> list[dict]:
     head = re.search(r"head=([^&]+)", query)
     wrong_head = head is not None and BRANCH not in head.group(1)
     shown = world.is_open and "state=closed" not in query and not wrong_head
-    return [world.pull()] if shown else []
+    return [_pull(world)] if shown else []
+
+
+def _pull(world: World, _query: str = "") -> dict:
+    world.shown += world.is_open
+    return world.pull()
 
 
 READS = [(re.compile(pattern + r"\Z"), answer) for pattern, answer in (
@@ -293,7 +299,7 @@ READS = [(re.compile(pattern + r"\Z"), answer) for pattern, answer in (
         "archived": False, "owner": {"login": OWNER, "type": "User"},
         "permissions": {"admin": False, "push": True, "pull": True}}),
     (r"/repos/acme/widgets/pulls", _pulls),
-    (r"/repos/acme/widgets/pulls/7", lambda w, q: w.pull()),
+    (r"/repos/acme/widgets/pulls/7", _pull),
     (r"/repos/acme/widgets/pulls/7/reviews", lambda w, q: w.reviews),
     (r"/repos/acme/widgets/pulls/7/reviews/(\d+)", lambda w, q, n: _one_review(w, n)),
     (r"/repos/acme/widgets/pulls/7/comments", lambda w, q: []),
