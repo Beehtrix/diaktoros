@@ -52,12 +52,12 @@ def _setup_run_flags(first) -> None:  # noqa: ANN001
     first.add_argument("--arm", action="store_true",
                        help="arm the hooks after a clean doctor and selftest")
     for flag, what in (("reviewer", "reviewer GitHub login"), ("fixer", "fixer GitHub login"),
-                       ("reviewer-token", "reviewer's token file"),
-                       ("fixer-token", "fixer's token file"),
+                       ("reviewer-token", "reviewer's token file, or hermes when Hermes keeps it (`token --save`)"),
+                       ("fixer-token", "fixer's token file, or hermes when Hermes keeps it (`token --save`)"),
                        ("read-token", "reader login (its own account)"),
-                       ("read-token-file", "reader's token file"),
+                       ("read-token-file", "reader's token file, or hermes when Hermes keeps it (`token --save`)"),
                        ("host", "your gateway's webhook origin"),
-                       ("admin-token-file", "hook admin's token file"),
+                       ("admin-token-file", "hook admin's token file, or hermes when Hermes keeps it (`token --save`)"),
                        ("schedule", "watchdog interval (default 15m)"),
                        ("watchdog-deliver", "where watchdog alerts go (default local)")):
         first.add_argument(f"--{flag}", default="", help=what)

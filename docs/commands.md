@@ -1114,12 +1114,12 @@ requires a toolchain.
 | `--arm` |  |  | arm the hooks after a clean doctor and selftest |
 | `--reviewer` | `REVIEWER` |  | reviewer GitHub login |
 | `--fixer` | `FIXER` |  | fixer GitHub login |
-| `--reviewer-token` | `REVIEWER_TOKEN` |  | reviewer's token file |
-| `--fixer-token` | `FIXER_TOKEN` |  | fixer's token file |
+| `--reviewer-token` | `REVIEWER_TOKEN` |  | reviewer's token file, or hermes when Hermes keeps it (`token --save`) |
+| `--fixer-token` | `FIXER_TOKEN` |  | fixer's token file, or hermes when Hermes keeps it (`token --save`) |
 | `--read-token` | `READ_TOKEN` |  | reader login (its own account) |
-| `--read-token-file` | `READ_TOKEN_FILE` |  | reader's token file |
+| `--read-token-file` | `READ_TOKEN_FILE` |  | reader's token file, or hermes when Hermes keeps it (`token --save`) |
 | `--host` | `HOST` |  | your gateway's webhook origin |
-| `--admin-token-file` | `ADMIN_TOKEN_FILE` |  | hook admin's token file |
+| `--admin-token-file` | `ADMIN_TOKEN_FILE` |  | hook admin's token file, or hermes when Hermes keeps it (`token --save`) |
 | `--schedule` | `SCHEDULE` |  | watchdog interval (default 15m) |
 | `--watchdog-deliver` | `WATCHDOG_DELIVER` |  | where watchdog alerts go (default local) |
 | `--app` | `LOGIN=APP_ID:KEY` (repeatable) |  | a GitHub App identity instead of a PAT, for a seat, the reader, the adjudicator or the hook admin: <app-slug>[bot]=APP_ID:/abs/path/to/key.pem (repeatable); that login's token file is then not asked for |
@@ -1312,7 +1312,7 @@ off.
 | `--clone` | `CLONE` |  | local clone the runs may use |
 | `--root` | `ROOT` (repeatable) |  | a directory reviews may clean (repeatable) |
 | `--state-dir` | `STATE_DIR` |  | where this loop keeps its state files (default: ~/.hermes/state/diaktoros/<id>; ~/.hermes/state/review-loops/<id> is only a leftover until `migrate` moves it) |
-| `--token` | `TOKEN` (repeatable) |  | login=/path/to/pat (repeatable) |
+| `--token` | `TOKEN` (repeatable) |  | login=/path/to/pat, or login=hermes when Hermes keeps it (`token --save`) (repeatable) |
 | `--app` | `LOGIN=APP_ID:KEY` (repeatable) |  | a GitHub App identity instead of a PAT, for a seat, the reader, the adjudicator or the hook admin (--admin-token): <app-slug>[bot]=APP_ID:/abs/path/to/key.pem (repeatable; the key stays on the host, mode 0600) |
 | `--read-token` | `READ_TOKEN` |  | required: login whose token reads GitHub — its own account, never a seat or the adjudicator login (the four-identity rule) |
 | `--skill` | `SKILL` |  | skill the seats are told to load. A plugin-provided skill is qualified, e.g. diaktoros:review-loop |
@@ -1537,7 +1537,7 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--adjudicator-route` | `ADJUDICATOR_ROUTE` |  | with --adjudicator-profile: the route's name (default: <id>-breach) |
 | `--adjudicator` | `off` |  | turn adjudication off: removes the route and the block (breach markers and rulings stay in the ledger) |
 | `--read-token` | `READ_TOKEN` |  | the login the gates read GitHub as — its own account, never a seat or the adjudicator login (the four-identity rule); map a new login with --token LOGIN=/path |
-| `--token` | `TOKEN` (repeatable) |  | LOGIN=/path/to/pat for the --read-token or --adjudicator-login login, or an extra login such as a hook admin (--admin-token); never a seat, nor the current reader unless --read-token names it (a path, never the token) |
+| `--token` | `TOKEN` (repeatable) |  | LOGIN=/path/to/pat for the --read-token or --adjudicator-login login, or an extra login such as a hook admin (--admin-token); never a seat, nor the current reader unless --read-token names it (a path, never the token). LOGIN=hermes when Hermes keeps it (`token --save`) |
 | `--app` | `LOGIN=APP_ID:KEY` (repeatable) |  | <app-slug>[bot]=APP_ID:/abs/path/to/key.pem: a GitHub App identity instead of a PAT for the --read-token or --adjudicator-login login, or an extra login such as a hook admin (--admin-token); the key stays on the host, mode 0600 |
 | `--observer-route` | `OBSERVER_ROUTE` |  | route the observer feed delivers through |
 | `--observer-profile` | `OBSERVER_PROFILE` |  | profile that owns the observer destination |
@@ -1597,7 +1597,7 @@ hermes dk identity --loop "<loop-id>" --seat reviewer --pat "rev-account=/abs/re
 | `--loop` | `LOOP` | **required** | loop id |
 | `--seat` | `reviewer` \| `fixer` \| `read` \| `adjudicator` | **required** | which identity moves |
 | `--app` | `LOGIN=APP_ID:KEY` |  | the App: <app-slug>[bot]=APP_ID:/abs/path/to/key.pem (mode 0600) |
-| `--pat` | `LOGIN=PATH` |  | or a person's account: login=/abs/path/to/pat (mode 0600) |
+| `--pat` | `LOGIN=PATH` |  | or a person's account: login=/abs/path/to/pat (mode 0600), or login=hermes when Hermes keeps it (`token --save`) |
 | `--dry-run` |  |  | prove the identity on GitHub and print the change; write nothing |
 <!-- /flags -->
 
@@ -1821,7 +1821,7 @@ changing an already installed route.
 | `--max-labels` | `MAX_LABELS` |  | at most this many labels per issue (default 3) |
 | `--comment` | `on` \| `off` |  | allow one short comment with the labels (default off) |
 | `--login` | `LOGIN` |  | account that labels (default: the reviewer seat); needs issues: write, never the reader |
-| `--token` | `TOKEN` (repeatable) |  | login=/path/to/pat for --login (or --admin-token), if not mapped |
+| `--token` | `TOKEN` (repeatable) |  | login=/path/to/pat for --login (or --admin-token), if not mapped; login=hermes when Hermes keeps it (`token --save`) |
 | `--fix-label` | `FIX_LABEL` |  | a label a maintainer applies to hand an issue to the fixer (#214; needs unattended fixer pushes on); '' turns it off |
 | `--maintainer` | `MAINTAINER` (repeatable) |  | a maintainer's login (repeatable; '' clears the list): their comments reach both seats, their re-request starts a fresh review, and their applying --fix-label hands an issue to the fixer. Writes the loop's maintainers, kept when triage or its fixes are turned off |
 | `--daily-turns` | `DAILY_TURNS` |  | at most this many triage turns per day (0 removes the cap) |

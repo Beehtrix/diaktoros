@@ -54,7 +54,7 @@ def _answers(args, loop: dict, interactive: bool) -> tuple[str, str, str] | int:
                             "fixes, and pushes the fixes)")
     profile = ask(args.fixer_profile, "fixer's Hermes profile (not the reviewer's)")
     file = ask(args.fixer_token, f"token file for {login or 'the fixer'} (it needs write access "
-                                 "to the repository)")
+                                 "to the repository; or hermes)")
     missing = [flag for flag, value in (("--fixer", login), ("--fixer-profile", profile),
                                         ("--fixer-token", file)) if not value]
     if missing:

@@ -423,7 +423,8 @@ def add_triage(sub) -> None:  # noqa: ANN001
                         help="account that labels (default: the reviewer seat); needs "
                              "issues: write, never the reader")
     triage.add_argument("--token", action="append", default=[],
-                        help="login=/path/to/pat for --login (or --admin-token), if not mapped")
+                        help="login=/path/to/pat for --login (or --admin-token), if not mapped; "
+                             "login=hermes when Hermes keeps it (`token --save`)")
     triage.add_argument("--fix-label", default=None,
                         help="a label a maintainer applies to hand an issue to the fixer "
                              "(#214; needs unattended fixer pushes on); '' turns it off")

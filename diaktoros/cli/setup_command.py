@@ -209,11 +209,11 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
     # A login given a GitHub App identity (--app, #1163) has a key, not a PAT: no file is asked.
     has_app = _app_logins_test(args)
     reviewer_file = "" if has_app(reviewer) else ask(
-        args.reviewer_token, f"token file for {reviewer or 'the reviewer'}", d["reviewer_token_file"])
+        args.reviewer_token, f"token file for {reviewer or 'the reviewer'} (or hermes: `hermes dk token`)", d["reviewer_token_file"])
     fixer, fixer_file, fixer_argv = setup_fixer.answers(args, d, ask, has_app, interactive)
     reader = ask(args.read_token, "reader login (its own account; the gates read GitHub as it)")
     reader_file = "" if has_app(reader) else ask(
-        args.read_token_file, f"token file for {reader or 'the reader'}")
+        args.read_token_file, f"token file for {reader or 'the reader'} (or hermes)")
     host = ask(args.host, "your gateway's webhook origin (https://…)", d["host"])
     observer = (args.observer_profile if args.observer_profile is not None else
                 _ask("Hermes profile whose chat gets the loop's notices (blank: none)", "",
@@ -231,7 +231,7 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
     admin_file = ""
     if (admin and not has_app(admin)
             and util.login_key(admin) not in {util.login_key(x) for x in (reviewer, fixer, reader) if x}):
-        admin_file = ask(args.admin_token_file, f"token file for {admin}")
+        admin_file = ask(args.admin_token_file, f"token file for {admin} (or hermes)")
     # --held: a loop on the sweep is not live until this setup's arm step says so (#3017).
     under = getattr(args, "held_as", "") or ""
     argv = ["init", f"--held-as={under}" if under else "--held", f"--repo={repo}", f"--id={loop_id}", f"--reviewer={reviewer}",

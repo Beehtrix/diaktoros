@@ -375,7 +375,9 @@ python tests/leakguard.py -v \
   tests.test_contained_agent \
   tests.test_inference_proxy \
   tests.test_oauth_seats \
-  tests.test_seat_models.HermesAgreement
+  tests.test_seat_models.HermesAgreement \
+  tests.test_profile_secret_scope.RealHermes \
+  tests.test_token_store.RealHermes
 ```
 
 - The source placeholder is the prepared Hermes checkout. `DIAKTOROS_REQUIRE_HERMES_SOURCE` makes known prerequisite failures explicit, as above.

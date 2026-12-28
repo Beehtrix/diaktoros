@@ -46,7 +46,7 @@ def answers(args, d: dict, ask, has_app, interactive: bool) -> tuple[str, str, l
     fixer = ask(args.fixer, "fixer GitHub login (the account that pushes fixes)", d["fixer_login"])
     profile = ask(args.fixer_profile, "fixer's Hermes profile", d["fixer_profile"])
     file = "" if has_app(fixer) else ask(
-        args.fixer_token, f"token file for {fixer or 'the fixer'}", d["fixer_token_file"])
+        args.fixer_token, f"token file for {fixer or 'the fixer'} (or hermes)", d["fixer_token_file"])
     fix_ci = args.fix_ci or ("on" if _agree(
         "Give a failed CI check on a fixer's PR to the fixer (needs fixer pushes)?",
         d["fix_ci"], interactive, d["fix_ci"]) else "off")
