@@ -88,6 +88,28 @@ A webhook reaches your Hermes gateway, and a **gate** script reads live GitHub s
 
 Isolation is not immunity: installed plugins are trusted host code, and a kernel or bubblewrap escape would run as the host user. Offline tests do not establish provider-policy approval or live credentials. Issue triage, issue fixing and the Desktop forms have offline coverage, not a claimed live acceptance test here. See [Security](docs/security.md) and [Development](docs/development.md).
 
+## What it does without asking each time
+
+Nothing here runs until you arm a loop. `hermes dk show --loop ID` lists every setting and where its value came from.
+
+**Reruns CI, with a maintainer's token (on by default).** When every failed required check on a loop PR stopped before any test ran (it got no runner, or failed in a setup step such as a checkout), the watchdog asks GitHub to rerun it instead of sending the PR to the fixer.
+
+- **Whose token:** the first login in the loop's `maintainers` that the loop holds a token for. Never the reviewer's, the fixer's or another seat's. With no such token nothing is rerun, and the PR waits for a person.
+- **Which jobs:** only at the PR's current head, and once for each workflow run. Usually it's the one job that failed in setup. When a run has several, or has one that was cancelled or can't be read, GitHub is asked to rerun all of that run's failed jobs, optional ones included.
+- **To turn it off:** `hermes dk set --loop ID --pr-infra-rerun off`.
+
+A separate setting, `main_flake_rerun`, does the same for the default branch when a failure looks like a flake. It is off until you turn it on. [Infrastructure failures on a PR](docs/operations.md#infrastructure-failures-on-a-pr) has the details.
+
+**Three more defaults decide when a turn runs.** Each can be turned off:
+
+| Setting | On, it |
+| --- | --- |
+| `bounce_before_review` | sends a fix back before a review is spent on it, when it changes code with no test or says a finding isn't fixed |
+| `adjudicator_ruled_round` | gives a PR one more fix and review when the adjudicator says the work is unfinished |
+| `finding_fix_cap` | hands a finding still open after two fixes to the adjudicator, or to you when the loop has none |
+
+**Where your GitHub tokens are.** Hermes keeps the ones you type into `hermes dk start` or `hermes dk token --save`, as this plugin's one declared secret. A token file you made is read where it is. Neither reaches an agent's sandbox. [Accounts](docs/accounts.md#let-hermes-keep-the-tokens) has both ways.
+
 ## Install a full loop
 
 A full loop also needs Hermes **>=1.1.0**, your own HTTPS-reachable Hermes gateway, a repository whose hooks you can administer, separate reviewer and fixer Hermes profiles, and three distinct GitHub accounts or [GitHub Apps](docs/github-apps.md): reader, reviewer and fixer. Native macOS is an [explicit opt-in](docs/native-macos.md), off by default. [Getting started](docs/getting-started.md#prepare-the-host-and-identities) lists every prerequisite; [Accounts](docs/accounts.md) says which token each role needs.
