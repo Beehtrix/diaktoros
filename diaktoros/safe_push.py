@@ -20,7 +20,7 @@ import tempfile
 import time
 from urllib.parse import quote
 
-from . import attribution, broker, config, conflict_person, gh, plain_archive, scope_lock, util
+from . import attribution, broker, config, conflict_person, gh, plain_archive, scope_lock, token_store, util
 from .broker import issue_prs
 from .config import host_guards
 
@@ -349,8 +349,9 @@ def _isolated(loop: dict, login: str, identity: dict, remote: str | None):
         askpass.chmod(0o700)
         token_file = gh.token_path(loop, login)
         if token_file is None:
-            # A GitHub App identity (#1163) has a key, not a token file: the askpass reads a
-            # token minted for this operation, in this private directory, gone when it ends.
+            # A GitHub App identity (#1163) has a key, and a token Hermes keeps (#3514) is in no
+            # file: the askpass reads the token of this operation from this private directory,
+            # gone when it ends.
             token_file = root / "token"
             fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
@@ -1126,7 +1127,7 @@ def update_branch(loop: dict, *, repo: str, number: int, head: str, branch: str,
         raise broker.BrokerDenied("unattended fixer push disabled")
     login = config.seat_login(loop, "fixer")
     reader = loop.get("read_token")
-    if (not login or not reader or not gh.credential_path(loop, login) or not gh.credential_path(loop, reader)
+    if (not login or not reader or not token_store.credential_key(loop, login) or not token_store.credential_key(loop, reader)
             or login.casefold() == str(reader).casefold()):
         raise broker.BrokerDenied("explicit seat and read credential mappings required")
     if not isinstance(branch, str) or len(branch) > 200 or not all(

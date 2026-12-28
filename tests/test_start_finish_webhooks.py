@@ -197,9 +197,9 @@ class Given:
     """An admin as ``admins.ask`` returns one, with what was done to it."""
     login = "boss"
 
-    def __init__(self, file="/keys/boss-pat", value="typed", cannot_save=""):
-        self.file, self.value, self.cannot_save, self.did = pathlib.Path(file), value, cannot_save, []
-        self.tokens = {self.login: str(self.file)}
+    def __init__(self, file="hermes", value="typed", cannot_save=""):
+        self.file, self.value, self.cannot_save, self.did = file, value, cannot_save, []
+        self.tokens = {self.login: self.file}
 
     def says(self, _redact) -> str:
         return "SAYS WHERE THE TOKEN GOES. "
@@ -207,9 +207,6 @@ class Given:
     def save(self) -> tuple:
         self.did.append("save")
         return self.cannot_save, bool(self.value) and not self.cannot_save
-
-    def done(self) -> None:
-        self.did.append("done")
 
 
 class AdminToken(Asks):
@@ -224,7 +221,7 @@ class AdminToken(Asks):
 
     def moved(self, *_admin) -> list:
         first, apply, arm = super().moved("--admin-token=boss")
-        return [(*first[:4], "--token=boss=/keys/boss-pat", first[4]), apply, arm]
+        return [(*first[:4], "--token=boss=hermes", first[4]), apply, arm]
 
     def test_it_is_asked_why_and_for_whom_and_the_move_maps_and_uses_that_account(self):
         code, out = self.start(typed=[*FIXED, "n", *YES])
@@ -233,7 +230,7 @@ class AdminToken(Asks):
         self.assertEqual(self.after_fix(), self.moved())
         self.assertIn("boss creates the loop's webhooks on the repository, and GitHub pings each "
                       "one. SAYS WHERE THE TOKEN GOES. If a ping is not answered,", out)
-        self.assertEqual(self.admin.did, ["save", "done"], "saved after the yes, scratch removed")
+        self.assertEqual(self.admin.did, ["save"], "saved after the yes")
         self.assertNotIn("Nothing was changed", out)
 
     def test_the_login_a_flag_named_is_the_one_asked_for(self):
@@ -260,16 +257,16 @@ class AdminToken(Asks):
     def test_a_no_at_the_last_question_saves_no_token(self):
         code, out = self.start(typed=[*FIXED, "n", "y", THERE, "n"])
         self.assertEqual((code, self.after_fix()), (0, []), out)
-        self.assertEqual(self.admin.did, ["done"])
+        self.assertEqual(self.admin.did, [])
 
     def test_a_token_that_cannot_be_saved_stops_it_before_the_loop_is_changed(self):
-        self.admin = Given(cannot_save="/keys is mode 755: group or other can get into it")
+        self.admin = Given(cannot_save="Hermes did not save it (ValueError: managed)")
         code, out = self.start(typed=[*FIXED, "n", *YES])
         self.assertEqual((code, self.after_fix()), (2, []), out)
-        self.assertIn("   /keys is mode 755: group or other can get into it\nNothing was changed.", out)
-        self.assertEqual(self.admin.did, ["save", "done"])
+        self.assertIn("   Hermes did not save it (ValueError: managed)\nNothing was changed.", out)
+        self.assertEqual(self.admin.did, ["save"])
 
-    KEY = (pathlib.Path("/keys/boss-pat"), "typed")
+    KEY = ("boss", "typed")
 
     def test_a_set_that_changed_nothing_deletes_the_token_this_run_saved_and_says_so(self):
         # #3498 review, F2: the file was written before `set`, and no failed run leaves it unsaid.
@@ -282,22 +279,22 @@ class AdminToken(Asks):
     def test_a_token_that_could_not_be_deleted_is_named(self):
         self.breaks, self.at = "set", "as it was"
         with mock.patch.object(hooks.undo, "_unsaved", return_value=[
-                "the token saved at /keys/boss-pat was not deleted (busy): delete that file"]):
+                "boss's token is still kept by Hermes (busy)"]):
             code, out = self.start(typed=[*FIXED, "n", *YES])
         self.assertEqual(code, 1, out)
-        self.assertIn("nothing was changed. the token saved at /keys/boss-pat was not deleted "
-                      "(busy): delete that file.\n", out)
+        self.assertIn("nothing was changed. boss's token is still kept by Hermes (busy).\n", out)
 
-    def test_a_loop_that_is_not_the_one_shown_keeps_the_token_and_names_its_file(self):
+    def test_a_loop_that_is_not_the_one_shown_keeps_the_token_and_says_how_to_remove_it(self):
         for at in ("other", "unknown"):
             with self.subTest(at):
                 self.breaks, self.at = "set", at
                 self.setups.clear(), self.deleted.clear()
                 code, out = self.start(typed=[*FIXED, "n", *YES])
                 self.assertEqual((code, self.undone, self.deleted), (1, [], []), out)
-                self.assertIn("`hermes dk status --loop widgets`. The token this run saved is at "
-                              "/keys/boss-pat and was left, since the loop may be using it: delete "
-                              "that file if `hermes dk show --loop widgets` does not name it.\n", out)
+                self.assertIn("`hermes dk status --loop widgets`. Hermes still keeps the token this "
+                              "run saved for boss, since the loop may be using it: `hermes dk token "
+                              "--remove boss` if `hermes dk show --loop widgets` does not name that "
+                              "account.\n", out)
 
     def test_their_own_file_is_neither_deleted_nor_spoken_of(self):
         self.admin, self.breaks, self.at = Given("/home/me/boss.pat", ""), "set", "as it was"
@@ -319,8 +316,8 @@ class AdminToken(Asks):
         self.assertEqual(out.getvalue(), "\nInterrupted.\nThe loop is as it was; nothing was "
                          "changed. The token this run saved was deleted.\n")
 
-    def test_a_failure_hands_the_undo_the_mapping_and_the_file_this_run_wrote(self):
-        for admin, saved in ((Given(), (pathlib.Path("/keys/boss-pat"), "typed")),
+    def test_a_failure_hands_the_undo_the_mapping_and_the_token_this_run_saved(self):
+        for admin, saved in ((Given(), ("boss", "typed")),
                              (Given("/home/me/boss.pat", ""), None)):       # their own file
             with self.subTest(saved):
                 self.admin, self.breaks = admin, "arm"

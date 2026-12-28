@@ -469,11 +469,11 @@ def _init_cli_credentials(args) -> tuple[dict, dict] | int:
             return 2
         login, path = split
         try:
-            credentials.check_token_file(path, f"--token {login}")
+            credentials.check_token(path, f"--token {login}", login=login)
         except config.ConfigError as exc:
             print(f"refused: {exc}")
             return 2
-        tokens[login] = path
+        tokens[login] = path.strip()
     apps = {}
     for pair in getattr(args, "app", None) or []:
         split = cli_common._split_app_pair(pair)

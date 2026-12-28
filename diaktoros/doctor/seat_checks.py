@@ -10,7 +10,7 @@ from __future__ import annotations
 import pathlib
 import subprocess
 
-from .. import config, doctor, gh
+from .. import config, doctor, gh, token_store
 from ..config import credentials
 from ..doctor import identity_checks
 
@@ -51,6 +51,8 @@ def check_triage(loop: dict) -> list[doctor.Check]:
     from .. import github_app
     if path is None and login and github_app.is_app(loop, login):
         checks.append(identity_checks.check_app_identity(loop, login, "credential:triage"))
+    elif login and token_store.stored(loop, login):
+        checks.append(identity_checks.check_kept(login, "credential:triage"))
     elif path is None or not path.is_file() or path.stat().st_size == 0:
         checks.append(doctor.Check("credential:triage", doctor.ABSENT,
                                    f"no nonempty token file mapped for the triage login {login or '?'}",

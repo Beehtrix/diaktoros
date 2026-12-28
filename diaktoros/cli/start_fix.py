@@ -10,8 +10,8 @@ What it says before it asks for anything: the token needs write access, since th
 pushes commits; the fixer fixes the pull requests its own account opens, and the person's own
 stay review-only; the fixer runs as a profile of its own.
 
-Tokens are the review step's (``start_keys``): one given as a file is used where it is, one
-typed is saved mode 0600 only after the person has seen where and said yes. The profile is
+Tokens are as in the review step: one given as a file is used where it is, one typed is given to
+Hermes to keep only after the person has been told so and said yes. The profile is
 Hermes's (``start_profile``): one that is not there is made by Hermes's own commands, at the
 keyboard, and no file of a profile is written here.
 
@@ -22,13 +22,12 @@ neither until it is armed (``start_fix_paused``).
 from __future__ import annotations
 
 import json
-import pathlib
 import shlex
 
-from .. import config, seat_model, try_target, util, wizard_steps
+from .. import config, seat_model, token_store, try_target, util, wizard_steps
 from ..trusted_fetch import FetchDenied
-from . import as_seen, start_fix_paused, start_keys, start_loop, start_profile, start_target
-from .start_review import _yes
+from . import as_seen, start_fix_paused, start_loop, start_profile, start_target
+from .start_review import _yes, destination
 from .try_output import _line
 
 STEP = wizard_steps.step("fix")
@@ -58,9 +57,9 @@ def _wrong_fixer(token, repo: str, taken: dict, redact) -> tuple[str, str]:
     return ("", wrong) if wrong else (login, "")
 
 
-def _fixer(args, repo: str, taken: dict, scratch: pathlib.Path, redact):
+def _fixer(args, repo: str, taken: dict, redact):
     """``(token file, login)`` of the fixer: the flag's file where it is, else typed and held
-    in ``scratch``; ``None`` after saying what is wrong. A flag is not asked again."""
+    (``try_command.token_file``); ``None`` after saying what is wrong. A flag is not asked again."""
     from . import start_command, try_command
     named = getattr(args, _TOKEN.key, "")
     for _attempt in range(1 if named else start_command.TRIES):
@@ -68,9 +67,7 @@ def _fixer(args, repo: str, taken: dict, scratch: pathlib.Path, redact):
         if not named and not typed:
             print(f"   {_TOKEN.question}: not given. ({_TOKEN.flag})")
             return None
-        held = scratch / "fixer"
-        held.mkdir(mode=0o700, exist_ok=True)
-        token, wrong = try_command.token_file(held, named, typed)
+        token, wrong = try_command.token_file(named, typed)
         if token is None:
             print(f"   {_line(redact, wrong)}")
             return None
@@ -119,7 +116,7 @@ def _profile(args, reviewers: str, settings, again="") -> str:
     return ""
 
 
-def _in_place(lid: str, before: bytes, login: str, file: pathlib.Path,
+def _in_place(lid: str, before: bytes, login: str, file: str,
               profile: str) -> tuple[str, bytes]:
     """After ``setup --add-fixer`` returned 0: ``(how the loop differs from the one this step
     confirmed plus the fixer it asked for, or "", the config file that was judged)``.
@@ -147,7 +144,7 @@ def _in_place(lid: str, before: bytes, login: str, file: pathlib.Path,
          f"{login}'s alone", sorted(util.login_key(name) for name in raw["fixers"]) != [key]),
         (f"its fixer runs as profile {seat.get('profile') or 'none'}, not {profile}",
          seat.get("profile") != profile),
-        ("the fixer's token file is not the one this step named", held != [str(file)]),
+        ("the fixer's token is not the one this step named", held != [file]),
         ("fixer pushes are already on", raw.get("unattended_fixer_push") is True)) if bad]
     return ", ".join(wrong), now
 
@@ -175,7 +172,7 @@ def _pushes(lid: str, login: str, seen: bytes) -> int:
     return 0
 
 
-def offer(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, redact,
+def offer(args, repo: str, seats: dict, author: str, redact,
           interactive: bool, settings=None) -> int:
     """After the review step's loop is live: what this step needs, then the step if the person
     goes on. 0 when they stop or the seat is in place, 2 when it could not start, else the
@@ -185,10 +182,10 @@ def offer(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, reda
     print(f"\nThe next step is \"{STEP.title}\": {STEP.result}.\nIt needs {STEP.needs}.")
     if not interactive or not _yes("Continue?"):
         return _stop(repo, seats.get("loop") or start_loop.loop_id(repo), redact)
-    return step(args, repo, seats, author, scratch, redact, settings)
+    return step(args, repo, seats, author, redact, settings)
 
 
-def step(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, redact,
+def step(args, repo: str, seats: dict, author: str, redact,
          settings=None) -> int:
     """The step itself, once the person has said to go on: from the review step in the same
     run (``offer``), or for a loop found here on a later one (``start_fix_later``, #3107).
@@ -204,27 +201,24 @@ def step(args, repo: str, seats: dict, author: str, scratch: pathlib.Path, redac
           "never pushed to.")
     taken = {util.login_key(seats["reader"]): "reads GitHub as",
              util.login_key(seats["reviewer"]): "reviews as"}
-    found = _fixer(args, repo, taken, scratch, redact)
+    found = _fixer(args, repo, taken, redact)
     profile = found and _profile(args, seats["profile"], settings,
                                  lambda: start_loop.fixer_again(repo, lid, name))   # #3116
     if not profile:
         return 2
     token, login = found
-    file = token.resolve() if scratch.resolve() not in token.resolve().parents \
-        else start_keys.destination(login)
-    typed = file != token.resolve()
-    wrong = typed and start_keys.check(token.read_text().strip(), file)
-    if wrong:                             # before the person is asked: a place that is not safe
+    file, typed = destination(token), token_store.held(token)
+    wrong = typed and token_store.problem(login, typed)
+    if wrong:                             # before the person is asked: one Hermes cannot keep
         print(f"   {wrong}\nNothing was changed and no token was saved.")
         return 2
     print(f"\n   This gives the loop on {name} a fixer: {login}, running as profile {profile}. "
           "Fixer pushes stay off until you turn them on, which is asked next.")
     if typed:
-        print(f"   The loop reads its tokens from files, so {login}'s is saved, mode 0600, to "
-              f"{file}.")
+        print(f"   {token_store.will_keep([login])}")
     if not _yes("Add the fixer?"):
         return _stop(repo, lid, redact)
-    wrong = typed and start_keys.save(token.read_text().strip(), file)
+    wrong = typed and token_store.save(login, typed)[0]
     if wrong:
         print(f"   {wrong}\nNothing was changed.")
         return 2

@@ -299,7 +299,7 @@ def _credentials(args, loop: dict) -> tuple:
                   "--read-token")
             raise _Refused
         try:
-            credentials.check_token_file(path, f"--token {login}")
+            credentials.check_token(path, f"--token {login}", login=login)
         except config.ConfigError as exc:
             print(f"refused: {exc}")
             raise _Refused from exc
@@ -522,7 +522,7 @@ def _validated(loop: dict, changes: dict, seats: dict, observer_cfg: dict, token
                     f"no token file mapped for the reader {read_after!r} — add "
                     f"--token {read_after}=/path/to/pat, or "
                     f"{credentials.reader_app_alternative(read_after)}")
-            credentials.check_token_file(cli_common._credential_file(updated, read_after),
+            credentials.check_token(cli_common._credential_file(updated, read_after),
                                     f"credential file for the reader {read_after!r}")
             credentials.verify_credentials(updated, {"read"})
         if adj_changed and config.adjudicator_login(updated):

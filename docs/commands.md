@@ -327,7 +327,7 @@ wizard gets to the same loop a step at a time, each one optional.
 | `--triage-labels` | `TRIAGE_LABELS` |  | commas between them, as they are spelled on the repository, for example bug,feature,docs,question. It applies at most three to an issue |
 | `--webhook-host` | `WEBHOOK_HOST` |  | its origin, as in https://hooks.example.com. GitHub posts each event there, so it must be reachable from the internet |
 | `--hook-admin` | `HOOK_ADMIN` |  | one this loop already has a token for, and an admin of the repository (a fine-grained token: Webhooks, read and write). Left out: the account the loop reads with |
-| `--hook-admin-token-file` | `HOOK_ADMIN_TOKEN` |  | asked when the account above is one the loop has no token for; given as a flag, it is the one used. It is saved for the loop after your yes to the move, and not at all if the move is undone. As a flag it is a file holding the token, never the token itself |
+| `--hook-admin-token-file` | `HOOK_ADMIN_TOKEN` |  | asked when the account above is one the loop has no token for; given as a flag, it is the one used. Hermes keeps it for the loop after your yes to the move, and not at all if the move is undone. As a flag it is a file holding the token, never the token itself |
 | `--yes` |  |  | ask nothing: take the flags as the answers, and stop after the review |
 <!-- /flags -->
 

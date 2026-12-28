@@ -25,7 +25,7 @@ import pathlib
 import sys
 import tempfile
 
-from .. import config, wizard_steps
+from .. import config, token_store, wizard_steps
 from . import try_runtimes
 from .try_output import BAR, _barred, _line, _shown, redactor  # noqa: F401  (start uses them)
 
@@ -51,13 +51,12 @@ def add_try(sub) -> None:  # noqa: ANN001
     cmd.set_defaults(func=cmd_try)
 
 
-def token_file(scratch: pathlib.Path, named: str = "",
-               typed: str = "") -> tuple[pathlib.Path | None, str]:
+def token_file(named: str = "", typed: str = "") -> tuple[pathlib.Path | None, str]:
     """``(token file, "")`` or ``(None, what to do)``.
 
     ``named`` is a file the person pointed at, read where it is. Otherwise the token is ``typed``
-    (the wizard's prompt) or the environment's, and is held in ``scratch``, mode 0600, for the
-    run."""
+    (the wizard's prompt) or the environment's, and is held in this process for the run: what is
+    returned stands for it, and no file is written (``token_store.hold``)."""
     if named:
         path = pathlib.Path(named).expanduser()
         try:
@@ -72,10 +71,7 @@ def token_file(scratch: pathlib.Path, named: str = "",
     if not value:
         return None, ("no GitHub token: pass --token-file PATH, or set GH_TOKEN, to a token that "
                       "can read the repository (read-only is enough; nothing is written)")
-    path = scratch / "token"
-    path.touch(mode=0o600)
-    path.write_text(value)
-    return path, ""
+    return token_store.hold(value), ""
 
 
 def _runtime(report, scratch: pathlib.Path):
@@ -208,7 +204,7 @@ def cmd_try(args) -> int:
     redact = redactor()
     with tempfile.TemporaryDirectory(prefix="dk-try-cmd-") as tmp:
         scratch = pathlib.Path(tmp)
-        token, problem = token_file(scratch, args.token_file)
+        token, problem = token_file(args.token_file)
         if token is None:
             print(f"cannot try: {_line(redact, problem)}")       # it names a path the user gave
             return 2

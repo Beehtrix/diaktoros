@@ -118,7 +118,7 @@ REVIEW_ASKS = (
 REVIEW_NEEDS = (
     ("a second GitHub account's token (the reviewer)", ("--reviewer", "--reviewer-token")),
     ("the first step's token again (the reader)", ("--read-token", "--read-token-file")),
-    ("and your say-so before a token you typed is saved to a file",
+    ("and your say-so before Hermes is given a token you typed to keep",
      ("--no-fixer", "--ingress", "--review-only", "--host", "--reviewer-profile")),
 )
 
@@ -137,7 +137,7 @@ FIX_ASKS = (
 FIX_NEEDS = (
     ("a third GitHub account's token (the fixer)", ("--fixer", "--fixer-token")),
     ("a second Hermes profile, for it", ("--fixer-profile",)),
-    ("and your say-so twice: before a token you typed is saved, and before the fixer may push",
+    ("and your say-so twice: before Hermes keeps a token you typed, and before the fixer may push",
      ("--add-fixer", "--id")),
 )
 

@@ -2,19 +2,18 @@
 
 On ``test_start_review``'s fixture: the keyboard is a list, GitHub says whose token each is,
 and ``setup``, ``arm`` and ``fixer-push`` are recorded, not run. What this proves is what the
-step says and asks, in what order, what it hands each verb, and when a token becomes a file.
+step says and asks, in what order, what it hands each verb, and when Hermes is given a token.
 ``setup --add-fixer`` itself is tests/test_setup_add_fixer.py.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import pathlib
-import stat
 import sys
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import test_start_review as review  # noqa: E402
-from diaktoros import config, seat_model  # noqa: E402
+from diaktoros import config, seat_model, token_store  # noqa: E402
 from diaktoros.cli import as_seen, start_fix  # noqa: E402
 
 FIX = "ghp_the_fixers_token_00000000000000000000"
@@ -77,7 +76,7 @@ class Fix(review.Review):
     def add(self, file=None, profile="fixer") -> tuple:
         return ("setup", "--yes", "--add-fixer", "--repo=acme/widgets", "--id=widgets",
                 "--fixer=fix-bot", f"--fixer-profile={profile}",
-                f"--fixer-token={file or self.keys / 'fix-bot-pat'}", f"--if-config={SHOWN}")
+                f"--fixer-token={file or 'hermes'}", f"--if-config={SHOWN}")
 
     def after_review(self) -> list:
         """What the step ran, past the review step's own ``setup`` and ``arm``."""
@@ -94,10 +93,9 @@ class Adds(Fix):
         self.assertEqual(self.said_to_fix(), [GO, FIX_Q, PROFILE_Q, ADD, PUSH])
         self.assertEqual(self.prompts[8][0], "hidden")             # the token is never echoed
         self.assertEqual(self.after_review(), [self.add()])        # no fixer-push
-        self.assertEqual(self.saved()["fix-bot-pat"], FIX + "\n")
-        self.assertEqual(stat.S_IMODE((self.keys / "fix-bot-pat").stat().st_mode), 0o600)
+        self.assertEqual(self.saved()["fix-bot"], FIX)
         self.assertNotIn(FIX, out)
-        self.assertNotIn(FIX, " ".join(map(str, self.setups[-1])))  # a path, never the token
+        self.assertNotIn(FIX, " ".join(map(str, self.setups[-1])))  # never the token
         self.assertIn("Fixer pushes stay off, and the loop goes on only reviewing. To turn them "
                       f"on: `{config.fixer_push_enable_command('widgets')}`", out)
         self.assertEqual(self.made, [])                 # there, with a model: Hermes not run
@@ -123,26 +121,26 @@ class Adds(Fix):
             seen["files"] = sorted(self.saved())
             return "n"
         code, out = self.start(typed=[*REVIEWED, "y", FIX, "fixer", at_the_question])
-        self.assertEqual((code, seen["files"]), (0, ["mona-pat", "vex-bot-pat"]), out)
-        self.assertIn(f"fix-bot's is saved, mode 0600, to {self.keys / 'fix-bot-pat'}.", out)
+        self.assertEqual((code, seen["files"]), (0, ["mona", "vex-bot"]), out)
+        self.assertIn("Hermes keeps fix-bot's token with its own secrets", out)
         self.assertIn("a fixer: fix-bot, running as profile fixer. Fixer pushes stay off until "
                       "you turn them on, which is asked next.", out)
         self.assertEqual((self.after_review(), sorted(self.saved())),
-                         ([], ["mona-pat", "vex-bot-pat"]))        # the no: nothing changed
+                         ([], ["mona", "vex-bot"]))        # the no: nothing changed
         self.assertIn("Stopping here is fine: the loop goes on reviewing, it has no fixer, and "
                       "no token was saved by this step. When you want one: `hermes dk setup "
                       "--add-fixer --repo acme/widgets --id widgets`.", out)
 
     def test_a_token_given_as_a_file_is_used_where_it_is_and_not_copied(self):
-        file = self.keys.parent / "my-fixer-token"
+        file = config.home() / "my-fixer-token"
         file.write_text(FIX + "\n")
         self.addCleanup(file.unlink)
         code, out = self.start("--fixer-token", str(file), "--fixer-profile", "fixer",
                                typed=[*REVIEWED, "y", "y", ""])
         self.assertEqual((code, self.said_to_fix()), (0, [GO, ADD, PUSH]), out)
         self.assertEqual(self.after_review(), [self.add(file=file.resolve())])
-        self.assertNotIn("fix-bot-pat", self.saved())
-        self.assertNotIn("is saved, mode 0600", out[out.index("Step 3."):])
+        self.assertNotIn("fix-bot", self.saved())
+        self.assertNotIn("with its own secrets", out[out.index("Step 3."):])
 
     def test_yes_to_pushes_runs_the_one_command_that_turns_them_on(self):
         code, out = self.start(typed=[*REVIEWED, "y", FIX, "fixer", "y", "y"])
@@ -158,8 +156,7 @@ class Stops(Fix):
         for typed in (["n"], [""], []):
             self.setups.clear()
             self.prompts.clear()
-            for path in self.keys.glob("*"):
-                path.unlink()
+            self.kept.secret = ""
             code, out = self.start(typed=[*REVIEWED, *typed])
             self.assertEqual((code, self.after_review(), self.said_to_fix()), (0, [], [GO]), out)
             self.assertIn("Stopping here is fine: the loop goes on reviewing", out)
@@ -189,7 +186,7 @@ class Stops(Fix):
             code, out = self.start(typed=[*REVIEWED, "y", *typed * 3])
             self.assertEqual((code, self.after_review()), (2, []), out)
             self.assertIn(why, out)
-            self.assertNotIn("fix-bot-pat", self.saved())
+            self.assertNotIn("fix-bot", self.saved())
 
     def test_the_reviewers_profile_is_refused_and_a_new_one_is_hermes_to_make(self):
         code, out = self.start(typed=[*REVIEWED, "y", FIX, "default", "brand-new", "y", ""])
@@ -197,10 +194,10 @@ class Stops(Fix):
         self.assertIn("default is the reviewer's profile. The fixer runs as one of its own", out)
         self.assertEqual(self.made, ["brand-new"])      # Hermes's commands; no file written here
         self.setups.clear()
-        (self.keys / "fix-bot-pat").unlink()
+        token_store.remove("fix-bot")
         code, out = self.start(typed=[*REVIEWED, "y", FIX, "refused", "refused", "refused", "y"])
         self.assertEqual((code, self.after_review()), (2, []), out)
-        self.assertNotIn("fix-bot-pat", self.saved())
+        self.assertNotIn("fix-bot", self.saved())
 
     def test_a_setup_that_fails_keeps_pushes_unasked_and_says_how_to_run_it_again(self):
         self.fails = "--add-fixer"

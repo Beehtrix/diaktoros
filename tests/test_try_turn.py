@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import _kept_tokens  # noqa: E402
 import test_try_stage  # noqa: E402  its fixture: a pull request behind the fetch boundary
 from _tarball_redirect_fixture import ApiServer  # noqa: E402
 from diaktoros import ci, contained, gh, trusted_fetch, trusted_turn, try_stage, try_turn  # noqa: E402
@@ -237,7 +238,7 @@ class Turn(unittest.TestCase):
             return made
         kw = {"repo": REPO, "number": NUMBER, "settings": self.settings,
               "reviewer": self.reviewer, "timeout": 30, **changes}
-        token = lambda loop, login=None: pathlib.Path(loop["tokens"][login]).read_text()  # noqa: E731
+        token = lambda loop, login=None: _kept_tokens.value(loop["tokens"][login])  # noqa: E731
         with mock.patch.object(trusted_fetch.gh, "token", side_effect=token), \
                 mock.patch.object(trusted_fetch.gh, "API", api.base), \
                 mock.patch.object(trusted_fetch, "_TARBALL_REDIRECT", ("http", "127.0.0.1")), \

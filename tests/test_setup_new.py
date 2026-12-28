@@ -122,7 +122,7 @@ class TheWizard(wizard.Step):
     def test_the_command_it_shows_for_a_rerun_is_one_that_may_pick_up(self):
         self.fail_check = "doctor"
         _code, out = self.step(["y", self.reviewer, "", "y"])
-        shown = out[out.index("picks up from the token files: `"):]
+        shown = out[out.index("picks up from the tokens already kept: `"):]
         self.assertIn("hermes dk setup --no-fixer", shown)
         self.assertNotIn("--new", shown)
 

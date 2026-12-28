@@ -230,7 +230,7 @@ def cmd_identity(args) -> int:
             return 2
         login, spec = split
         try:
-            credentials.check_token_file(spec, f"--pat {login}")
+            credentials.check_token(spec, f"--pat {login}", login=login)
         except config.ConfigError as exc:
             print(f"refused: {exc}")
             return 2

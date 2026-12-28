@@ -7,10 +7,22 @@ the package so a test that patches one reaches this module too.
 """
 from __future__ import annotations
 
-from .. import config, util
+from .. import config, token_store, util
 from ..config import blocks
 from ..config import lists
 from ..config import prices
+
+
+# The one secret this plugin declares (``token_store.SECRET``). Not a setting: it is written into
+# plugin.yaml's `config_schema` after the settings (`type: secret`), which is what makes Hermes keep
+# it out of its agents' terminals, and is read by nothing here.
+SECRETS_SCHEMA: dict = {
+    "github_tokens": {"label": "GitHub tokens (managed by `hermes dk token`)", "type": "secret",
+                      "env": token_store.SECRET,
+                      "description": "The GitHub tokens Hermes keeps for your loops, as JSON. Leave "
+                                     "this field alone: `hermes dk start` and `hermes dk token "
+                                     "--save` write it, and check each token first"},
+}
 
 
 # Plugin-level settings: the one definition of the form. The desktop's Capabilities → Plugins form
@@ -90,11 +102,15 @@ SETTINGS_SCHEMA: dict = {
                             "description": "Absolute path (~ allowed) to the file holding the "
                                            "reviewer login's GitHub PAT — the path only, never the "
                                            "token itself. Must be your own mode-600 regular file. "
+                                           "Or the word hermes, when Hermes keeps the token "
+                                           "(`hermes dk token --save`). "
                                            "Blank = not set here"},
     "fixer_token_file": {"label": "Fixer's token file (path only)", "type": "str", "default": "",
                          "description": "Absolute path (~ allowed) to the file holding the fixer "
                                         "login's GitHub PAT — the path only, never the token "
-                                        "itself. Must be your own mode-600 regular file. Blank = "
+                                        "itself. Must be your own mode-600 regular file. Or the "
+                                        "word hermes, when Hermes keeps the token (`hermes dk "
+                                        "token --save`). Blank = "
                                         "not set here"},
     "adjudicator_login": {"label": "Adjudicator's GitHub login (optional)", "type": "str",
                           "default": "",
@@ -108,6 +124,8 @@ SETTINGS_SCHEMA: dict = {
                                               "adjudicator login's GitHub PAT — the path only, "
                                               "never the token itself. Must be your own mode-600 "
                                               "regular file, not shared with any other login. "
+                                              "Or the word hermes, when Hermes keeps the token "
+                                              "(`hermes dk token --save`). "
                                               "Blank = not set here"},
     "reviewer_app_id": {"label": "Reviewer's GitHub App id",
                               "type": "str", "default": "",

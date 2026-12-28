@@ -127,7 +127,7 @@ def _mapped_tokens(args, loop: dict) -> dict | None:
                   "moves with `set --read-token`")
             return None
         try:
-            credentials.check_token_file(file, f"--token {who}")
+            credentials.check_token(file, f"--token {who}", login=who)
         except config.ConfigError as exc:
             print(f"refused: {exc}")
             return None

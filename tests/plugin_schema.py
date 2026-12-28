@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The generated ``config_schema:`` block of plugin.yaml, from ``SETTINGS_SCHEMA`` (#3311).
+"""The generated ``config_schema:`` block of plugin.yaml, from ``SETTINGS_SCHEMA`` (#3311)
+and ``SECRETS_SCHEMA`` (#3514).
 
 ``SETTINGS_SCHEMA`` in ``diaktoros/config/settings_form.py`` is the one definition of the plugin
 settings form: the CLI and Desktop read it, and Hermes renders the form from the block this
@@ -27,6 +28,7 @@ MANIFEST = ROOT / "plugin.yaml"
 HEAD = "config_schema:\n"
 PROPERTIES = ("label", "type", "default", "description")
 TYPES = {"str": str, "int": int, "bool": bool}
+SECRET_PROPERTIES = ("label", "type", "env", "description")     # a secret has no default, but a name
 
 
 class SchemaError(ValueError):
@@ -42,6 +44,17 @@ def _scalar(value) -> str:
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
     raise SchemaError(f"cannot write a {type(value).__name__} value: {value!r}")
+
+
+def render_secrets(secrets: dict) -> str:
+    """The rows of ``SECRETS_SCHEMA``: Hermes keeps each under its ``env`` name."""
+    lines = []
+    for key, spec in secrets.items():
+        if tuple(spec) != SECRET_PROPERTIES or spec["type"] != "secret":
+            raise SchemaError(f"{key}: a secret has exactly {', '.join(SECRET_PROPERTIES)}")
+        lines += [f"  {key}:", f"    label: {_scalar(spec['label'])}", "    type: secret",
+                  f"    env: {spec['env']}", f"    description: {_scalar(spec['description'])}"]
+    return "".join(line + "\n" for line in lines)
 
 
 def render_block(schema: dict) -> str:
@@ -92,23 +105,24 @@ def block_span(text: str) -> tuple[int, int]:
     return start, start + sum(len(line) for line in lines[heads[0]:end])
 
 
-def render(text: str, schema: dict) -> str:
+def render(text: str, schema: dict, secrets: dict | None = None) -> str:
     """``text`` (the manifest) with its config_schema block replaced by the generated one."""
     start, end = block_span(text)
-    return text[:start] + render_block(schema) + text[end:]
+    return text[:start] + render_block(schema) + render_secrets(secrets or {}) + text[end:]
 
 
-def schema() -> dict:
+def schema() -> tuple[dict, dict]:
+    """The settings, then the secrets."""
     sys.path.insert(0, str(ROOT))
     from diaktoros.config import settings_form
-    return settings_form.SETTINGS_SCHEMA
+    return settings_form.SETTINGS_SCHEMA, settings_form.SECRETS_SCHEMA
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     text = MANIFEST.read_text()
     try:
-        fresh = render(text, schema())
+        fresh = render(text, *schema())
     except SchemaError as exc:
         print(f"plugin.yaml config_schema not generated: {exc}")
         return 1

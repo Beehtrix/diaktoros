@@ -66,7 +66,7 @@ def _updated(args, loop: dict, login: str, profile: str, file: str) -> dict:
     """The loop with its fixer seat, normalized and checked as ``init`` checks a new loop's:
     the token file, the profiles and logins (each identity its own), the route's ownership and
     the gate shim. Raises ``ConfigError``."""
-    credentials.check_token_file(file, "--fixer-token")
+    credentials.check_token(file, "--fixer-token", login=login)
     raw = {**loop, "fixers": [login],
            "tokens": {**(loop.get("tokens") or {}), login: str(config.expand_path(file))},
            "seats": {**loop["seats"], "fixer": {

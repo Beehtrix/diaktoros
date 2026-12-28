@@ -13,6 +13,7 @@ import warnings
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import _kept_tokens  # noqa: E402
 import test_try_command  # noqa: E402
 import test_try_turn  # noqa: E402
 from diaktoros import seat_model, wizard_finish, wizard_steps  # noqa: E402
@@ -36,6 +37,7 @@ class Start(unittest.TestCase):
         self.c.setUp()
         self.addCleanup(self.c.doCleanups)
         self.addCleanup(start_resume.forget)      # what one test's wizard kept is not the next one's
+        self.kept = _kept_tokens.install(self)      # what keeps the tokens typed here
         self.turn = self.c.turn
         self.prompts, self.setups = [], []
         self.terminal = True
@@ -53,13 +55,13 @@ class Start(unittest.TestCase):
 
         def answer(loop, path, login, limit, accept):
             if path == "/user":
-                held = pathlib.Path(loop["tokens"][login]).read_text().strip()
+                held = _kept_tokens.value(loop["tokens"][login])
                 if held not in self.accounts:
                     self.status = 401
                     self.denied(path)
                 return json.dumps({"login": self.accounts[held]}).encode()
             if path == "/repos/acme/widgets":
-                held = pathlib.Path(loop["tokens"][login]).read_text().strip()
+                held = _kept_tokens.value(loop["tokens"][login])
                 may = self.push.get(self.accounts.get(held), True)
                 if may == "denied":
                     self.denied(path)
@@ -265,12 +267,12 @@ class Start(unittest.TestCase):
         self.assertEqual((self.prompts, self.setups), ([], []))
         self.assertIn(STOPPING, out)
 
-    def test_a_typed_token_is_never_shown_and_is_gone_afterwards(self):
+    def test_a_typed_token_is_never_shown_and_is_written_to_no_file(self):
         held = []
 
         def agent(sock):
-            held.extend((p.stat().st_mode & 0o777, p.read_text())
-                        for s in self.c.scratch for p in s.glob("token"))
+            held.extend(p for s in [*self.c.scratch, *self.turn.scratch] for p in s.rglob("*")
+                        if p.is_file() and TOKEN.encode() in p.read_bytes())
             return test_try_turn.broker_ipc.request(
                 "review", verdict="REQUEST_CHANGES", socket_path=sock,
                 body=f"I found {TOKEN}\n\nNot verified: nothing")
@@ -279,7 +281,7 @@ class Start(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertNotIn(TOKEN, out)
         self.assertIn("  | I found [REDACTED]\n", out)
-        self.assertEqual(held, [(0o600, TOKEN)])
+        self.assertEqual((held, self.kept.tokens), ([], {}))
         self.assertFalse([p for p in self.c.scratch if p.exists()])
         self.assertNotIn(TOKEN, self.turn.seen["query"])
         self.assertFalse([p for kind, p in self.prompts if TOKEN in p])

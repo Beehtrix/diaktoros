@@ -15,7 +15,7 @@ import re
 import sys
 import time
 
-from .. import gh, github_app, hostdirs
+from .. import gh, github_app, hostdirs, token_store
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -76,10 +76,10 @@ def _verify_identities(loop: dict, identities: tuple, names: str, *,
     if (not all(isinstance(i, str) and i for i in identities)
             or len({i.casefold() for i in identities}) != len(identities)):
         raise denied(f"{names} must use distinct identities")
-    mapped = [gh.credential_path(loop, identity) for identity in identities]
-    if any(path is None for path in mapped):
+    mapped = [token_store.credential_key(loop, identity) for identity in identities]
+    if None in mapped:
         raise denied(f"{names} credential mappings required")
-    if len({path.resolve() for path in mapped}) != len(identities):
+    if len(set(mapped)) != len(identities):
         raise denied(f"{names} must use distinct credential files")
     principals = []
     for identity in identities:
@@ -195,7 +195,7 @@ def authorize(loop: dict, *, repo: str, number: int, head: str, role: str,
         #                                                     selftest's denial inventory
     login = ((loop.get("seats") or {}).get(role) or {}).get("login")
     reader = loop.get("read_token")
-    if not login or not reader or not gh.credential_path(loop, login) or not gh.credential_path(loop, reader):
+    if not login or not reader or not token_store.credential_key(loop, login) or not token_store.credential_key(loop, reader):
         raise BrokerDenied("explicit seat and read credential mappings required")
     _verify_identities(loop, *loop_identities(loop))
     current = _live_pr(loop, repo, number, head, branch, fork_ok=role == "reviewer")
@@ -530,7 +530,7 @@ def authorize_triage(loop: dict, *, repo: str, number: int) -> str:
     login = config.triage_login(loop)
     if not login:              # triage off, or no triage or reviewer seat login
         raise BrokerDenied("no triage identity configured")
-    if gh.credential_path(loop, login) is None:
+    if token_store.credential_key(loop, login) is None:
         raise BrokerDenied("triage credential mapping required")
     # Distinct from the reader in any case: ``_verify_identities`` is the one place that decides
     # it, for triage as for every writer (#1499).

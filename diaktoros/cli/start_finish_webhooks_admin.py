@@ -12,23 +12,21 @@ part does not start when it cannot (``start_finish_webhooks._ready``).
 
 Before anything is saved or changed it is checked: whose it is (GitHub's answer), that it reads
 the repository's webhooks, and that its account is not one the loop already has a token for,
-whose token saving this one would replace. Nothing is saved here. ``Admin.save`` writes a typed
-token to its own file (``start_keys``: mode 0600, never over a file that is there) and is called
-by the part after its last yes; the mapping goes into the same bound ``set`` as the move. A
-file the person gave is read where it is and never written or deleted. The part's undo takes
-the mapping back and deletes the file this run wrote (``start_finish_webhooks_undo``).
+whose token saving this one would replace. Nothing is saved here. ``Admin.save`` gives a typed
+token to Hermes to keep (``token_store``: never over another one kept for that account) and is
+called by the part after its last yes; the mapping goes into the same bound ``set`` as the move.
+A file the person gave is read where it is and never written or deleted. The part's undo takes
+the mapping back and has Hermes delete the token this run added (``start_finish_webhooks_undo``).
 """
 from __future__ import annotations
 
 import pathlib
 import shlex
-import shutil
-import tempfile
 from typing import NamedTuple
 
-from .. import config, gh, try_stage, try_target, util, wizard_finish
+from .. import config, gh, token_store, try_stage, try_target, util, wizard_finish
 from ..trusted_fetch import FetchDenied
-from . import start_keys
+from .start_review import destination
 from .try_output import _line
 
 ASK = wizard_finish.WEBHOOKS_ASKS[2]
@@ -36,29 +34,24 @@ ASK = wizard_finish.WEBHOOKS_ASKS[2]
 
 class Admin(NamedTuple):
     login: str
-    file: pathlib.Path          # where the loop will read the token
-    value: str                  # the token, when this run saves it at ``file``; "" for their file
-    held: pathlib.Path          # this run's scratch directory
+    file: str                   # where the loop will read the token: a path, or ``hermes``
+    value: str                  # the token, when Hermes is given it to keep; "" for their file
 
     @property
     def tokens(self) -> dict:
-        return {self.login: str(self.file)}
+        return {self.login: self.file}
 
     def says(self, redact) -> str:
         who = _line(redact, self.login)
-        return (f"{who}'s token is saved, mode 0600, to {self.file}, and the loop is told to "
-                "manage its webhooks with it. " if self.value else
+        return (f"{token_store.will_keep([who])} The loop is told to manage its webhooks with it. "
+                if self.value else
                 f"The loop is told to manage its webhooks with {who}'s token, read from "
                 f"{self.file}. ")
 
     def save(self) -> tuple[str, bool]:
-        """``("", whether this run made the file)``, or ``(what stopped it, False)``. Whether
-        it made it is the exclusive create's own answer (``start_keys.write``), not a look
-        before it: only a file this run made is this run's to delete."""
-        return start_keys.write(self.value, self.file) if self.value else ("", False)
-
-    def done(self) -> None:
-        shutil.rmtree(self.held, ignore_errors=True)
+        """``("", whether this run added it)``, or ``(what stopped it, False)``: only a token
+        this run added is this run's to delete."""
+        return token_store.save(self.login, self.value) if self.value else ("", False)
 
 
 def _has(loop: dict, login: str) -> bool:
@@ -103,31 +96,23 @@ def ask(args, loop: dict, why: str, wanted: str, redact) -> Admin | None:
           "for next, checked against GitHub, and saved for the loop only if you then say yes to "
           "the move. Nothing is saved or changed before that.")
     named = getattr(args, ASK.key, "")
-    held = pathlib.Path(tempfile.mkdtemp(prefix="dk-hook-admin-"))
-    try:
-        for _attempt in range(1 if named else start_command.TRIES):
-            typed = "" if named else start_command._typed(ASK)
-            if not named and not typed:
-                print(f"   {ASK.question}: not given. ({ASK.flag})")
-                break
-            token, wrong = try_command.token_file(held, named, typed)
-            if token is None:
-                print(f"   {_line(redact, wrong)}")
-                break
-            redact.add_file(token)
-            login, wrong = _checked(token, loop, wanted, redact)
-            if login:
-                mine = held.resolve() in token.resolve().parents
-                file = start_keys.destination(login) if mine else token.resolve()
-                value = token.read_text().strip() if mine else ""
-                wrong = value and start_keys.check(value, file)
-                if not wrong:
-                    return Admin(login, file, value, held)
-            print(f"   {wrong}.")
-    except BaseException:
-        shutil.rmtree(held, ignore_errors=True)
-        raise
-    shutil.rmtree(held, ignore_errors=True)
+    for _attempt in range(1 if named else start_command.TRIES):
+        typed = "" if named else start_command._typed(ASK)
+        if not named and not typed:
+            print(f"   {ASK.question}: not given. ({ASK.flag})")
+            break
+        token, wrong = try_command.token_file(named, typed)
+        if token is None:
+            print(f"   {_line(redact, wrong)}")
+            break
+        redact.add_file(token)
+        login, wrong = _checked(token, loop, wanted, redact)
+        if login:
+            value = token_store.held(token) or ""
+            wrong = value and token_store.problem(login, value)
+            if not wrong:
+                return Admin(login, destination(token), value)
+        print(f"   {wrong}.")
     print("Nothing was changed and no token was saved.")
     return None
 
@@ -151,13 +136,6 @@ def there(loop: dict, moved: dict, taken: list) -> str:
             f"there. By hand: `hermes dk set --loop {lid} --host {shlex.quote(moved['host'])} "
             f"--ingress repo-hooks`, then `hermes dk apply --loop {lid} --hooks --no-form` and `hermes dk "
             f"arm --loop {lid}`")
-
-
-def remove(file: pathlib.Path, value: str) -> str:
-    """Delete the token file this run made; "" when it is gone, else why something is still
-    there (``start_keys.remove``: only a file holding exactly that token, whatever is done to
-    the name meanwhile)."""
-    return start_keys.remove(value, file)
 
 
 def unmapped(lid: str, login: str) -> str:

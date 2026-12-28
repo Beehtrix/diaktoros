@@ -190,22 +190,19 @@ class Command(unittest.TestCase):
         self.assertEqual(flags, {"-h", "--help", "--repo", "--pr", "--reviewer-profile", "--token-file",
                                  "--timeout"}, "no flag takes the token itself")
 
-    def test_a_token_from_the_environment_is_held_private_and_only_for_the_run(self):
-        held = []
+    def test_a_token_from_the_environment_is_written_to_no_file(self):
+        held, looked = [], []
 
         def agent(sock):
-            held.extend((p, p.stat().st_mode & 0o777, p.read_text())
-                        for s in self.scratch for p in s.glob("token"))
+            files = [p for s in [*self.scratch, *self.turn.scratch] for p in s.rglob("*") if p.is_file()]
+            looked.append(len(files))
+            held.extend(p for p in files if TOKEN.encode() in p.read_bytes())
             return broker_ipc.request("review", verdict="APPROVE", body=test_try_turn.FINE,
                                       socket_path=sock)
         self.turn.agent = agent
-        old = os.umask(0)                           # a permissive umask must not widen it
-        try:
-            self.assertEqual(self.dk("--repo", "acme/widgets", "--pr", "7")[0], 0)
-        finally:
-            os.umask(old)
-        self.assertEqual([(mode, text) for _p, mode, text in held], [(0o600, TOKEN)])
-        self.assertFalse(held[0][0].exists())
+        self.assertEqual(self.dk("--repo", "acme/widgets", "--pr", "7")[0], 0)
+        self.assertEqual(held, [])
+        self.assertGreater(looked[0], 0)            # it looked while the run's files were there
 
     def test_without_a_token_or_with_a_bad_target_it_exits_2_before_checking_anything(self):
         self.empty, self.blank = self.turn.root / "empty-token", self.turn.root / "blank-token"

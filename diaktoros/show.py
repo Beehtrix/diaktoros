@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 
-from . import config, host_notice, observer, util
+from . import config, host_notice, observer, token_store, util
 from .config import settings_form
 from .config import lists
 from .config import prices
@@ -182,7 +182,8 @@ def _rows_credentials(tokens, schema, loop) -> None:  # noqa: ANN001
                         f"{app.get('key_file')} (a path, never the key)")
             continue
         schema(key, ("tokens",), match or _UNSET,
-               note="a path, never the token" if match else "")
+               note="" if not match else "Hermes keeps the token" if token_store.kept(match)
+               else "a path, never the token")
     for role in config.loop_seats(loop):
         schema(f"{role}_max_steps", ("seats", role, "max_steps"), config.max_steps(loop, role))
     for role in config.loop_seats(loop):

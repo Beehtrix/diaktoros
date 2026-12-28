@@ -79,7 +79,7 @@ def not_as_asked(repo: str, reader: str, reviewer: str, author: str, files: dict
 
     Exactly, not at least (#3016 review, F4): a loop that reviews the chosen author *and*
     another, or has a second reviewer, is a different loop, and it would post reviews the
-    person did not ask this step for. ``files`` is each identity's token file."""
+    person did not ask this step for. ``files`` is where each identity's token is."""
     try:
         loop = config.load_id(loop_id(repo))
     except config.ConfigError as exc:
@@ -97,7 +97,7 @@ def not_as_asked(repo: str, reader: str, reviewer: str, author: str, files: dict
          keys(loop["reviewers"]) != keys([reviewer]) or keys([seat]) != keys([reviewer])),
         (f"it reviews the pull requests of {', '.join(sorted(config.reviewed_authors(loop))) or 'nobody'}, "
          f"not {author}'s alone", keys(config.reviewed_authors(loop)) != keys([author])),
-        ("its token files are not the ones this step named",
+        ("its tokens are not the ones this step named",
          tokens != {util.login_key(login): str(path) for login, path in files.items()}))
         if bad]
     return ", ".join(wrong)

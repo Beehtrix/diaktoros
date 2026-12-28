@@ -98,13 +98,13 @@ def _ladder() -> None:
     print(f"  Or all at once, with webhooks: {whole.title.lower()} with `hermes dk {whole.verb}`.")
 
 
-def _token(args, ask, answers: dict, scratch: pathlib.Path, redact, interactive: bool):
-    """The token's file: the flag's, else the environment's, else typed; ``None`` after saying
-    what is wrong. What was typed leaves ``answers`` here."""
-    if not args.token and not try_command.token_file(scratch)[0]:     # no file, no environment
+def _token(args, ask, answers: dict, redact, interactive: bool):
+    """The token (``try_command.token_file``): the flag's, else the environment's, else typed;
+    ``None`` after saying what is wrong. What was typed leaves ``answers`` here."""
+    if not args.token and not try_command.token_file()[0]:     # no file, no environment
         if not _answer(ask, answers, "", interactive):
             return None
-    token, wrong = try_command.token_file(scratch, args.token, answers.pop("token", ""))
+    token, wrong = try_command.token_file(args.token, answers.pop("token", ""))
     if token is None:
         print(f"   {try_command._line(redact, wrong)}")
         return None
@@ -207,7 +207,7 @@ def _start(args, interactive: bool) -> int:
             if ask.optional:
                 continue
             if ask.secret:
-                token = _token(args, ask, answers, scratch, redact, interactive)
+                token = _token(args, ask, answers, redact, interactive)
                 ok = token is not None
             elif ask.listed:
                 ok = _pull(args, ask, answers, token, redact, interactive)
@@ -217,7 +217,7 @@ def _start(args, interactive: bool) -> int:
             if not ok:
                 return 2
             if ask.key == "repo":         # #3107: a loop here that only reviews, before the token
-                code = start_fix_later.offer(args, answers["repo"], scratch, redact, interactive,
+                code = start_fix_later.offer(args, answers["repo"], redact, interactive,
                                              settings)
                 if code is None:          # #3378: or one with a fixer and no adjudicator
                     code = start_finish.offer(args, answers["repo"], redact, interactive,
@@ -237,6 +237,5 @@ def _start(args, interactive: bool) -> int:
             return code
         if interactive:
             start_resume.forget()        # the step worked: nothing is left to pick up
-        # Inside the scratch directory: the next step reads the token ``try`` was given.
-        return start_review.offer(args, answers, token, scratch, redact, interactive,
+        return start_review.offer(args, answers, token, redact, interactive,
                                   settings)
