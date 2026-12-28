@@ -117,6 +117,7 @@ class Numbers(unittest.TestCase):
             "pulls": {"merged": 4, "reverted": 0, "by": {
                 "agent": {"fix-bot": 1}, "maintainer": {"maint": 2}, "outside": {"zoe": 1}},
                 "signed": {}},
+            "code": None,
             "issues": {"completed": 4, "by_pull": 2},
             "reviews": {"total": 4, "pulls": 2, "approved": 2, "changes": 2},
             "shadow": {"total": 4, "disagreed": 2},

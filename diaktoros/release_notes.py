@@ -71,8 +71,9 @@ def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict
     release_notes_who.attribute(loop, db, entries, gaps)
     # The target's own commit: read, or the tag's commit when the range is whole and empty.
     # Never a commit that only happens to be the last one read ("" when it is not known, #3181).
-    # ``at``: when each end was committed, the window ``release_notes_numbers`` counts in (#3488).
-    base["at"] = merge_base["at"]
+    # ``at``: when each end was committed, the window ``release_notes_numbers`` counts in (#3488);
+    # ``start``: the commit the range starts at, the tag's unless the tag is on another branch.
+    base.update(at=merge_base["at"], start=merge_base["sha"])
     at = next((c["at"] for c in commits if c["sha"] == tip), base["at"] if not commits and whole else None)
     target = {"ref": ref, "sha": tip if tip is not None else "", "at": at,
               "release": _release(repo, to, get, gaps) if to else None}

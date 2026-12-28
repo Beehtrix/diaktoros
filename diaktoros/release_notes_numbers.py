@@ -17,6 +17,7 @@ nothing to count (no shadow, no adjudicator) is left out with no gap.
 - **shadow**: shadow reviews, and those that *disagreed*: the reviewer's latest review at the same
   head has the other verdict. With no such review there is nothing to disagree with.
 - **rulings**: the adjudicator's, and of them those made over a shadow review.
+- **code**: lines of the files the loop's ``release_code`` names (``release_notes_code``).
 - **issues**: closed as completed in the window and still closed, and how many of those GitHub
   links to a merged pull request of this range.
 """
@@ -27,7 +28,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import stats_public
+from . import release_notes_code, stats_public
 from .release_notes_who import WHO
 from .state.ledger import read_only
 from .util import iso_epoch
@@ -43,11 +44,12 @@ _ISSUES = """query($owner: String!, $name: String!, $since: DateTime!, $after: S
 _TABLES = {"review_receipts", "shadow_reviews", "rulings"}
 
 
-def add(db, data: dict, query) -> None:
+def add(db, data: dict, query, code=None) -> None:
     """``data["numbers"]``, and its gaps in ``data["gaps"]``. ``query(document, variables)`` is
-    one GraphQL read as ``(payload, error)``, its error already redacted."""
+    one GraphQL read as ``(payload, error)``, its error already redacted. ``code(old, new)`` is
+    ``release_notes_code.changed`` for the loop's ``release_code``; None when it lists none."""
     start, end, gaps = data["since"].get("at"), data["to"].get("at"), []
-    out = {"window": None, "pulls": _pulls(data["pulls"]), "issues": None, "reviews": None,
+    out = {"window": None, "pulls": _pulls(data["pulls"]), "code": None, "issues": None, "reviews": None,
            "shadow": None, "rulings": None}
     if start is None or end is None or end < start:
         gaps.append("when the range starts or ends could not be read: issues, reviews and "
@@ -57,6 +59,11 @@ def add(db, data: dict, query) -> None:
         out["issues"] = _issues(data["repo"], start, end, {e["number"] for e in data["pulls"]},
                                 query, gaps)
         out.update(_challenges(db, data["repo"], start, end, gaps))
+    if code and data["pulls"] + data["direct"]:
+        try:
+            out["code"] = code(data["since"]["start"], data["to"]["sha"])
+        except release_notes_code.Unread as exc:
+            gaps.append(f"the lines of production code were not counted: {exc}")
     data["numbers"] = out
     data["gaps"] += [gap for gap in gaps if gap not in data["gaps"]]
 
@@ -108,6 +115,10 @@ def lines(data: dict) -> list:
         rows.append(("Issues resolved", f"**{issues['completed']:,}**" + (
             f", {issues['by_pull']:,} of them by a pull request in this release"
             if issues["completed"] else "")))
+    if numbers["code"]:
+        code = numbers["code"]
+        rows.append(("Production code", f"**+{code['added']:,} / \u2212{code['removed']:,}** lines in "
+                                        + ", ".join(f"`{path}`" for path in code["paths"])))
     out = ["", "## By the numbers", "", *_table(rows)]
     if pulls["merged"]:
         out += ["", f"**Who opened the pull requests:** {_by(pulls)}."]
