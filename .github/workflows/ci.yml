@@ -305,17 +305,18 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      # Hermes itself is not installed — it builds a native extension the resolver does not need —
-      # but the two packages its pinned commit declares for this interpreter are, so the lane moves
-      # only when the pin moves: croniter for stored cron expressions, ruamel.yaml for a profile's
-      # config.yaml. (Hermes declares both for 3.14 and above, which is why this job runs there; the
-      # 3.11/3.14 standalone coverage lives in `tests`.)
+      # Hermes itself is not installed — it builds a native extension these tests do not need — but
+      # its locked runtime dependencies are, as in `plugin-guard`: its modules import more of them
+      # with every release, and the lane still moves only when the pin moves. (The 3.11/3.14
+      # standalone coverage lives in `tests`.)
       # HERMES_AGENT_SOURCE points the tests that drive Hermes's own code (the gateway's route-script
       # resolver, #105) at this checkout; DIAKTOROS_REQUIRE_HERMES_SOURCE turns their "no Hermes
       # here" skip into a failure, so that check cannot quietly vanish from this lane.
+      - uses: astral-sh/setup-uv@v10.2.0
       - name: Put the pinned Hermes on the interpreter's path
         run: |
-          pip install -q "croniter==6.2.4" "ruamel.yaml==0.18.16"
+          (cd hermes && uv sync --frozen --no-dev --no-install-project)
+          echo "$GITHUB_WORKSPACE/hermes/.venv/bin" >> "$GITHUB_PATH"
           {
             echo "PYTHONPATH=$GITHUB_WORKSPACE/hermes"
             echo "HERMES_AGENT_SOURCE=$GITHUB_WORKSPACE/hermes"
@@ -417,7 +418,7 @@ jobs:
           "$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo" --version
       - uses: astral-sh/setup-uv@v10.2.0
         with:
-          version: "0.12.19"
+          version: "0.13.5"
           # Cached below instead: the action saves only after a green job, and a red vertical
           # must not cost the next run a cold dependency install.
           enable-cache: false

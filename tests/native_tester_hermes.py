@@ -9,7 +9,7 @@ import sys
 
 from native_tester import REPO, environment, preflight, run_step
 
-HERMES_COMMIT = 'be5e9f72c6681af9dfb75bf480f08844f1499949'
+HERMES_COMMIT = '064c0c9df2d1df27a813b5978bcd11fd757dcb2d'
 RUST_VERSION = '1.85.1'
 ENV_PATHS = ('HERMES_AGENT_SOURCE', 'DIAKTOROS_NATIVE_RUST_ROOT',
              'DIAKTOROS_NATIVE_BUILD_FIXTURE', 'DIAKTOROS_NATIVE_SDK',
@@ -86,8 +86,8 @@ def prepare(output):
         if not uv or not rustup:
             raise ValueError('uv and rustup are required; preparation did not install global tools')
         uv_version = step('uv_version', [uv, '--version'])
-        if not uv_version or uv_version[0].split()[:2] != ['uv', '0.12.19']:
-            raise ValueError('this fixture requires the CI-pinned uv 0.12.19')
+        if not uv_version or uv_version[0].split()[:2] != ['uv', '0.13.5']:
+            raise ValueError('this fixture requires the CI-pinned uv 0.13.5')
         source, fixture = output/'hermes', output/'build-fixture'
         git_env = {'GIT_CONFIG_NOSYSTEM':'1', 'GIT_CONFIG_GLOBAL':'/dev/null', 'GIT_TERMINAL_PROMPT':'0'}
         step('hermes_clone', ['/usr/bin/git', 'clone', '--no-checkout',

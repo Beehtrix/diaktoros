@@ -82,7 +82,7 @@ class SetupFolds(app_cli.Base):
                         "--fixer-token", str(self.pats["fix"]),
                         "--host", "https://gateway.example", "--admin-token", admin)
                     asked = self.asked_questions(args)
-                    self.assertEqual(any(q == f"token file for {admin}" for q in asked),
+                    self.assertEqual(any(q.startswith(f"token file for {admin}") for q in asked),
                                      asked_for, asked)
 
 

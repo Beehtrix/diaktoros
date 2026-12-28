@@ -219,7 +219,7 @@ def group_plugin_settings() -> None:
     import plugin_schema
     manifest = (ROOT / "plugin.yaml").read_text()
     check("plugin.yaml config_schema is the generated block (tests/plugin_schema.py --write)",
-          plugin_schema.render(manifest, settings_form.SETTINGS_SCHEMA) == manifest, True)
+          plugin_schema.render(manifest, *plugin_schema.schema()) == manifest, True)
 
     app_form = {f"{role}_{suffix}": value for role in ("reviewer", "fixer", "adjudicator")
                 for suffix, value in (("app_id", "123"), ("app_key_file", "~/seat.pem"))}

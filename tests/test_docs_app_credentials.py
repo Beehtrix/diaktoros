@@ -29,8 +29,8 @@ class GeneralDocsNameAppKeys(unittest.TestCase):
     def test_concepts_reader_row_allows_an_app_key(self):
         self.assertIn("App", row("concepts.md", "| Reader |"))
 
-    def test_concepts_token_file_row_says_apps_have_none(self):
-        text = row("concepts.md", "| Token file |")
+    def test_concepts_token_row_says_apps_have_none(self):
+        text = row("concepts.md", "| Token |")
         self.assertIn("App", text)
         self.assertIn("no PAT files", text)
 

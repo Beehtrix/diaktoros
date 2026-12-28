@@ -317,13 +317,14 @@ can make, such as a look on a real phone, belongs under the issue's `Manual chec
 
 ## Installed-mode checks
 
-Some behavior changes when Hermes is importable: model resolution and stored cron-expression checks use actual Hermes code. CI therefore repeats the harness with the pinned Hermes checkout on the interpreter path. This lane is **not** a full native Hermes install: its Python 3.14 job installs only the pinned resolver prerequisites, `croniter==6.2.4` and `ruamel.yaml==0.18.16`.
+Some behavior changes when Hermes is importable: model resolution and stored cron-expression checks use actual Hermes code. CI therefore repeats the harness with the pinned Hermes checkout on the interpreter path. This lane is **not** a full native Hermes install: its Python 3.14 job installs that Hermes's locked runtime dependencies (`uv sync` with its `uv.lock`), and not Hermes itself.
 
 Prepare a Hermes checkout at the `HERMES_PINNED` commit in [CI](../.github/workflows/ci.yml), then use this lane from the plugin root:
 
 ```sh
-python -m pip install 'croniter==6.2.4' 'ruamel.yaml==0.18.16'
 export HERMES_AGENT_SOURCE="<absolute-hermes-source-path>"
+(cd "$HERMES_AGENT_SOURCE" && uv sync --frozen --no-dev --no-install-project)
+export PATH="$HERMES_AGENT_SOURCE/.venv/bin:$PATH"
 export PYTHONPATH="$HERMES_AGENT_SOURCE"
 export DIAKTOROS_REQUIRE_HERMES_SOURCE=1
 python -c "import hermes_cli; print(hermes_cli.__file__)"
@@ -331,7 +332,7 @@ python tests/run_tests.py
 python tests/leakguard.py discover -v -s tests -p 'test_gate_shims.py'
 ```
 
-- `-m pip install` installs the two explicitly pinned packages into the selected interpreter; do this in a disposable development environment. Downloading them is not an offline step.
+- `uv sync` installs the locked packages into `.venv` in that checkout, which `PATH` then puts first; use a disposable checkout, never your live Hermes. Downloading them is not an offline step.
 - `HERMES_AGENT_SOURCE` names the prepared Hermes Git checkout, not the plugin or a real profile directory. Replace the quoted angle-bracket placeholder with its absolute path.
 - `PYTHONPATH` makes that checkout importable to the parent interpreter; preserve any other needed paths deliberately rather than assuming this example appends them.
 - `DIAKTOROS_REQUIRE_HERMES_SOURCE=1` converts supported missing-prerequisite skips into failures. It does not create the missing runtime or eliminate every possible skip.
@@ -349,7 +350,7 @@ Required preparation, matching the [CI workflow](../.github/workflows/ci.yml):
 1. Linux with working `bwrap --unshare-all` and permitted unprivileged user namespaces. CI tests that ability explicitly.
 2. A Hermes checkout at CI's `HERMES_PINNED` commit, with `venv/bin/hermes` executable.
 3. The venv interpreter must be uv-managed CPython in its own runtime directory: containment mounts that directory, so a shared system-runtime directory is not an equivalent substitute.
-4. The Python version must come from that checkout's `pm/lock.json`; CI uses uv 0.12.19 to create `venv` and sync the lock with the `anthropic` extra. Installing this environment may require network and native build prerequisites.
+4. The Python version must come from that checkout's `pm/lock.json`; CI uses uv 0.13.5 to create `venv` and sync the lock with the `anthropic` extra. Installing this environment may require network and native build prerequisites.
 5. A stable Rust toolchain at `$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/cargo`, the path the fixtures check. This fixture assumption is not a claim of tested architecture portability.
 
 Inside the prepared Hermes checkout, CI's dependency sync is equivalent to:
