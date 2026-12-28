@@ -17,6 +17,8 @@ review, finding or prompt text.
 """
 from __future__ import annotations
 
+from urllib.parse import quote           # a ref may hold a `#` or a `%`: never put raw in a path (#3544)
+
 from . import release_notes_who
 from .gh import status_of
 from .release_notes_entry import entry as _entry, named as _named, pair_reverts as _pair_reverts
@@ -93,7 +95,7 @@ def redacted(value, redact):
 
 
 def _tag(repo: str, tag: str, get, gaps: list) -> dict:
-    ref, error = get(f"/repos/{repo}/git/ref/tags/{tag}")
+    ref, error = get(f"/repos/{repo}/git/ref/tags/{quote(tag)}")
     if not isinstance(ref, dict):
         raise UnknownTag(f"no tag {tag!r} in {repo}" + (f" ({error})" if error else ""))
     return {"tag": tag, "sha": str((ref.get("object") or {}).get("sha") or ""),
@@ -104,7 +106,7 @@ def _release(repo: str, tag: str, get, gaps: list) -> dict | None:
     """What GitHub's release for ``tag`` is: published, a prerelease or a draft. None: GitHub
     answered that there is none (a 404: a bare tag, or a branch). Any other failure is not
     "no release" (#3180): the kind is ``unknown`` and the gap says so."""
-    data, error = get(f"/repos/{repo}/releases/tags/{tag}")
+    data, error = get(f"/repos/{repo}/releases/tags/{quote(tag)}")
     if isinstance(data, dict):
         kind = ("draft" if data.get("draft") else "prerelease" if data.get("prerelease")
                 else "published")
@@ -138,7 +140,7 @@ def _range(repo: str, since: str, ref: str, get, gaps: list) -> tuple[list, bool
     page, agree = 0, True
     while page < min(pages, COMPARE_PAGES_MAX):
         page += 1
-        data, error = get(f"/repos/{repo}/compare/{since}...{ref}?per_page=100&page={page}")
+        data, error = get(f"/repos/{repo}/compare/{quote(since)}...{quote(ref)}?per_page=100&page={page}")
         if not isinstance(data, dict):
             gaps.append(f"page {page} of the range could not be read" + (f" ({error})" if error else ""))
             continue
@@ -183,7 +185,7 @@ def _first_parents(repo: str, ref: str, commits: list, whole: bool, base: str, g
     by_sha = {c["sha"]: c for c in commits}
     tip = commits[-1]["sha"] if commits else base
     if not whole:
-        data, error = get(f"/repos/{repo}/commits/{ref}")
+        data, error = get(f"/repos/{repo}/commits/{quote(ref)}")
         tip = (str(data.get("sha") or "") or None) if isinstance(data, dict) else None
         if tip not in by_sha:
             gaps.append("the target's own commit was not among those read"
