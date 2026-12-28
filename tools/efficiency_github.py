@@ -19,6 +19,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.parse
 
 OWNER, NAME = "acme", "widgets"
 REPO = f"{OWNER}/{NAME}"
@@ -127,7 +128,7 @@ class World:
         self.calls: collections.Counter = collections.Counter()
         self.writes: list[str] = []
         self.unknown: list[str] = []
-        self.shown = 0                         # answers that held the open pull request itself
+        self.shown = 0                         # answers sent that held the open pull request
         self.ids = 100
         self.updated = self.opened
 
@@ -281,16 +282,37 @@ def _one_review(world: World, number: str) -> dict:
     raise Refused(404, "Not Found")
 
 
-def _pulls(world: World, query: str) -> list[dict]:
-    head = re.search(r"head=([^&]+)", query)
-    wrong_head = head is not None and BRANCH not in head.group(1)
-    shown = world.is_open and "state=closed" not in query and not wrong_head
-    return [_pull(world)] if shown else []
+def _pulls(world: World, asked: dict) -> list[dict]:
+    shown = (world.is_open and asked.get("state", "open") != "closed"
+             and asked.get("head", f"{OWNER}:{BRANCH}") == f"{OWNER}:{BRANCH}")
+    return [world.pull()] if shown else []
 
 
-def _pull(world: World, _query: str = "") -> dict:
-    world.shown += world.is_open
-    return world.pull()
+# What a query may ask for, by the end of its path. Anything else has no answer here: one that
+# ignored it would show what GitHub does not.
+PAGING = {"per_page": r"[1-9]\d?|100", "page": r"[1-9]\d*"}
+SELECTS = {"/pulls": {"state": "open|closed|all", "head": ".+", "direction": "asc|desc",
+                      "sort": "created|updated|popularity|long-running"}}
+
+
+def asked_for(path: str, query: str) -> dict:
+    """The query's values by name."""
+    known = {**PAGING, **SELECTS.get("/" + path.rsplit("/", 1)[-1], {}),
+             **({"recursive": "1"} if "/git/trees/" in path else {})}
+    asked = dict(urllib.parse.parse_qsl(query, keep_blank_values=True))
+    if any(name not in known or not re.fullmatch(known[name], value) for name, value in asked.items()):
+        raise LookupError(path)
+    return asked
+
+
+def paged(answer, asked: dict):
+    """The page that was asked for, of an answer that is a list or holds one."""
+    size = int(asked.get("per_page", 30))
+    start = (int(asked.get("page", 1)) - 1) * size
+    if isinstance(answer, list):
+        return answer[start:start + size]
+    return {name: held[start:start + size] if name in ("check_runs", "statuses") else held
+            for name, held in answer.items()}
 
 
 READS = [(re.compile(pattern + r"\Z"), answer) for pattern, answer in (
@@ -299,7 +321,7 @@ READS = [(re.compile(pattern + r"\Z"), answer) for pattern, answer in (
         "archived": False, "owner": {"login": OWNER, "type": "User"},
         "permissions": {"admin": False, "push": True, "pull": True}}),
     (r"/repos/acme/widgets/pulls", _pulls),
-    (r"/repos/acme/widgets/pulls/7", _pull),
+    (r"/repos/acme/widgets/pulls/7", lambda w, q: w.pull()),
     (r"/repos/acme/widgets/pulls/7/reviews", lambda w, q: w.reviews),
     (r"/repos/acme/widgets/pulls/7/reviews/(\d+)", lambda w, q, n: _one_review(w, n)),
     (r"/repos/acme/widgets/pulls/7/comments", lambda w, q: []),
@@ -383,19 +405,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                                    f"{tarball.group(1)}")
         else:
             self.login()
+            asked = asked_for(path, query)
             for pattern, reader in READS:
                 found = pattern.match(path)
                 if found:
-                    answer = reader(world, query, *found.groups())
+                    answer = paged(reader(world, asked, *found.groups()), asked)
                     break
             else:
                 if not ABSENT.fullmatch(path):
                     raise LookupError(path)
                 raise Refused(404, "Not Found")
             etag = f'W/"{hashlib.sha256(json.dumps(answer, sort_keys=True).encode()).hexdigest()}"'
-            if self.headers.get("If-None-Match") == etag:
-                return self.counted(304, b"", ETag=etag)
-        return self.counted(200, answer, **({"ETag": etag} if etag else {}))
+        if etag and self.headers.get("If-None-Match") == etag:
+            self.counted(304, b"", ETag=etag)
+        else:
+            self.counted(200, answer, **({"ETag": etag} if etag else {}))
+        if answer and re.fullmatch(rf"/repos/{REPO}/pulls(/{PR})?", path):
+            world.shown += world.is_open
 
     def write(self, method: str, path: str, body: dict) -> None:
         world, login = self.server.world, self.login()

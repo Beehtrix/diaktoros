@@ -197,13 +197,16 @@ class Measuring(StandIn):
                 *((f"a sweep that asks only for {asked}", {"watchdog": (
                     '/pulls")\ncall("reader", REPO + "/pulls"',
                     f'{asked}")\ncall("reader", REPO + "{asked}"')}, "never read the pull request")
-                  for asked in ("/pulls/7/reviews", "/pulls?state=closed")),
+                  for asked in ("/pulls/7/reviews", "/pulls?state=closed", "/pulls?per_page=1&page=2",
+                                "/pulls?head=owner:another")),
                 ("a sweep that complains", {"watchdog": (
                     "etag=etag)", 'etag=etag)\nif json.loads(body):\n    print("stuck")')},
                  "the watchdog reported a problem: stuck"),
                 ("a crash", {"gate_reviewer": ("model()", "raise SystemExit(3)")}, "exited 3"),
                 ("a request with no answer", {"watchdog": ("etag=etag)", 'etag=etag)\ncall("reader", "/new")')},
                  "GET /new"),
+                ("a query with no answer", {"watchdog": ("etag=etag)",
+                    'etag=etag)\ncall("reader", REPO + "/pulls?base=main")')}, "/pulls?base=main"),
                 ("another host", {"watchdog": ("etag=etag)", '''etag=etag)
 try:
     call("reader", "/x", host="https://example.com")
@@ -378,6 +381,25 @@ class ScriptedGitHub(unittest.TestCase):
         self.assertEqual([(file["filename"], file["status"], file["additions"]) for file in files],
                          [("greeting.py", "added", 2)])
         self.assertTrue(files[0]["patch"].startswith("@@"))
+
+    def test_a_listing_is_given_by_the_page_and_only_as_it_was_asked_for(self):
+        self.world.open("fixer")
+        for number in range(31):
+            self.world.comment("fixer", {"body": str(number)}, github.PR)
+        head = self.world.repo.sha(github.BRANCH)
+        for path, held in (("/issues/7/comments", 30), ("/issues/7/comments?per_page=100", 31),
+                           ("/issues/7/comments?page=2", 1), ("/issues/7/comments?per_page=10&page=5", 0),
+                           ("/pulls", 1), ("/pulls?page=2", 0), ("/pulls?state=all&head=acme:add-greeting", 1),
+                           ("/pulls?state=closed", 0), ("/pulls?head=acme:add", 0),
+                           (f"/commits/{head}/check-runs", 1), (f"/commits/{head}/check-runs?page=2", 0)):
+            answer = json.loads(self.ask("/repos/acme/widgets" + path)[1])
+            with self.subTest(path):
+                self.assertEqual(len(answer if isinstance(answer, list) else answer["check_runs"]), held)
+        self.assertEqual((self.world.shown, self.world.unknown), (2, []))      # the two that held it
+        for query in ("per_page=101", "page=0", "state=merged", "base=main", "state="):
+            with self.subTest(query):
+                self.assertEqual(self.ask("/repos/acme/widgets/pulls?" + query)[0], 404)
+                self.assertIn(query, self.world.unknown.pop())
 
     def test_only_a_token_of_the_loop_is_answered_and_an_unknown_read_is_kept(self):
         self.assertEqual(self.ask("/user", login="stranger")[0], 401)
