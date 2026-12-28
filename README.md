@@ -112,7 +112,7 @@ A separate setting, `main_flake_rerun`, does the same for the default branch whe
 
 ## Install a full loop
 
-A full loop also needs Hermes **>=1.1.0**, your own HTTPS-reachable Hermes gateway, a repository whose hooks you can administer, separate reviewer and fixer Hermes profiles, and three distinct GitHub accounts or [GitHub Apps](docs/github-apps.md): reader, reviewer and fixer. Native macOS is an [explicit opt-in](docs/native-macos.md), off by default. [Getting started](docs/getting-started.md#prepare-the-host-and-identities) lists every prerequisite; [Accounts](docs/accounts.md) says which token each role needs.
+A full loop also needs Hermes **>=1.1.0**, your own HTTPS-reachable Hermes gateway, a repository whose hooks you can administer, separate reviewer and fixer Hermes profiles, and three distinct GitHub accounts or [GitHub Apps](docs/github-apps.md): reader, reviewer and fixer. Native macOS is an experiment that does [not work on Hermes 1.1 or newer yet](docs/native-macos.md). [Getting started](docs/getting-started.md#prepare-the-host-and-identities) lists every prerequisite; [Accounts](docs/accounts.md) says which token each role needs.
 
 ```bash
 hermes dk setup --repo "<owner>/<repository>"

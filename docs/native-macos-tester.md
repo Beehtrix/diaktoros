@@ -119,13 +119,13 @@ This stage needs `rustup` on PATH; check `rustup --version` first. The preparer
 does not install rustup globally. Install the CI-pinned uv in the test venv:
 
 ```sh
-python -m pip install uv==0.13.5
+python -m pip install uv==0.12.19
 python tests/native_tester.py prepare-hermes --output "$HOME/diaktoros-native-evidence/hermes-preparation-01"
 python tests/native_tester.py hermes --prepared "$HOME/diaktoros-native-evidence/hermes-preparation-01/result.json" --output "$HOME/diaktoros-native-evidence/hermes-turn-01"
 ```
 
 Preparation downloads Hermes at commit
-`064c0c9df2d1df27a813b5978bcd11fd757dcb2d`, its locked Python/dependencies, a
+`be5e9f72c6681af9dfb75bf480f08844f1499949`, its locked Python/dependencies, a
 dedicated Rust 1.85.1 toolchain and the memchr 2.7.4 vendor fixture. It selects
 the installed Apple SDK and compiles the trusted fork/exec adapter. Downloads,
 toolchains, caches and the venv live inside the new preparation directory; the

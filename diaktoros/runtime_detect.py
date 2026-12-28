@@ -489,6 +489,39 @@ def venv_missing(venv: Path) -> list[str]:
     return [n for n in ("bin/python", "bin/hermes") if not (venv / n).exists()]
 
 
+def _in_head(source: Path, name: str):
+    """``git ls-tree`` of ``name`` in ``source``'s committed HEAD, as the snapshot reads it."""
+    import subprocess
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_NO_REPLACE_OBJECTS": "1",
+           "GIT_OPTIONAL_LOCKS": "0"}
+    return subprocess.run(["/usr/bin/git", "-C", str(source), "ls-tree", "-z", "--full-tree",
+                           "HEAD", "--", name], capture_output=True, env=env, timeout=15)
+
+
+NATIVE_GATEWAY = ("native macOS turns do not work on this Hermes: 1.1 and newer run a turn in a gateway "
+                  "process, which the macOS sandbox does not allow (#3522)")
+
+
+def native_hermes_problem(source: Path) -> str:
+    """Why no native macOS turn can run on the Hermes committed at ``source``; ``""`` when one can,
+    or when Git cannot read it, which is another check's to say. Asked of the code and not of the
+    version: a checkout without tags has none."""
+    import subprocess
+    try:
+        found = _in_head(source, "hermes_cli/gateway_agent.py")
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return NATIVE_GATEWAY if found.returncode == 0 and found.stdout else ""
+
+
+def native_fix(key: str, why: str) -> str:
+    """What to do about one of ``native_problems``."""
+    if why == NATIVE_GATEWAY:
+        return "run Diaktoros on Linux until #3522 is fixed"
+    return f"choose a dedicated {key} path with `hermes dk setup --{key} PATH`"
+
+
 def source_head_problem(source: Path) -> str:
     """Why a turn's source snapshot of ``source`` would lack ``run_agent.py``; ``""`` when fine.
 
@@ -499,13 +532,8 @@ def source_head_problem(source: Path) -> str:
     environment and binary the snapshot uses.
     """
     import subprocess
-    env = {"PATH": "/usr/bin:/bin", "HOME": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
-           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_NO_REPLACE_OBJECTS": "1",
-           "GIT_OPTIONAL_LOCKS": "0"}
     try:
-        result = subprocess.run(["/usr/bin/git", "-C", str(source), "ls-tree", "-z",
-                                 "--full-tree", "HEAD", "--", "run_agent.py"],
-                                capture_output=True, env=env, timeout=15)
+        result = _in_head(source, "run_agent.py")
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"Git could not read it ({type(exc).__name__})"
     if result.returncode != 0:
@@ -550,6 +578,8 @@ def native_problems(settings: dict) -> dict[str, str]:
         if not value:
             continue
         why = native_root_problem(value)
+        if not why and key == "source":
+            why = native_hermes_problem(Path(value))
         if why:
             out[key] = why
     for key, names in (("venv", ("python", "hermes")), ("rust", ("cargo", "rustc"))):

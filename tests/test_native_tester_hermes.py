@@ -97,7 +97,7 @@ class PreparedHermesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory).resolve()/'preparation'
             def step(name, argv, output, **kwargs):
-                (output/(name+'.log')).write_text('uv 0.13.5\n' if name == 'uv_version' else 'failed\n')
+                (output/(name+'.log')).write_text('uv 0.12.19\n' if name == 'uv_version' else 'failed\n')
                 return {'name':name, 'log':name+'.log', 'status':'passed' if name == 'uv_version' else 'failed'}
             with mock.patch.object(preparation, 'preflight', return_value={'passed':True}), \
                     mock.patch.object(preparation.shutil, 'which', side_effect=lambda name:'/fixture/'+name), \
