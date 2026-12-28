@@ -260,31 +260,35 @@ class Probe(unittest.TestCase):
 import sqlite3, threading
 def beat():
     con = sqlite3.connect(":memory:")
-    con.execute("SELECT 1")
+    con.execute("SELECT 'a' AS a")
     for _ in range(2):
         stop.wait(0.01)
-        con.execute("SELECT 2")
-        con.execute("SELECT 3")
+        con.execute("SELECT 'b' AS b")
+        con.execute("SELECT 'c' AS c")
     done.set()
 stop, done = threading.Event(), threading.Event()
 threading.Thread(target=beat).start()
 done.wait()
 stop.wait(0.01)
-sqlite3.connect(":memory:").execute("SELECT 4")
+sqlite3.connect(":memory:").execute("SELECT 'd' AS d")
 ''')
-        beat = [["watchdog", "beat", "", True], ["watchdog", "sql", "SELECT 2", True],
-                ["watchdog", "sql", "SELECT 3", True]]
-        self.assertEqual(log, [["watchdog", "sql", "SELECT 1", False], *beat, *beat,
-                               ["watchdog", "sql", "SELECT 4", False]])
+        beat = [["watchdog", "beat", "", True], ["watchdog", "sql", "SELECT ? AS b", True],
+                ["watchdog", "sql", "SELECT ? AS c", True]]
+        self.assertEqual(log, [["watchdog", "sql", "SELECT ? AS a", False], *beat, *beat,
+                               ["watchdog", "sql", "SELECT ? AS d", False]])
 
-    def test_a_statement_is_logged_without_the_comments_before_it(self):
+    def test_the_same_statement_is_logged_the_same_whatever_its_values(self):
         _, log = self.run_script('''
 import sqlite3
 con = sqlite3.connect(":memory:")
+for value in (1, 1798427382.6628306, "it's", "x" * 500):
+    con.execute("SELECT ? AS a" + " " + ", 1 AS longer_name" * 30, (value,))
 con.execute("-- why it isn't obvious\\n  -- more\\nPRAGMA user_version")
 con.execute("SELECT 1 -- after")
 ''')
-        self.assertEqual([line[2] for line in log], ["PRAGMA user_version", "SELECT 1 -- after"])
+        *same, pragma, after = [line[2] for line in log]
+        self.assertEqual((len(same), len(set(same)), len(same[0])), (4, 1, 400))
+        self.assertEqual((pragma, after), ("PRAGMA user_version", "SELECT ? -- after"))
 
     def test_the_clock_runs_ahead_everywhere_the_date_is_read(self):
         out, _ = self.run_script('''

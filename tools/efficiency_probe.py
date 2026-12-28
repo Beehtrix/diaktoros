@@ -30,6 +30,8 @@ GITHUB = "https://github.com/"
 _THREAD = threading.local()
 # SQLite hands over a statement with the comments written before it.
 COMMENTS = re.compile(r"\A(?:\s*--[^\n]*(?:\n|\Z))+")
+# The values in a statement, which are in it when SQLite hands it over.
+VALUES = re.compile(r"'(?:[^']|'')*'|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b")
 
 
 def program(argv: list) -> str:
@@ -59,13 +61,18 @@ def timed() -> bool:
     return getattr(_THREAD, "timed", False)
 
 
+def shape(sql: str) -> str:
+    """A statement without its comments and values, so the same one reads the same each time. The
+    values go before it is cut: a longer one must not move where the cut falls."""
+    return " ".join(VALUES.sub("?", COMMENTS.sub("", sql)).split())[:400]
+
+
 def count_queries(out: int) -> None:
     real = sqlite3.connect
 
     def connect(*args, **kwargs):
         connection = real(*args, **kwargs)
-        connection.set_trace_callback(lambda sql: record(
-            out, "sql", " ".join(COMMENTS.sub("", sql).split())[:400]))
+        connection.set_trace_callback(lambda sql: record(out, "sql", shape(sql)))
         return connection
     sqlite3.connect = sqlite3.dbapi2.connect = connect
 

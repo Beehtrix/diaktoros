@@ -416,7 +416,7 @@ The gates, the watchdog, the worker, the sandbox and Hermes are the real ones. G
 | Table set-up statements | `PRAGMA`, `CREATE`, `ALTER`: what a connection runs to prepare the ledger |
 | GitHub calls that spend, that are free | A 304 to an unchanged read is free on the rate limit. Any other answer spends |
 | Git transfers | Fetches and pushes |
-| Statements per timer beat | What one beat of a running turn's timer runs. How many beats there are depends on the machine, so the total is not shown |
+| Statements per timer beat | What one beat of a running turn's timer runs. How many beats there are depends on the machine, so the total is not shown (`--json` has it, under `timer`: the only part that differs when a version is measured twice) |
 
 **A scenario that ends in the wrong state prints no counts.** The reviews, the pushed commit, every other GitHub write, the merge check and the ledger's runs must be exactly what the scenario expects, so a skipped review can't read as a saving. A request the scripted GitHub has no answer for also fails, by name: add the answer to `efficiency_github.py`.
 

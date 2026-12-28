@@ -30,7 +30,6 @@ import io
 import json
 import os
 import pathlib
-import re
 import shutil
 import signal
 import sqlite3
@@ -50,7 +49,6 @@ SWEEP_EVERY = 900               # seconds between sweeps, as the watchdog's cron
 SETTLE_SWEEPS = 6               # sweeps allowed until two in a row cost the same
 TURN_TIMEOUT = 300              # seconds for the work an event starts
 GATES = {"pull_request": "gate_reviewer", "pull_request_review": "gate_fixer"}
-LITERAL = re.compile(r"'(?:[^']|'')*(?:'|$)|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b")
 # A row of the table: its name, then where its number is in a phase's counts.
 ROWS = (("Database queries", ("queries", ("read", "write"))),
         ("  reads", ("queries", ("read",))),
@@ -270,23 +268,28 @@ class Host:
     # -- counting ---------------------------------------------------------------------------
 
     def counts(self) -> dict:
-        """What was counted since the last call, by program."""
+        """What was counted since the last call, by program. Two runs of a version differ in
+        nothing but ``timer``: how often it fires is how long the turns took."""
         queries: dict = collections.defaultdict(collections.Counter)
         lines = self.log.read_text().splitlines() if self.log.exists() else []
         self.log.write_text("")
         statements: collections.Counter = collections.Counter()
         git: dict = collections.defaultdict(collections.Counter)
+        timer: dict = {"beats": 0, "statements": collections.Counter()}
         for program, kind, what, timed in map(json.loads, lines):
             if kind == "beat":
-                queries[program]["beats"] += 1
+                timer["beats"] += 1
+            elif kind == "sql" and timed:
+                timer["statements"][f"{program}: {what}"] += 1
             elif kind == "sql":
-                kind = "timed" if timed else kind_of(what)
+                kind = kind_of(what)
                 queries[program][kind] += 1
-                statements[f"{program} {kind}: {LITERAL.sub('?', what)}"] += 1
+                statements[f"{program} {kind}: {what}"] += 1
             elif kind == "git":
                 git[program][what] += 1
             else:
                 self.world.unknown.append(f"a connection to {what}")
+        timer["statements"] = dict(sorted(timer["statements"].items()))
         with self.world.lock:
             calls, self.world.calls = self.world.calls, collections.Counter()
         requests: dict = collections.defaultdict(lambda: collections.defaultdict(dict))
@@ -298,7 +301,7 @@ class Host:
         return {"queries": {name: dict(sorted(found.items())) for name, found in sorted(queries.items())},
                 "github": {name: dict(found) for name, found in sorted(requests.items())},
                 "git": {name: dict(found) for name, found in sorted(git.items())},
-                "statements": dict(sorted(statements.items()))}
+                "statements": dict(sorted(statements.items())), "timer": timer}
 
 
 def sweep(host: Host, quiet: bool = True) -> dict:
@@ -319,9 +322,10 @@ def steady_sweep(host: Host, quiet: bool = True) -> dict:
     before = None
     for _ in range(SETTLE_SWEEPS):
         now = sweep(host, quiet)
-        if now == before and not host.said:
+        cost = {section: found for section, found in now.items() if section != "timer"}
+        if cost == before and not host.said:
             return now
-        before = now
+        before = cost
     raise Failed(f"no two sweeps in a row cost the same in {SETTLE_SWEEPS}: {host.said[-600:]}")
 
 
@@ -413,8 +417,9 @@ def total(phases: dict, section: str, kinds: tuple) -> int:
 def per_beat(phases: dict) -> float:
     """Statements each time a timer fires while a turn runs. How often it fires depends on the
     machine, so the total is in no row."""
-    beats = total(phases, "queries", ("beats",))
-    return round(total(phases, "queries", ("timed",)) / beats, 1) if beats else 0
+    beats = sum(phase["timer"]["beats"] for phase in phases.values())
+    ran = sum(sum(phase["timer"]["statements"].values()) for phase in phases.values())
+    return round(ran / beats, 1) if beats else 0
 
 
 def figures(phases: dict) -> dict:
@@ -431,8 +436,7 @@ def details(phases: dict) -> collections.Counter:
                 for kind, number in kinds.items():
                     found[f"{program} {request} ({kind})"] += number
         for statement, number in phase["statements"].items():
-            if statement.split(" ", 2)[1] != "timed:":
-                found[statement] += number
+            found[statement] += number
     return found
 
 
