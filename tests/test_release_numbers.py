@@ -171,6 +171,17 @@ Counted from 2026-11-24 00:00 UTC to 2026-12-01 00:00 UTC.
         self.assertNotIn("challenged", text)
         self.assertIn("| Issues resolved | **0** |", text)     # read, and there were none
 
+    def test_a_review_after_the_range_does_not_change_what_was_a_disagreement_in_it(self):
+        # #3617: drafted again later, the same range must say the same thing.
+        self.h.pull(1, "a", author="maint")
+        led = Ledger(self.db)
+        led.review(1, "a", "APPROVED", T0 + 5)
+        led.shadow(1, "a", "REQUEST_CHANGES", T0 + 6)
+        before = self.facts()["numbers"]
+        self.assertEqual(before["shadow"], {"total": 1, "disagreed": 1})
+        led.review(1, "a", "CHANGES_REQUESTED", T1 + 5)
+        self.assertEqual(self.facts()["numbers"], before)
+
     def test_an_issue_the_last_merge_closed_is_this_releases_and_the_first_ones_is_not(self):
         self.h.pull(1, "a")
         self.h.issue(50, "2026-11-24T00:00:02Z", 9)      # closed by the last release's own merge
@@ -228,12 +239,18 @@ Counted from 2026-11-24 00:00 UTC to 2026-12-01 00:00 UTC.
         led.review(1, "a", "APPROVED", T0 + 5)
         with led.open() as con:
             con.execute("DROP TABLE rulings")
+        column = self.db.with_name("column")            # a table without a column read (#3618)
+        led = Ledger(column)
+        led.review(1, "a", "APPROVED", T0 + 5)
+        with led.open() as con:
+            con.execute("ALTER TABLE shadow_reviews DROP COLUMN verdict")
         torn = self.db.with_name("torn")
         torn.write_bytes(b"not a database" * 100)
         for db, why in ((None, "no run ledger"), (self.db, "no run ledger"),
                         (late, "the run ledger starts at 2026-11-24T00:00:01Z, after the range does"),
                         (empty, "the run ledger has no run of this repository"),
-                        (older, "the run ledger could not be read (LookupError)"),
+                        (older, "the run ledger could not be read (OperationalError)"),
+                        (column, "the run ledger could not be read (OperationalError)"),
                         (torn, "the run ledger could not be read (DatabaseError)")):
             with self.subTest(why):
                 data = release_notes.collect(LOOP, None, TAG, None, self.h.get)
