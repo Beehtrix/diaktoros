@@ -346,7 +346,16 @@ _CREDENTIAL_SUFFIXES = frozenset({'.pem', '.pat', '.p12', '.pfx', '.key', '.jks'
 _PRIVATE_KEY_NAME = re.compile(r'(?:^|[^a-z0-9])id_(?:rsa|ed25519|ecdsa|dsa)(?:$|[^a-z0-9])')
 _WORD = re.compile(r'[A-Za-z0-9]+')
 _CAMEL = re.compile(r'(?<=[a-z0-9])(?=[A-Z])')
-_MAX_BLOB = 2 * 1024 * 1024
+# The copy of Hermes each turn runs (``_safe_code_snapshot``). The limits stop a wrong or runaway
+# source from filling the disk; they do not say how big Hermes may be, and are well past it: a
+# source over one stops every turn on the host (#3512). At 94 MiB and 8,600 files in 2026-12, and
+# growing about 12 MiB a month. ``doctor`` warns from ``SOURCE_NEAR`` of any of them.
+MAX_SOURCE_BYTES = 512 * 1024 * 1024
+MAX_SOURCE_FILES = 100_000
+MAX_SOURCE_LISTING = 64 * 1024 * 1024
+SOURCE_NEAR = 0.75
+# One file of it. Every file up to this size is searched for credentials, so the two are one limit.
+_MAX_BLOB = 16 * 1024 * 1024
 
 
 def _words(part: str) -> list[str]:
@@ -475,9 +484,9 @@ def _source_git_command(source_fd: int) -> list[str]:
             str(source_fd)]
 
 
-def _export_committed_source(source_fd: int, destination: Path,
-                             skipped: list | None = None) -> None:
-    """Keep the repository directory pinned while Git reads the committed tree."""
+def _source_git(source_fd: int):
+    """``git(*args, limit=)`` in the repository directory ``source_fd`` keeps pinned: its output,
+    refused past ``limit`` bytes."""
     env = {'PATH': '/usr/bin:/bin', 'HOME': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
            'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_NO_REPLACE_OBJECTS': '1',
            'GIT_OPTIONAL_LOCKS': '0'}
@@ -492,7 +501,8 @@ def _export_committed_source(source_fd: int, destination: Path,
             assert process.stdout is not None
             data = process.stdout.read(limit + 1)
             if len(data) > limit:
-                raise TurnDenied('source snapshot exceeds bounds')
+                raise TurnDenied(f'the Hermes source is over a limit: git {args[0]} gave more '
+                                 f'than {limit:,} bytes')
             if process.wait(timeout=15) != 0:
                 raise TurnDenied('source must be a committed Git snapshot')
             return data
@@ -505,22 +515,30 @@ def _export_committed_source(source_fd: int, destination: Path,
                 process.wait()
                 if process.stdout is not None:
                     process.stdout.close()
+    return git
 
+
+def _source_tree(git) -> tuple:
+    """``(hash, listing)`` of the committed source: its hash function and ``ls-tree``'s output."""
     try:
         format_name = git('rev-parse', '--show-object-format', limit=32).strip()
         if format_name not in (b'sha1', b'sha256'):
             raise TurnDenied('unsupported source object format')
         digest = hashlib.sha256 if format_name == b'sha256' else hashlib.sha1
-        width = 64 if format_name == b'sha256' else 40
+        width = digest().digest_size * 2
         commit = git('rev-parse', '--verify', 'HEAD^{commit}', limit=128).strip().decode('ascii')
         if not re.fullmatch('[0-9a-f]{' + str(width) + '}', commit):
             raise TurnDenied('invalid source commit')
-        tree = git('ls-tree', '-rz', '-l', '--full-tree', commit, limit=8 * 1024 * 1024)
+        return digest, git('ls-tree', '-rz', '-l', '--full-tree', commit, limit=MAX_SOURCE_LISTING)
     except (ValueError, UnicodeError) as exc:
         raise TurnDenied('invalid source Git metadata') from exc
-    destination.mkdir(mode=0o700)
-    count = total = 0
-    for raw in tree.split(b'\0'):
+
+
+def _source_files(listing: bytes, digest, skipped: list):
+    """``(parts, mode, blob, length)`` of each file a turn gets, in the listing's order. A path or
+    an entry that is not plain source refuses the whole; a gitlink is added to ``skipped``."""
+    width = digest().digest_size * 2
+    for raw in listing.split(b'\0'):
         if not raw:
             continue
         try:
@@ -538,50 +556,67 @@ def _export_committed_source(source_fd: int, destination: Path,
                 for part in parts) or len(name_bytes) > 4096):
             raise TurnDenied('unsafe source path')
         if gitlink:
-            if skipped is not None:
-                skipped.append(name)
+            skipped.append(name)
             continue
         if any(part.startswith('.') or part.casefold() in _EXCLUDED_COMPONENTS for part in parts):
             continue
-        suffix = Path(parts[-1]).suffix.casefold()
-        if suffix not in _ALLOWED_SUFFIXES:
-            continue
-        if _credential_shaped_path(parts):
+        if Path(parts[-1]).suffix.casefold() not in _ALLOWED_SUFFIXES or _credential_shaped_path(parts):
             continue
         if mode not in (b'100644', b'100755') or kind != b'blob':
             raise TurnDenied('source contains nonregular file')
         if not re.fullmatch(b'[0-9a-f]{' + str(width).encode() + b'}', blob) or length < 0:
             raise TurnDenied('invalid source blob')
+        yield parts, mode, blob.decode('ascii'), length
+
+
+def _source_use(count: int, total: int, largest: int, listing: int) -> tuple:
+    """``(what, used, most)`` for each limit of the copy: the one list the copy refuses by and
+    ``doctor`` warns by."""
+    return (('files', count, MAX_SOURCE_FILES), ('bytes', total, MAX_SOURCE_BYTES),
+            ('bytes in one file', largest, _MAX_BLOB),
+            ('bytes of file list', listing, MAX_SOURCE_LISTING))
+
+
+def source_room(source: Path) -> list[tuple[str, int, int]]:
+    """``_source_use`` of the committed Hermes at ``source``, for ``doctor``: nothing is copied or
+    refused for its size. Raises ``TurnDenied`` for a source no turn could use."""
+    try:
+        source_fd = os.open(Path(source).absolute(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise TurnDenied('invalid source') from exc
+    try:
+        digest, listing = _source_tree(_source_git(source_fd))
+    finally:
+        os.close(source_fd)
+    sizes = [length for *_, length in _source_files(listing, digest, [])]
+    return list(_source_use(len(sizes), sum(sizes), max(sizes, default=0), len(listing)))
+
+
+def _export_committed_source(source_fd: int, destination: Path,
+                             skipped: list | None = None) -> None:
+    """Keep the repository directory pinned while Git reads the committed tree."""
+    git = _source_git(source_fd)
+    digest, listing = _source_tree(git)
+    destination.mkdir(mode=0o700)
+    count = total = 0
+    for parts, mode, blob, length in _source_files(listing, digest,
+                                                   [] if skipped is None else skipped):
         count += 1
         total += length
-        if count > 20000 or length > 2 * 1024 * 1024 or total > 100 * 1024 * 1024:
-            raise TurnDenied('source snapshot exceeds bounds')
-        data = git('cat-file', 'blob', blob.decode('ascii'), limit=length)
+        for what, used, most in _source_use(count, total, length, 0):
+            if used > most:
+                raise TurnDenied(f'the Hermes source is over the limit of {most:,} {what} a turn '
+                                 'copies; `hermes dk doctor` shows its size')
+        data = git('cat-file', 'blob', blob, limit=length)
         if (len(data) != length or
-                digest(b'blob ' + str(length).encode() + b'\0' + data).hexdigest().encode() != blob):
+                digest(b'blob ' + str(length).encode() + b'\0' + data).hexdigest() != blob):
             raise TurnDenied('source blob hash mismatch')
         # A committed `notes.md` holding a token passes every name rule there is, so the content of
         # documentation and data is checked too (never of code or templates -- see above).
-        if suffix in _CONTENT_SUFFIXES and _credential_shaped_text(data):
+        if (Path(parts[-1]).suffix.casefold() in _CONTENT_SUFFIXES
+                and _credential_shaped_text(data)):
             continue
-        # Resolve each destination component relative to pinned directory fds.
-        # A swapped symlink can never redirect a write outside this snapshot.
-        with ExitStack() as stack:
-            directory = os.open(destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            stack.callback(os.close, directory)
-            for part in parts[:-1]:
-                try:
-                    os.mkdir(part, mode=0o700, dir_fd=directory)
-                except FileExistsError:
-                    pass
-                directory = os.open(part,
-                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                    dir_fd=directory)
-                stack.callback(os.close, directory)
-            fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                         0o700 if mode == b'100755' else 0o600, dir_fd=directory)
-            with os.fdopen(fd, 'wb') as out:
-                out.write(data)
+        _write_source_file(destination, parts, mode, data)
     if not (destination / 'run_agent.py').is_file():
         raise TurnDenied('source snapshot lacks Hermes')
     client = destination / 'diaktoros'
@@ -589,6 +624,26 @@ def _export_committed_source(source_fd: int, destination: Path,
     (client / '__init__.py').touch()
     for name in ('broker_client.py', 'wire.py', 'envnames.py', 'inference_proxy.py'):
         shutil.copyfile(Path(__file__).with_name(name), client / name)
+
+
+def _write_source_file(destination: Path, parts: list, mode: bytes, data: bytes) -> None:
+    """Write one file of the copy, resolving each destination component relative to pinned
+    directory fds: a swapped symlink can never redirect a write outside this snapshot."""
+    with ExitStack() as stack:
+        directory = os.open(destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, directory)
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, mode=0o700, dir_fd=directory)
+            except FileExistsError:
+                pass
+            directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                dir_fd=directory)
+            stack.callback(os.close, directory)
+        fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o700 if mode == b'100755' else 0o600, dir_fd=directory)
+        with os.fdopen(fd, 'wb') as out:
+            out.write(data)
 
 
 # Each role is told only about its own broker command. Advertising another role's command would
