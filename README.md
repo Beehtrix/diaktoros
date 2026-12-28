@@ -95,7 +95,7 @@ Nothing here runs until you arm a loop. `hermes dk show --loop ID` lists every s
 **Reruns CI, with a maintainer's token (on by default).** When every failed required check on a loop PR stopped before any test ran (it got no runner, or failed in a setup step such as a checkout), the watchdog asks GitHub to rerun it instead of sending the PR to the fixer.
 
 - **Whose token:** the first login in the loop's `maintainers` that the loop holds a token for. Never the reviewer's, the fixer's or another seat's. With no such token nothing is rerun, and the PR waits for a person.
-- **Which jobs:** only at the PR's current head, and once for each workflow run. Usually it's the one job that failed in setup. When a run has several, or has one that was cancelled or can't be read, GitHub is asked to rerun all of that run's failed jobs, optional ones included.
+- **Which jobs:** only at the PR's current head, and once for each workflow run. Usually it's the one job that failed in setup. When a run has several, or has one that was cancelled or can't be read, GitHub is asked to rerun all of that run's failed jobs, optional ones included. Either way, GitHub also reruns the jobs that need a rerun job (`needs:` in the workflow), even ones that didn't fail.
 - **To turn it off:** `hermes dk set --loop ID --pr-infra-rerun off`.
 
 A separate setting, `main_flake_rerun`, does the same for the default branch when a failure looks like a flake. It is off until you turn it on. [Infrastructure failures on a PR](docs/operations.md#infrastructure-failures-on-a-pr) has the details.

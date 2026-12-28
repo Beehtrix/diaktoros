@@ -8,9 +8,12 @@ description: >-
   cron job, calls the GitHub API with repo-scope tokens you provide (kept by Hermes as this plugin's one
   declared secret, or in files you made), deletes local review artifacts for merged or closed PRs,
   and, on by default, reruns a loop PR's failed CI jobs once per workflow run when every failed
-  required check stopped before any test ran, with the token of the first maintainer listed on the
-  loop that you gave one for, never a seat's (`hermes dk set --loop ID --pr-infra-rerun off` turns it off), and — only when a loop is given an observer feed — posts
-  short read-only notices about that loop's transitions to the chat the feed names. Its optional
+  required check stopped before any test ran: usually the one job, otherwise all of that run's
+  failed jobs, optional ones included, and either way the jobs that need a rerun job, even ones
+  that did not fail. It uses the token of the first maintainer listed on the loop that you gave
+  one for, never a seat's (`hermes dk set --loop ID --pr-infra-rerun off` turns it off).
+  Only when a loop is given an observer feed, it posts short read-only notices about that
+  loop's transitions to the chat the feed names. Its optional
   Desktop page re-arms a failed run the CLI's retry would re-arm: same checks, the loop's own
   ledger only, and never a GitHub read for Retry. Confirmed Desktop pause/resume reads and
   toggles GitHub webhooks through the same host operation and admin-token resolution as arm;
