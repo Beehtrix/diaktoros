@@ -49,9 +49,14 @@ def _save(login: str, file: str) -> int:
     held = _given(login, file)
     if held is None:
         return 2
-    account, error = gh.fetch({"read_token": login, "tokens": {login: str(held)}}, "/user",
-                              login=login)
-    whose = str(account.get("login") or "") if isinstance(account, dict) else ""
+    loop, error = {"read_token": login, "tokens": {login: str(held)}}, None
+
+    def read(path: str):
+        nonlocal error
+        answer, error = gh.fetch(loop, path, login=login)
+        return answer
+    account = gh.principal(loop, login, fetch=read)
+    whose = str((account or {}).get("login") or "")
     if error or util.login_key(whose) != util.login_key(login):
         print(f"refused: that token is {whose}'s, not {login}'s; nothing changed" if whose else
               f"refused: GitHub did not say whose token that is ({gh.failure_reason(error)}); "
