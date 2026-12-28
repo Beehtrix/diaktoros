@@ -22,7 +22,8 @@ from unittest import mock
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import _kept_tokens  # noqa: E402
-from diaktoros import broker, config, doctor, gh, onboarding, safe_push, selftest, token_store  # noqa: E402
+from diaktoros import (broker, config, doctor, gh, onboarding, onboarding_record, safe_push, selftest,  # noqa: E402
+                       token_store)
 from diaktoros.cli import token_command  # noqa: E402
 from diaktoros.config import blocks, credentials, loop_checks  # noqa: E402
 from diaktoros.doctor import identity_checks  # noqa: E402
@@ -191,6 +192,9 @@ class Checks(Case):
         token_store.remove("rev-bot")
         with self.assertRaises(onboarding.CredentialUnreadable):
             onboarding._credential_hashes(loop)
+
+    def test_the_onboarding_record_blanks_out_the_tokens_hermes_keeps(self):
+        self.assertEqual(sorted(onboarding_record._secrets(LOOP, {})), sorted([REV, FIX]))
 
     def test_a_restore_names_a_login_whose_token_this_host_does_not_keep(self):
         self.assertEqual(backup.missing_tokens({"tokens": {"one": {"rev-bot": "hermes", "gone": "hermes"}}}),
