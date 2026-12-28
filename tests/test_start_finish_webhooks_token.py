@@ -8,6 +8,7 @@ mapping nor a token of this run's is left when it does not.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import argparse
+import contextlib
 import io
 import json
 import pathlib
@@ -20,8 +21,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import _kept_tokens  # noqa: E402
 import test_start_finish_webhooks_loop as base  # noqa: E402
 from diaktoros import config, gate, selftest, token_store  # noqa: E402
+from diaktoros.config import install_marker  # noqa: E402
 from diaktoros.trusted_fetch import FetchDenied  # noqa: E402
-from diaktoros.cli import setup_command, start_command  # noqa: E402
+from diaktoros.cli import setup_command, start_command, token_command  # noqa: E402
 from diaktoros.cli import start_finish_webhooks as hooks  # noqa: E402
 from diaktoros.cli import start_finish_webhooks_admin as admins  # noqa: E402
 from diaktoros.cli import start_finish_webhooks_undo as undo  # noqa: E402
@@ -166,6 +168,56 @@ class Token(base.World):
         self.assertEqual(code, 1, out)
         self.assertEqual(self.file.read_bytes(), self.shown)
         self.assertEqual(self.kept(), SECRET)
+
+    def other_loop(self, tokens: dict) -> pathlib.Path:
+        """Another loop on this host, as a command run meanwhile would leave it."""
+        at = self.file.with_name("other.json")
+        at.write_text(json.dumps({**json.loads(self.shown), "id": "other", "repo": "acme/other",
+                                  "tokens": {**json.loads(self.shown)["tokens"], **tokens}}))
+        return at
+
+    def test_a_token_another_loop_uses_by_then_is_left_for_it_and_named(self):   # review of #3520, F1
+        self.set_world(ping=401)
+        self.other_loop({"Boss": "hermes"})
+        code, out = self.move(self.ask())
+        self.assertEqual(code, 1, out)
+        self.assertIn("Hermes still keeps the token this run saved for boss: other uses it now, so "
+                      "leave it", out)
+        self.assertEqual(self.kept(), SECRET)
+        self.assertEqual(self.file.read_bytes(), self.shown, "this loop is as it was all the same")
+
+    def test_another_loop_that_does_not_use_it_does_not_keep_it(self):
+        self.set_world(ping=401)
+        self.other_loop({"boss": str(self.theirs)})        # that account, but from its own file
+        code, out = self.move(self.ask())
+        self.assertEqual((code, self.kept()), (1, None), out)
+        self.assertIn(UNDONE, out)
+
+    def test_a_token_whose_use_cannot_be_told_is_left_and_named(self):
+        for why, broken in (("other.json", contextlib.nullcontext()), ("another command is changing loops",
+                mock.patch.object(install_marker, "held", side_effect=install_marker.Busy("lock")))):
+            with self.subTest(why), broken:
+                token_store.save("boss", SECRET)
+                other = self.file.with_name("other.json")
+                if why == "other.json":
+                    other.write_text("{")
+                self.addCleanup(other.unlink, missing_ok=True)
+                said = token_command.take_back("boss", SECRET)
+                self.assertIn("which loops use it could not be told", said)
+                self.assertIn(why, said)
+                self.assertIn("`hermes dk token --remove boss`", said)
+                self.assertEqual(self.kept(), SECRET)
+
+    def test_no_command_can_map_it_between_the_look_and_the_removal(self):
+        token_store.save("boss", SECRET)
+        seen = []
+        look, delete = config.all_loops, token_store.remove
+        with mock.patch.object(config, "all_loops", side_effect=lambda: (
+                seen.append(install_marker._HELD), look())[1]), \
+                mock.patch.object(token_store, "remove", side_effect=lambda *given: (
+                    seen.append(install_marker._HELD), delete(*given))[1]):
+            self.assertEqual(token_command.take_back("boss", SECRET), "")
+        self.assertEqual((seen, self.kept()), ([1, 1], None))
 
     def test_a_loop_changed_meanwhile_keeps_its_mapping_and_the_token_and_both_are_named(self):
         given = self.ask()

@@ -13,8 +13,8 @@ from __future__ import annotations
 import json
 import shlex
 
-from .. import config, gh, route_rebind, token_store
-from . import as_seen, hooks_made, host_lock
+from .. import config, gh, route_rebind
+from . import as_seen, hooks_made, host_lock, token_command
 from . import start_finish_webhooks_admin as admins
 from . import common as cli_common
 
@@ -163,6 +163,7 @@ def undo(lid: str, seen: bytes, host: str, made: list, admin: str, verb,
 
 
 def _unsaved(saved: tuple | None) -> list[str]:
-    """Delete the token this run had Hermes keep, now that nothing maps it; what stopped that."""
-    wrong = token_store.remove(*saved) if saved else ""
+    """Delete the token this run had Hermes keep, now that this loop does not map it; why it is
+    still there, when it is: another loop may use it by now."""
+    wrong = token_command.take_back(*saved) if saved else ""
     return [wrong] if wrong else []

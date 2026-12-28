@@ -24,7 +24,7 @@ import shlex
 from .. import token_store, try_target, util, wizard_steps
 from ..gate import failures
 from ..trusted_fetch import FetchDenied
-from . import as_seen, start_loop, start_target
+from . import as_seen, start_loop, start_target, token_command
 from .try_output import _line
 
 STEP = wizard_steps.step("review")
@@ -153,6 +153,21 @@ def _started(repo: str, reader: str, reviewer: str, author: str, files: dict,
     return 0
 
 
+def _saved(typed: list[tuple[str, str]]) -> bool:
+    """Have Hermes keep each typed token, all or none: when one cannot be, the ones this run
+    added are deleted again, and any that could not be is named (#3523)."""
+    added = []
+    for login, value in typed:
+        wrong, new = token_store.save(login, value)
+        if wrong:
+            left = [why for one in added if (why := token_command.take_back(*one))]
+            print(f"   {wrong}\nNothing is installed"
+                  + (f". {'. '.join(left)}." if left else ", and no token this run saved is kept."))
+            return False
+        added += [(login, value)] if new else []
+    return True
+
+
 def _confirmed(repo: str, *asked) -> tuple[int, bytes]:
     """``_started``, with the loop's config file as it was throughout: the loop this run read
     back and started, which is the one the next step asks about and the only one it changes
@@ -206,11 +221,8 @@ def offer(args, answers: dict, token: pathlib.Path, redact,
         print(f"   {token_store.will_keep([login for login, _value in typed])}")
     if not _yes("Install it?"):
         return _stop(repo, redact)
-    for login, value in typed:
-        wrong, _added = token_store.save(login, value)
-        if wrong:
-            print(f"   {wrong}\nNothing is installed.")
-            return 2
+    if not _saved(typed):
+        return 2
     argv = ["--no-fixer", "--ingress=sweep", f"--repo={repo}", f"--reviewer={found[1]}",
             f"--reviewer-token={files[found[1]]}", f"--read-token={reader}",
             f"--read-token-file={files[reader]}", f"--review-only={author}", f"--host={host}",

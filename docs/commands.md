@@ -236,7 +236,7 @@ It goes one step at a time, asks only what the step in front of it needs, and of
    account; a file you named is read where it is and never written. The loop is told to
    manage its webhooks with it in the same change as the move. If the move is undone, or
    never lands, so is that, and a token this run saved is deleted; a file of yours, or a token
-   kept before, is left alone. Where the wizard cannot tell whether the loop is using the
+   kept before, is left alone, and so is one another loop has started to use. Where the wizard cannot tell whether the loop is using the
    token it saved, it leaves it and says how to remove it.
 
    Whether an account may write webhooks, not only read them, is found out only when they are
