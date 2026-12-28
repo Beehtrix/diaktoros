@@ -1,7 +1,8 @@
 """``hermes dk release``: a draft of release notes from what merged since a tag (#3154).
 
 Read-only. It prints; it does not tag, publish, comment or post, and has no flag that does.
-GitHub is read as the loop's reader with GET alone, and the ledger is opened read-only.
+GitHub is read as the loop's reader, with GET and one GraphQL query (a POST that writes nothing),
+and the ledger is opened read-only.
 """
 from __future__ import annotations
 
@@ -13,8 +14,8 @@ from .operations import _one_loop
 
 def cmd_release(args) -> int:
     """Print the draft. Exit 2 when the loop can't be decided or ``--since`` names no tag."""
-    from .. import (gh, release_notes, release_notes_public, release_notes_site, release_notes_text,
-                    run_supervisor, selftest)
+    from .. import (gh, release_notes, release_notes_numbers, release_notes_public,
+                    release_notes_site, release_notes_text, run_supervisor, selftest)
     loop = _one_loop(args)
     if loop is None:
         return 2
@@ -23,13 +24,20 @@ def cmd_release(args) -> int:
     def get(path: str):
         return gh.fetch(loop, path, login=reader)        # GET: ``fetch``'s default method
 
+    def query(document: str, variables: dict):
+        found, error = gh.fetch(loop, "/graphql", "POST",
+                                {"query": document, "variables": variables}, reader)
+        return found, redact(error)
+
     redact = selftest.redactor_for(loop)
+    db = run_supervisor.production_ledger()
     try:
-        data = release_notes.collect(loop, run_supervisor.production_ledger(), args.since,
-                                     args.to, get, redact)
+        data = release_notes.collect(loop, db, args.since, args.to, get, redact)
     except release_notes.UnknownTag as exc:
         print(redact(str(exc)))
         return 2
+    if args.format != "site" and not args.announce:      # neither has the section (#3488)
+        release_notes_numbers.add(db, data, query)
     if args.format == "json":
         print(json.dumps(data, indent=2, sort_keys=True))
     elif args.announce:

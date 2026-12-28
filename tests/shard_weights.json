@@ -416,6 +416,7 @@
  "test_release_internal": 0.1,
  "test_release_marks": 0.1,
  "test_release_notes": 0.4,
+ "test_release_numbers": 1.8,
  "test_release_public": 0.1,
  "test_release_range": 0.1,
  "test_release_range_pages": 0.1,
