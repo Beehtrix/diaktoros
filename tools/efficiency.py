@@ -259,8 +259,10 @@ class Host:
     def ledger(self, columns: str) -> list[tuple]:
         """``columns`` of every run; none when there is no ledger, or it does not have them."""
         path = self.home / "state" / "diaktoros-runs.sqlite"
+        if not path.exists():
+            return []
         try:
-            with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as ledger:
+            with contextlib.closing(sqlite3.connect(path)) as ledger:
                 return ledger.execute(f"SELECT {columns} FROM runs").fetchall()
         except sqlite3.Error:
             return []
