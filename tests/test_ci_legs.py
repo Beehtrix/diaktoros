@@ -270,5 +270,54 @@ class PluginGuard(unittest.TestCase):
                 self.assertIn("BLOCKED (fixture block)", output)
 
 
+class InstalledMode(unittest.TestCase):
+    """The installed-mode job's own shell steps, run with a stand-in ``uv`` and ``pip``. Hermes here
+    imports a package of its lock no list names, so only an environment made from the lock runs it."""
+
+    def run_part(self, part: str) -> tuple[list[str], str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = pathlib.Path(tmp).resolve()
+            deps, env = work / "deps", {"PATH": f"{work}/bin:/usr/bin:/bin", "GITHUB_WORKSPACE": str(work),
+                                        "GITHUB_ENV": str(work / "env"), "GITHUB_PATH": str(work / "path")}
+            venv = "mkdir -p .venv/bin && cp '{0}/locked-python' .venv/bin/python".format(work)
+            for name, body in {
+                    "deps/locked_dep_fixture.py": "", "env": "", "path": "",
+                    "bin/python": f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', "bin/pip": "#!/bin/sh\n",
+                    "locked-python": f'#!/bin/sh\nPYTHONPATH="$PYTHONPATH:{deps}" exec "{sys.executable}" "$@"\n',
+                    "bin/uv": f'#!/bin/sh\n[ "$1 $2" = "sync --frozen" ] && [ -f uv.lock ] && {venv}\n',
+                    "hermes/uv.lock": "", "hermes/hermes_cli/__init__.py": "import locked_dep_fixture\n",
+                    **{f"tests/{name}": "import os, sys, hermes_cli\nprint('ran', *sys.argv, "
+                       "os.environ['DIAKTOROS_REQUIRE_HERMES_SOURCE'], os.environ['HERMES_AGENT_SOURCE'])\n"
+                       for name in ("run_tests.py", "leakguard.py")}}.items():
+                (work / name).parent.mkdir(parents=True, exist_ok=True)
+                (work / name).write_text(body)
+                (work / name).chmod(0o755)
+            ran = []
+            for step in steps("installed-mode"):
+                cond = next((ln.split(":", 1)[1].strip() for ln in step if ln.startswith("        if:")), "True")
+                at = next((i for i, ln in enumerate(step) if ln.startswith("        run:")), None)
+                if at is None or "apt_install" in "\n".join(step) or not evaluate(cond, {"matrix.part": part}):
+                    continue
+                script = step[at].split(":", 1)[1].strip()
+                if script == "|":
+                    script = "\n".join(ln[10:] for ln in step[at + 1:] if ln.startswith(" " * 10))
+                done = subprocess.run(["bash", "-e", "-c", script], cwd=work, env=env, text=True,
+                                      stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+                if done.returncode:
+                    return ran, done.stderr
+                ran += [ln.replace(str(work), "") for ln in done.stdout.splitlines()]
+                env.update(ln.split("=", 1) for ln in (work / "env").read_text().splitlines())
+                env["PATH"] = ":".join([*reversed((work / "path").read_text().split()),
+                                        f"{work}/bin:/usr/bin:/bin"])
+            return ran, ""
+
+    def test_every_command_after_the_setup_runs_on_hermes_locked_dependencies(self):
+        for part, command in (("harness", "tests/run_tests.py"), ("resolver", (
+                "tests/leakguard.py discover -v -s tests -p test_gate_shims.py"))):
+            with self.subTest(part):
+                self.assertEqual(self.run_part(part), ([
+                    "installed mode: /hermes/hermes_cli/__init__.py", f"ran {command} 1 /hermes"], ""))
+
+
 if __name__ == "__main__":
     unittest.main()

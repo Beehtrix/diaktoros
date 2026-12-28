@@ -373,7 +373,7 @@ def check_runtime_paths(loop: dict) -> list[Check]:
                                 "upgrade may have moved it)"))
         elif key in native:
             checks.append(Check(f"runtime:{key}", MISMATCH, native[key],
-                                f"choose a dedicated {key} path with `hermes dk setup --{key} PATH`"))
+                                runtime_detect.native_fix(key, native[key])))
         elif key == "source" and (not (p / "run_agent.py").is_file()
                                   or not (p / ".git").exists()):
             # Same requirement as `selftest`: every isolated turn snapshots this directory

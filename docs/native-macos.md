@@ -7,6 +7,12 @@ Linux remains the supported catalog platform. Native macOS execution is a
 The manifest and catalog remain Linux-only until the acceptance requirements in
 [issue #624](https://github.com/coe0718/diaktoros/issues/624) are met.
 
+**It does not work on Hermes 1.1 or newer yet** ([#3522](https://github.com/coe0718/diaktoros/issues/3522)),
+and this plugin needs 1.1.0. Hermes now runs a turn in a gateway process, which the
+macOS sandbox does not allow. A native turn on such a Hermes is refused before it
+starts; `setup`, `doctor` and `selftest` say so too. The native tests run on the last
+pinned Hermes that ran a turn in its own process.
+
 The implementation uses Seatbelt, fixed-capacity APFS images and independent
 process supervision, not a VM or an unsandboxed fallback. It integrates scoped
 broker writes, cancellation, dependency inputs and bounded output. Chat

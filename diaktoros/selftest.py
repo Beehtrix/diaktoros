@@ -430,8 +430,7 @@ def check_native_runtime(report: Report, settings: dict) -> bool:
     from . import runtime_detect
     problems = runtime_detect.native_problems(settings)
     for key, why in problems.items():
-        report.add("runtime", f"runtime:{key}:native", FAIL, why,
-                   f"choose a dedicated {key} path with `hermes dk setup --{key} PATH`")
+        report.add("runtime", f"runtime:{key}:native", FAIL, why, runtime_detect.native_fix(key, why))
     return not problems
 
 
