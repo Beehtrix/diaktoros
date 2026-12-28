@@ -1,60 +1,65 @@
 {
-  "version": "v0.8.0",
-  "headline": "An easier way in. A better way through.",
-  "since": "v0.7.0",
+  "version": "v0.8.1",
+  "headline": "Your tokens, kept by Hermes.",
+  "since": "v0.8.0",
   "released": "2026-12-28",
-  "url": "https://github.com/coe0718/diaktoros/releases/tag/v0.8.0",
-  "notes_url": "https://github.com/coe0718/diaktoros/releases/tag/v0.8.0",
+  "url": "https://github.com/coe0718/diaktoros/releases/tag/v0.8.1",
+  "notes_url": "https://github.com/coe0718/diaktoros/releases/tag/v0.8.1",
   "cards": 4,
   "counts": {
-    "feature": 112,
-    "fix": 149,
-    "docs": 41,
-    "internal": 58
+    "breaking": 1,
+    "feature": 1,
+    "fix": 1,
+    "docs": 1,
+    "internal": 1
   },
   "highlights": [
     {
+      "number": 3520,
+      "url": "https://github.com/coe0718/diaktoros/pull/3520",
+      "title": "Hermes keeps your GitHub tokens.",
+      "note": "A token you type into the setup wizard is kept with Hermes's other secrets, once you agree, and no agent the plugin runs can read it. The new hermes dk token command lists, saves and removes them. Token files you made keep working.",
+      "by": {
+        "login": "coe0718",
+        "who": "maintainer",
+        "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
+      }
+    },
+    {
+      "number": 3516,
+      "url": "https://github.com/coe0718/diaktoros/pull/3516",
+      "title": "Room for Hermes to grow.",
+      "note": "Each turn runs on its own copy of Hermes, and Hermes was close to outgrowing the limit on that copy. The limit is now about five times higher, and doctor warns you long before you reach it.",
+      "by": {
+        "login": "coe0718",
+        "who": "maintainer",
+        "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
+      }
+    },
+    {
+      "number": 3521,
+      "url": "https://github.com/coe0718/diaktoros/pull/3521",
+      "title": "What it does without asking.",
+      "note": "The README now lists what runs by default. That includes rerunning CI jobs that stopped before any test ran: whose token it uses, which jobs run again, and how to turn it off.",
+      "by": {
+        "login": "coe0718",
+        "who": "maintainer",
+        "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
+      }
+    },
+    {
       "number": 2916,
       "url": "https://github.com/coe0718/diaktoros/pull/2916",
-      "title": "Guided setup, start to finish.",
-      "note": "Run hermes dk start and answer a few questions. It checks your host, shows you one real review, then helps you install a loop, add a fixer and turn on webhooks. The Set up page in the Desktop app guides you through the same steps.",
+      "title": "New here? Start with the guided setup.",
+      "note": "It came in v0.8.0, the release before this one. Run hermes dk start and answer a few questions. It checks your host, shows you one real review, then helps you install a loop, add a fixer and turn on webhooks.",
       "by": {
         "login": "coe0718",
         "who": "maintainer",
         "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
-      }
-    },
-    {
-      "number": 2897,
-      "url": "https://github.com/coe0718/diaktoros/pull/2897",
-      "title": "Try one review first.",
-      "note": "Point hermes dk try at any pull request your token can read and get one review from a sandboxed agent, printed in your terminal. It posts nothing to GitHub and installs nothing.",
-      "by": {
-        "login": "coe0718",
-        "who": "maintainer",
-        "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
-      }
-    },
-    {
-      "number": 3400,
-      "url": "https://github.com/coe0718/diaktoros/pull/3400",
-      "title": "Clearer evidence.",
-      "note": "The reviewer can now cite any passing check you have mapped, required or not, and reads the issues that a closing issue names. So it is less likely to block a pull request over something already proved.",
-      "by": {
-        "login": "coe0718",
-        "who": "maintainer",
-        "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
-      }
-    },
-    {
-      "number": 3402,
-      "url": "https://github.com/coe0718/diaktoros/pull/3402",
-      "title": "A way through disagreement.",
-      "note": "When the same finding is still open after two fixes, the pull request goes to your adjudicator. The ruling says whether what is left should block, become an issue, or be dropped. You can change the number or turn it off.",
-      "by": {
-        "login": "coe0718",
-        "who": "maintainer",
-        "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
+      },
+      "more": {
+        "text": "Read the v0.8.0 notes",
+        "url": "https://github.com/coe0718/diaktoros/releases/tag/v0.8.0"
       }
     }
   ],
