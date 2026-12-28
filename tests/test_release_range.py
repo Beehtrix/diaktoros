@@ -13,10 +13,11 @@ import pathlib
 import sys
 import unittest
 from unittest import mock
+from urllib.parse import quote
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from release_fixture import REPO, TAG, History  # noqa: E402
-from diaktoros import release_notes, release_notes_text  # noqa: E402
+from diaktoros import release_notes, release_notes_site, release_notes_text  # noqa: E402
 
 LOOP = {"repo": REPO, "id": "w", "fixers": ["fix-bot"], "reviewers": ["rev-bot"]}
 NO_LEDGER = ("no run ledger: agent work is told from the author and the `agent-authored` label "
@@ -41,6 +42,32 @@ class Reads(unittest.TestCase):
 
     def sha7(self, number: int) -> str:
         return self.h.pulls[number]["merge_commit_sha"][:7]
+
+    def test_a_ref_is_escaped_in_every_path_and_link_and_shown_as_it_is(self):
+        # #3544: a `#` ended the address there, so `v1#rc` asked about `v1` and lost the page.
+        since, to = "v1#rc", "fix/a%20b#2"
+        plain = {quote(since): TAG, quote(to): "main"}
+        self.assertEqual(plain, {"v1%23rc": TAG, "fix/a%2520b%232": "main"})
+        self.h.pull(1, "a")
+
+        def get(path):
+            self.assertNotIn("#", path)
+            for escaped, known in plain.items():
+                path = path.replace(escaped, known)
+            return self.h.get(path)
+        self.h.total = 2                              # a part is missing: the target is asked for
+        data = release_notes.collect(LOOP, None, since, to, get)
+        self.assertEqual((data["since"]["tag"], data["to"]["ref"]), (since, to))
+        for read in (f"/git/ref/tags/{TAG}", f"/releases/tags/{TAG}", "/releases/tags/main",
+                     f"/compare/{TAG}...main?per_page=100&page=1", "/commits/main"):
+            self.assertIn(f"/repos/{REPO}{read}", self.h.asked)
+        data["to"]["sha"] = ""                        # the links name the ref when no commit is known
+        link = f"https://github.com/{REPO}/compare/v1%23rc...fix/a%2520b%232"
+        self.assertIn(link, release_notes_text.announce(data))
+        self.assertEqual(release_notes_site.site(data, get)["notes_url"], link)
+        with mock.patch.object(release_notes_site, "_VERSION", mock.Mock(match=lambda _ref: True)):
+            release_notes_site.site(data, get)
+        self.assertIn(f"/repos/{REPO}/commits/tags/main", self.h.asked)
 
     def test_a_commit_the_closed_list_misses_is_asked_about_whatever_its_subject(self):
         self.h.pull(201, "a: numbered subject")
