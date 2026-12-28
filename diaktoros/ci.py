@@ -7,9 +7,10 @@ refuses an APPROVE while any check at the head has failed (or the state cannot b
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 
-from . import gh
+from . import config, gh
 
 # A check run's conclusions that mean "not green". `neutral` and `skipped` pass, as GitHub's own
 # merge box treats them.
@@ -75,48 +76,103 @@ def _runner_shutdown(loop: dict, run_id) -> bool:
 MERGE_CHECK = "diaktoros/review"
 
 
-def read(loop: dict, head: str) -> CIState | None:
-    """The head's CI state, or None when it cannot be read (a failed or malformed reply).
-
-    Check runs are deduplicated by name, keeping the latest (a re-run replaces a failure).
-    """
-    repo, reader = loop["repo"], loop.get("read_token")
-    latest: dict[str, dict] = {}
+def _check_runs(loop: dict, head: str) -> list[dict] | None:
+    """Every check run at the head but the loop's own check, or None when the view is partial or
+    unreadable: fewer distinct runs in hand than any page's `total_count` said there are (a short
+    page, or one that repeats a run because the listing moved) could hide a failure (#3526)."""
+    found: dict[tuple, dict] = {}
+    most = 0
     for page in range(1, MAX_PAGES + 1):
-        reply = gh.api(loop, f"/repos/{repo}/commits/{head}/check-runs?per_page=100&page={page}",
-                       login=reader)
-        if not isinstance(reply, dict) or not isinstance(reply.get("check_runs"), list):
+        reply = gh.api(loop, f"/repos/{loop['repo']}/commits/{head}/check-runs?per_page=100&page={page}",
+                       login=loop.get("read_token"))
+        batch = reply.get("check_runs") if isinstance(reply, dict) else None
+        if not isinstance(batch, list) or not all(isinstance(run, dict) for run in batch):
             return None
-        for run in reply["check_runs"]:
-            if not isinstance(run, dict):
-                return None
-            name = _name(run.get("name"))
-            if name == MERGE_CHECK:
-                continue
-            if name not in latest or (run.get("id") or 0) > (latest[name].get("id") or 0):
-                latest[name] = run
+        found.update({(run.get("id"), _name(run.get("name"))): run for run in batch})
         # The last page is the one that reaches total_count or, with no usable total_count, a
         # short one. A full page with no count proves nothing, so the next page is read (#2299):
         # a failed run on it must not hide behind a green first page.
         total = reply.get("total_count")
-        if (page * 100 >= total) if type(total) is int else len(reply["check_runs"]) < 100:
+        most = max(most, total) if type(total) is int else most
+        if (page * 100 >= total) if type(total) is int else len(batch) < 100:
             break
     else:
         return None   # more check runs than we read: never call a partial view green
-    statuses = _read_statuses(loop, head)
-    if statuses is None:
+    if len(found) < most:
         return None
+    return [run for (_id, name), run in found.items() if name != MERGE_CHECK]
+
+
+def _rank(run: dict) -> int:
+    """How much a run stands in the way: failed 3, cancelled 2, not finished 1, passed 0."""
+    if run.get("status") != "completed":
+        return 1
+    return 3 if run.get("conclusion") in FAILED_CONCLUSIONS else \
+        2 if run.get("conclusion") in CANCELLED_CONCLUSIONS else 0
+
+
+def _workflow(loop: dict, run: dict, known: dict):
+    """What a later run must share with ``run`` to be a re-run of it: the Actions workflow, one
+    read a check suite (``known``), or, for a check that is not an Actions job, the App that made
+    it. A workflow that can't be read is no other run's, so its failure stands."""
+    suite = (run.get("check_suite") or {}).get("id")
+    if suite not in known:
+        actions = re.search(r"/actions/runs/(\d+)", str(run.get("html_url") or run.get("details_url")))
+        if actions:
+            read = gh.api(loop, f"/repos/{loop['repo']}/actions/runs/{actions[1]}",
+                          login=loop.get("read_token"))
+            flow = read.get("workflow_id") if isinstance(read, dict) else None
+            known[suite] = ("workflow", flow) if flow else ("suite", suite)
+        else:
+            known[suite] = ("app", (run.get("app") or {}).get("id"))
+    return known[suite]
+
+
+def _standing(loop: dict, runs: list[dict], known: dict) -> dict:
+    """The one of a name's ``runs`` that speaks for it. A re-run replaces what it re-ran, in its
+    own check suite or as a later run of the same workflow. A name is only unique within a
+    workflow, so of two workflows' jobs the worse one stands, whichever ran last (#3525). Nothing
+    is read unless an older suite's run is worse than the newest run."""
+    def newest(run: dict) -> int:
+        return run.get("id") or 0
+    suites: dict = {}
+    for run in sorted(runs, key=newest):
+        suites[(run.get("check_suite") or {}).get("id")] = run
+    last = max(runs, key=newest)
+    if all(_rank(run) <= _rank(last) for run in suites.values()):
+        return last
+    flows = {_workflow(loop, run, known): run for run in suites.values()}    # oldest first
+    return max(flows.values(), key=lambda run: (_rank(run), newest(run)))
+
+
+def read(loop: dict, head: str) -> CIState | None:
+    """The head's CI state, or None when it cannot be read (a failed, malformed or partial reply).
+
+    One run speaks for each name (``_standing``). Annotations are read for at most
+    ``MAX_ANNOTATION_READS`` failures, the required checks' first (#3533): a runner that shut down
+    under a required check must not read as the change's failure because optional ones sort first.
+    """
+    runs = _check_runs(loop, head)
+    statuses = None if runs is None else _read_statuses(loop, head)
+    if runs is None or statuses is None:
+        return None
+    named: dict[str, list] = {}
+    for run in runs:
+        named.setdefault(_name(run.get("name")), []).append(run)
+    known: dict = {}
+    latest = {name: _standing(loop, group, known) for name, group in sorted(named.items())}
+    required = set(config.required_checks(loop))
+    asked = sorted((name for name, run in latest.items() if run.get("conclusion") == "failure"),
+                   key=lambda name: (name not in required, name))[:MAX_ANNOTATION_READS]
     state = CIState()
-    reads = 0
-    for name, run in sorted(latest.items()):
+    for name, run in latest.items():
         if type(run.get("id")) is int:
             state.ids[name] = run["id"]
         if isinstance(run.get("html_url"), str):
             state.urls[name] = run["html_url"][:300]
         if run.get("status") != "completed":
             state.pending.append(name)
-        elif run.get("conclusion") == "failure" and reads < MAX_ANNOTATION_READS \
-                and (reads := reads + 1) and _runner_shutdown(loop, run.get("id")):
+        elif name in asked and _runner_shutdown(loop, run.get("id")):
             state.cancelled.append(name)
         elif run.get("conclusion") in FAILED_CONCLUSIONS:
             state.failed.append(name)

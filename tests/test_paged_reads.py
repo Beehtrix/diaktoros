@@ -66,7 +66,7 @@ SINGLE_PAGE = {
 PAGED_BY_HAND = {
     "diaktoros/ci.py::_runner_shutdown::/repos/{}/check-runs/{}/annotations?per_page=100&page={}":
         "pages to ci.MAX_PAGES; a failed page is 'no marker' only after every page read (#562)",
-    "diaktoros/ci.py::read::/repos/{}/commits/{}/check-runs?per_page=100&page={}":
+    "diaktoros/ci.py::_check_runs::/repos/{}/commits/{}/check-runs?per_page=100&page={}":
         "pages to total_count (or, with no usable total_count, to a short page) within "
         "ci.MAX_PAGES; more check runs than read is None, never green",
     "diaktoros/ci.py::_read_statuses::/repos/{}/commits/{}/status?per_page=100&page={}":
