@@ -242,14 +242,22 @@ class Host:
 
     def expect(self, what: str, found, wanted) -> None:
         if found != wanted:
-            raise Failed(f"{what}: expected {wanted}, found {found}. The model's last command "
-                         f"printed: {self.output[-600:]}")
+            errors = [error for *_, error in self.ledger("seat, state, error") if error]
+            raise Failed(f"{what}: expected {wanted}, found {found}. The runs' errors: "
+                         f"{errors or 'none'}. The model's last command printed: "
+                         f"{self.output[-600:] or 'nothing'}")
 
     def runs(self) -> list[tuple]:
-        """Each run's seat and state, from the ledger."""
+        """Each run's seat and state."""
+        return sorted(self.ledger("seat, state"))
+
+    def ledger(self, columns: str) -> list[tuple]:
+        """``columns`` of every run; none when the ledger does not have them."""
         ledger = sqlite3.connect(self.home / "state" / "diaktoros-runs.sqlite")
         try:
-            return sorted(ledger.execute("SELECT seat, state FROM runs"))
+            return ledger.execute(f"SELECT {columns} FROM runs").fetchall()
+        except sqlite3.Error:
+            return []
         finally:
             ledger.close()
 

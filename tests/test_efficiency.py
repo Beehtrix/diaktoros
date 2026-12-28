@@ -47,8 +47,8 @@ def model():
 def ran(seat):
     (HOME / "state").mkdir(exist_ok=True)
     with sqlite3.connect(HOME / "state" / "diaktoros-runs.sqlite") as con:
-        con.execute("CREATE TABLE IF NOT EXISTS runs (seat TEXT, state TEXT)")
-        con.execute("-- a note\\nINSERT INTO runs VALUES (?, 'succeeded')", (seat,))
+        con.execute("CREATE TABLE IF NOT EXISTS runs (seat TEXT, state TEXT, error TEXT)")
+        con.execute("-- a note\\nINSERT INTO runs VALUES (?, 'succeeded', NULL)", (seat,))
 
 def git(*args, cwd=None):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env={
@@ -182,7 +182,8 @@ class Measuring(StandIn):
                     'call("fixer", REPO + "/issues/7/comments", {"body": "F1: fixed"})',
                     'call("fixer", REPO + "/issues/7/comments", {"body": "F1: fixed"})\n' * 2)},
                  "writes on GitHub"),
-                ("a failed run", {"common": ("'succeeded'", "'failed'")}, "the ledger's runs"),
+                ("a failed run", {"common": ("'succeeded', NULL", "'failed', 'out of time'")},
+                 "The runs' errors: ['out of time'"),
                 ("no merge check", {"gate_reviewer": ('"success" if reviews', '"pending" if reviews')},
                  "the merge check"),
                 ("a turn too many", {"watchdog": ("etag=etag)", "etag=etag)\nmodel()")}, "turns: expected 3"),
