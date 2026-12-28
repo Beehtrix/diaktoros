@@ -98,6 +98,38 @@ class CommittedSourceSnapshotTests(unittest.TestCase):
                          ['vendor/sub'])
         self.assertTrue((self.root / 'again' / 'run_agent.py').is_file())
 
+    def commit(self, **files):
+        for name, text in files.items():
+            (self.source / f'{name}.py').write_text(text)
+        self.git('add', '.')
+        self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'more')
+
+    def test_a_source_past_the_old_limit_is_copied_and_one_over_any_limit_is_refused(self):
+        # #3512: 100 MiB was the limit, Hermes had 94, and over it every turn on the host fails.
+        self.assertGreater(trusted_turn.MAX_SOURCE_BYTES, 4 * 100 * 1024 * 1024)
+        self.assertGreater(trusted_turn.MAX_SOURCE_FILES, 4 * 20_000)
+        self.commit(big='x' * 900)
+        room = {what: used for what, used, _most in trusted_turn.source_room(self.source)}
+        listing = room.pop('bytes of file list')
+        self.assertEqual(room, {'files': 3, 'bytes': 10 + 9 + 900, 'bytes in one file': 900})
+        for limit, at, said in (('MAX_SOURCE_FILES', 3, '2 files'), ('MAX_SOURCE_BYTES', 919, '918 bytes'),
+                                ('_MAX_BLOB', 900, '899 bytes in one file'),
+                                ('MAX_SOURCE_LISTING', listing, 'ls-tree gave more')):
+            with self.subTest(limit):
+                with mock.patch.object(trusted_turn, limit, at):
+                    trusted_turn._safe_code_snapshot(self.source, self.root / f'{limit}-fits')
+                with mock.patch.object(trusted_turn, limit, at - 1), \
+                        self.assertRaisesRegex(trusted_turn.TurnDenied, said):
+                    trusted_turn._safe_code_snapshot(self.source, self.root / f'{limit}-over')
+
+    def test_every_file_small_enough_to_copy_is_searched_for_credentials(self):
+        # The two limits are one: a file too big to search would otherwise be copied unread.
+        token = 'ghp_' + 'a1' * 15
+        (self.source / 'notes.md').write_text('x' * (3 * 1024 * 1024) + '\n' + token + '\n')
+        self.commit()
+        trusted_turn._safe_code_snapshot(self.source, self.destination)
+        self.assertFalse((self.destination / 'notes.md').exists())
+
     def test_destination_directory_swap_cannot_write_through_symlink(self):
         (self.source / 'pkg').mkdir()
         (self.source / 'pkg/normal.py').write_text('safe\n')
