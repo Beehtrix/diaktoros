@@ -578,6 +578,24 @@ class Documents(FetchCase):
             fetch._watched(f"https://{NPM}/x", frozenset({NPM}), time.monotonic() + 0.3,
                            deliver_late)
 
+    def test_a_refusal_past_the_deadline_reads_as_time_whichever_timer_was_first(self):
+        # The socket's timeout and the watchdog share the deadline. With the socket's first, the
+        # refusal kept its own words, and a test that expects one reason failed in CI (#3524).
+        self.registry.serve("/x", b"{}")
+
+        def cut_off(wait):
+            def deliver(sock, response):
+                time.sleep(wait)
+                raise fetch.FetchRefused("the download was cut off or timed out")
+            return deliver
+        with mock.patch.object(fetch._Watch, "_fire", lambda _self: None):       # it never comes
+            for wait, seconds, why in ((0.4, 0.3, "the fetch timed out"),
+                                       (0, 30, "the download was cut off or timed out")):
+                with self.subTest(why), self.assertRaises(fetch.FetchRefused) as refused:
+                    fetch._watched(f"https://{NPM}/x", frozenset({NPM}), time.monotonic() + seconds,
+                                   cut_off(wait))
+                self.assertEqual(str(refused.exception), why)
+
     def test_a_document_shorter_than_declared_is_refused(self):
         self.registry.serve("/short", BODY, headers={"Content-Length": str(len(BODY) + 100)})
         with self.assertRaisesRegex(fetch.FetchRefused, "cut off"):

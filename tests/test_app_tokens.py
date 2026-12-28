@@ -344,37 +344,35 @@ with mock.patch.object(github_app, "_as_app", side_effect=as_app):
     def test_threads_wait_for_a_token_within_their_own_bounds(self):
         # Review of #1781, F6: the bounded flock wait ran under one process-wide lock, so a
         # thread for another App, or with a shorter budget, waited behind a slow mint unbounded.
-        release = threading.Event()
-        self.slow[BOT] = release
+        minting, release, said = threading.Event(), threading.Event(), {}
+
+        class Held:                                   # BOT's mint: under way, and not let go
+            def wait(self, seconds):
+                minting.set()
+                release.wait(seconds)
+        self.slow[BOT] = Held()
         self.addCleanup(release.set)
-        minting = threading.Thread(target=gh.token, args=(self.loop, BOT), daemon=True)
-        minting.start()
-        time.sleep(0.2)                               # it holds BOT's lock, mid-mint
-        results = {}
+        minter = threading.Thread(target=gh.token, args=(self.loop, BOT), daemon=True)
+        minter.start()
+        self.assertTrue(minting.wait(5))              # it holds BOT's lock, mid-mint
 
-        def other_app():
-            with gh.gate_scope(time.monotonic() + 0.3):
-                start = time.monotonic()
-                results["other"] = (gh.token(self.loop, OTHER), time.monotonic() - start)
-
-        def same_app():
-            with gh.gate_scope(time.monotonic() + 0.2):
-                start = time.monotonic()
+        def ask(login, budget):
+            with gh.gate_scope(time.monotonic() + budget):
                 try:
-                    gh.token(self.loop, BOT)
-                    results["same"] = ("token", time.monotonic() - start)
+                    said[login] = gh.token(self.loop, login)[:4]
                 except gh.GateBudgetExceeded:
-                    results["same"] = ("budget", time.monotonic() - start)
-        threads = [threading.Thread(target=f, daemon=True) for f in (other_app, same_app)]
+                    said[login] = "budget"
+        threads = [threading.Thread(target=ask, args=asked, daemon=True)
+                   for asked in ((OTHER, 5), (BOT, 0.2))]
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(5)
-        self.assertLess(results["other"][1], 1)       # another App never waits for this one
-        self.assertEqual(results["same"][0], "budget")
-        self.assertLess(results["same"][1], 1)        # a gate stops within its own budget
+            thread.join(9)
+        # Both have ended and BOT's mint is still held, so neither waited for it. That is the
+        # proof, and not how many seconds a slow machine took (#3615).
+        self.assertEqual((said, self.mints), ({OTHER: "ghs_", BOT: "budget"}, 1))
         release.set()
-        minting.join(5)
+        minter.join(5)
 
     def test_a_401_recorded_while_a_thread_reads_the_shared_token_is_never_undone(self):
         # Review of #1781, F8: a thread read the shared token and checked it against the
