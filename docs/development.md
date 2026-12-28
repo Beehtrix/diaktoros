@@ -317,12 +317,12 @@ can make, such as a look on a real phone, belongs under the issue's `Manual chec
 
 ## Installed-mode checks
 
-Some behavior changes when Hermes is importable: model resolution and stored cron-expression checks use actual Hermes code. CI therefore repeats the harness with the pinned Hermes checkout on the interpreter path. This lane is **not** a full native Hermes install: its Python 3.14 job installs only the pinned resolver prerequisites, `croniter==6.2.4` and `ruamel.yaml==0.18.16`.
+Some behavior changes when Hermes is importable: model resolution and stored cron-expression checks use actual Hermes code. CI therefore repeats the harness with the pinned Hermes checkout on the interpreter path. This lane is **not** a full native Hermes install: its Python 3.14 job installs only the pinned resolver prerequisites, `croniter==6.2.4`, `ruamel.yaml==0.18.16`, `pydantic==2.14.4` and `python-dotenv==1.2.4`.
 
 Prepare a Hermes checkout at the `HERMES_PINNED` commit in [CI](../.github/workflows/ci.yml), then use this lane from the plugin root:
 
 ```sh
-python -m pip install 'croniter==6.2.4' 'ruamel.yaml==0.18.16'
+python -m pip install 'croniter==6.2.4' 'ruamel.yaml==0.18.16' 'pydantic==2.14.4' 'python-dotenv==1.2.4'
 export HERMES_AGENT_SOURCE="<absolute-hermes-source-path>"
 export PYTHONPATH="$HERMES_AGENT_SOURCE"
 export DIAKTOROS_REQUIRE_HERMES_SOURCE=1

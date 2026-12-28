@@ -306,16 +306,16 @@ jobs:
         with:
           python-version: "3.14"
       # Hermes itself is not installed — it builds a native extension the resolver does not need —
-      # but the two packages its pinned commit declares for this interpreter are, so the lane moves
-      # only when the pin moves: croniter for stored cron expressions, ruamel.yaml for a profile's
-      # config.yaml. (Hermes declares both for 3.14 and above, which is why this job runs there; the
-      # 3.11/3.14 standalone coverage lives in `tests`.)
+      # but the packages these tests reach through it are, at the versions in its pinned commit's
+      # uv.lock, so the lane moves only when the pin moves: croniter for stored cron expressions,
+      # ruamel.yaml for a profile's config.yaml, pydantic for its gateway and cron modules,
+      # python-dotenv for a profile's .env. (The 3.11/3.14 standalone coverage lives in `tests`.)
       # HERMES_AGENT_SOURCE points the tests that drive Hermes's own code (the gateway's route-script
       # resolver, #105) at this checkout; DIAKTOROS_REQUIRE_HERMES_SOURCE turns their "no Hermes
       # here" skip into a failure, so that check cannot quietly vanish from this lane.
       - name: Put the pinned Hermes on the interpreter's path
         run: |
-          pip install -q "croniter==6.2.4" "ruamel.yaml==0.18.16"
+          pip install -q "croniter==6.2.4" "ruamel.yaml==0.18.16" "pydantic==2.14.4" "python-dotenv==1.2.4"
           {
             echo "PYTHONPATH=$GITHUB_WORKSPACE/hermes"
             echo "HERMES_AGENT_SOURCE=$GITHUB_WORKSPACE/hermes"
