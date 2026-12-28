@@ -41,7 +41,6 @@ _ISSUES = """query($owner: String!, $name: String!, $since: DateTime!, $after: S
   pageInfo { hasNextPage endCursor }
   nodes { number closedAt stateReason closedByPullRequestsReferences(first: 50) {
    nodes { number merged repository { nameWithOwner } } } } } } }"""
-_TABLES = {"review_receipts", "shadow_reviews", "rulings"}
 
 
 def add(db, data: dict, query, code=None) -> None:
@@ -207,8 +206,8 @@ def _challenges(db, repo: str, start: float, end: float, gaps: list) -> dict:
         return {}
     try:
         first, unsettled = _first_and_unsettled(Path(db), repo, start, end)
-        rows = stats_public.read_ledger(Path(db), repo)
-    except (sqlite3.Error, LookupError) as exc:
+        rows = stats_public.read_ledger(Path(db), repo, _rows)
+    except sqlite3.Error as exc:
         gaps.append(f"the run ledger could not be read ({type(exc).__name__}): {missing}")
         return {}
     if first is None or first > start:
@@ -222,7 +221,8 @@ def _challenges(db, repo: str, start: float, end: float, gaps: list) -> dict:
 
     def within(kind: str) -> list:
         return [row for row in rows[kind] if start <= row["created"] < end]
-    latest = stats_public.approvals(rows)
+    # What the reviewer said by the range's end: a later review is another release's (#3617).
+    latest = stats_public.approvals({"reviews": [r for r in rows["reviews"] if r["created"] < end]})
     shadows = [(stats_public.verdict(row), latest.get((row["pr"], row["head"]), ("",))[0])
                for row in within("shadows")]
     over = [ruling for ruling, _shadow in stats_public.over_shadow(rows, start, end)]
@@ -232,6 +232,12 @@ def _challenges(db, repo: str, start: float, end: float, gaps: list) -> dict:
             if shadows else None,
             "rulings": {**ruled, "over_shadow": _tally(over, _ruling, "accepted", "rejected")}
             if (ruled := _tally(within("rulings"), _ruling, "accepted", "rejected")) else None}
+
+
+def _rows(con, sql: str, args: tuple) -> list:
+    """One table's rows. One this ledger lacks, or has without a column asked for, raises: the
+    public export reads that as no rows, and here it would be a 0 that nobody read."""
+    return con.execute(sql, args).fetchall()
 
 
 def _ruling(row) -> str:
@@ -248,12 +254,9 @@ def _tally(rows: list, said, *kinds: str) -> dict | None:
 
 def _first_and_unsettled(db: Path, repo: str, start: float, end: float) -> tuple:
     """When the ledger's first run of ``repo`` was made, and the reviews of the window that were
-    being posted and have no verdict. ``LookupError`` when a table the figures need is missing:
-    ``read_ledger`` reads that as no rows."""
+    being posted and have no verdict."""
     con = read_only(db)
     try:
-        if _TABLES - {row[0] for row in con.execute("SELECT name FROM sqlite_master")}:
-            raise LookupError("tables")
         (first,) = con.execute("SELECT MIN(created) FROM runs WHERE repo=?", (repo,)).fetchone()
         (unsettled,) = con.execute(
             "SELECT COUNT(*) FROM review_receipts x JOIN runs r ON r.id=x.run_id WHERE r.repo=? "

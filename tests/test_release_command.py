@@ -196,6 +196,7 @@ class Command(ts.Ledger):
         before = self.on_disk()
         for argv, asks in ((("--announce",), 0), (("--format", "site"), 0), ((), 1),
                            (("--format", "json"), 1), (("--format", "release"), 1),
+                           (("--format", "json", "--announce"), 1),
                            (("--to", "v1.1.0"), 1)):
             with self.subTest(argv):
                 self.methods.clear()
@@ -231,6 +232,8 @@ class Command(ts.Ledger):
         self.assertNotIn("Draft:", said)
         data = json.loads(self.run_cli("--since", TAG, "--format", "json")[1])
         self.assertEqual(release_notes_text.announce(data), said)
+        self.assertEqual(json.loads(self.run_cli("--since", TAG, "--format", "json", "--announce")[1]),
+                         data)                                 # the same JSON, figures too (#3619)
         self.assertEqual(public(data), self.run_cli("--since", TAG, "--format", "release")[1])
         self.assertEqual(sorted(e["number"] for e in data["pulls"]), [1, 2, 3, 4, 5, 6, 7])
         self.h.unlisted, self.h.unreadable = {1}, {1}

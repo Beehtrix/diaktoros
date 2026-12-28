@@ -64,9 +64,10 @@ def _rows(con, sql: str, args: tuple) -> list:
         return []
 
 
-def read_ledger(db: Path, repo: str) -> dict:
+def read_ledger(db: Path, repo: str, read=_rows) -> dict:
     """The rows the export counts from, every one keyed by public numbers only; all empty
-    when there is no ledger yet."""
+    when there is no ledger yet. ``read`` reads one table: a caller that must tell a table it
+    can't read from an empty one passes its own (``release_notes_numbers``, #3618)."""
     if not Path(db).exists():
         return {key: [] for key in ("runs", "reviews", "shadows", "rulings", "filed", "proofs")}
     con = read_only(db)
@@ -75,25 +76,25 @@ def read_ledger(db: Path, repo: str) -> dict:
         columns = {row[1] for row in con.execute("PRAGMA table_info(runs)")}
         model = "r.model" if "model" in columns else "NULL"
         return {
-            "runs": _rows(con, "SELECT pr, seat, created FROM runs WHERE repo=?", (repo,)),
-            "reviews": _rows(con, f"SELECT r.pr, r.head, {model} AS model, x.verdict, x.created "
+            "runs": read(con, "SELECT pr, seat, created FROM runs WHERE repo=?", (repo,)),
+            "reviews": read(con, f"SELECT r.pr, r.head, {model} AS model, x.verdict, x.created "
                                   "FROM runs r JOIN review_receipts x ON x.run_id=r.id "
                                   "WHERE r.repo=? AND r.seat='reviewer' "
                                   "AND x.state IN ('posted','confirmed') ORDER BY x.created",
                              (repo,)),
-            "shadows": _rows(con, "SELECT run_id, pr, head, verdict, created FROM shadow_reviews "
+            "shadows": read(con, "SELECT run_id, pr, head, verdict, created FROM shadow_reviews "
                                   "WHERE repo=?", (repo,)),
-            "rulings": _rows(con, "SELECT pr, head, verdict, shadow_run, created FROM rulings "
+            "rulings": read(con, "SELECT pr, head, verdict, shadow_run, created FROM rulings "
                                   "WHERE repo=? ORDER BY created", (repo,)),
-            "filed": _rows(con, "SELECT 'reviewer' AS seat, issue_number, created FROM "
+            "filed": read(con, "SELECT 'reviewer' AS seat, issue_number, created FROM "
                                 "filed_issues WHERE repo=? AND state='posted' "
                                 "AND issue_number IS NOT NULL", (repo,))
-            + _rows(con, "SELECT r.seat, i.issue_number, i.created FROM shadow_issues i "
+            + read(con, "SELECT r.seat, i.issue_number, i.created FROM shadow_issues i "
                          "JOIN runs r ON r.id=i.run_id WHERE i.repo=? "
                          "AND r.seat IN ('shadow','adjudicator') "
                          "AND i.state IN ('posted','unlabelled') "
                          "AND i.issue_number IS NOT NULL", (repo,)),
-            "proofs": _rows(con, "SELECT created FROM change_proofs WHERE repo=?", (repo,))}
+            "proofs": read(con, "SELECT created FROM change_proofs WHERE repo=?", (repo,))}
     finally:
         con.close()
 
