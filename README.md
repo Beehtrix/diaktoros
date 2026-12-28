@@ -108,7 +108,7 @@ A separate setting, `main_flake_rerun`, does the same for the default branch whe
 | `adjudicator_ruled_round` | gives a PR one more fix and review when the adjudicator says the work is unfinished |
 | `finding_fix_cap` | hands a finding still open after two fixes to the adjudicator, or to you when the loop has none |
 
-**Where your GitHub tokens are.** Hermes keeps the ones you type into `hermes dk start` or `hermes dk token --save`, as this plugin's one declared secret. A token file you made is read where it is. Neither reaches an agent's sandbox. [Accounts](docs/accounts.md#let-hermes-keep-the-tokens) has both ways.
+**Where your GitHub tokens are.** Hermes keeps the ones you type into `hermes dk start` or `hermes dk token --save`, as this plugin's one declared secret. A token file you made is read where it is. For a push or a merge of the base, git needs a file to read a kept token from: a private temporary one (mode 0600), deleted when that git work ends. No token reaches an agent's sandbox. [Accounts](docs/accounts.md#let-hermes-keep-the-tokens) has both ways.
 
 ## Install a full loop
 

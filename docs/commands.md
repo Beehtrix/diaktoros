@@ -422,9 +422,9 @@ wizard gets to the same loop a step at a time, each one optional.
 - **What you answered goes on to `setup`:** the repository, and a reviewer profile if you named
   one. Ctrl-C at any point ends it with one line.
 - The token typed at the prompt is not echoed and is never an argument. If the terminal cannot
-  be told to hide typing, the token is not read at all: give it as a file or in the environment. It is held in a
-  private temporary file for the run, as `try` holds one from the environment. The
-  environment's is `$GH_TOKEN` or `$GITHUB_TOKEN`.
+  be told to hide typing, the token is not read at all: give it as a file or in the environment. It is held in
+  memory for the run, as `try` holds one from the environment. The environment's is
+  `$GH_TOKEN` or `$GITHUB_TOKEN`.
 - Steps 0 and 1 leave what `try` leaves, which is described under [`try`](#try). There is no
   record of having stopped after the review: before a loop exists there is nothing to record
   it against, and `start` can simply be run again.
@@ -1634,7 +1634,9 @@ for the second. `start` puts the tokens you type there by itself.
   GitHub too.
 - **Where it is:** Hermes writes it to `$HERMES_HOME/.env`, mode 0600, as `DIAKTOROS_GITHUB_TOKENS`,
   a JSON object of login to token. The plugin never opens that file: it saves through Hermes's
-  plugin API and reads through Hermes's `get_secret`. A backup does not hold it.
+  plugin API and reads through Hermes's `get_secret`. For a push or a merge of the base, git
+  reads the token from a private temporary file, deleted when that git work ends
+  ([Security](security.md)). A backup does not hold it.
 
 <!-- flags:token -->
 | flag | value | default | what it does |
