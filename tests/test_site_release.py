@@ -68,10 +68,6 @@ class Section(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(rr.Unusable):
                 rr.section(release([row(1, "why", more=bad)]))
 
-    def test_v0_7_0s_mac_card_still_links_the_guide(self):
-        self.assertIn(">Read the macOS guide</a>", rr.section(json.loads(
-            (SITE / "release.json").read_text())))
-
     def test_the_counts_are_one_sentence(self):
         self.assertEqual(rr.counted({"docs": 1, "fix": 1420, "feature": 31}),
                          "31 features, 1,420 fixes and 1 docs change. ")

@@ -425,21 +425,31 @@ Nothing was posted to GitHub and nothing was installed.</pre>
       <!-- release:start: release.json, rendered by render-release.py; edit the file, not this -->
       <div class="section-head">
         <div>
-          <div class="section-index">05 / New in v0.7.0</div>
-          <h2 id="release-title">First light on Mac. Secrets in their place.</h2>
+          <div class="section-index">05 / New in v0.8.0</div>
+          <h2 id="release-title">An easier way in. A better way through.</h2>
         </div>
-        <p class="section-intro"><a href="https://github.com/coe0718/diaktoros/releases/tag/v0.7.0" target="_blank" rel="noopener noreferrer">Read the v0.7.0 notes</a></p>
+        <p class="section-intro">112 features, 149 fixes, 41 docs changes and 58 internal changes. <a href="https://github.com/coe0718/diaktoros/releases/tag/v0.8.0" target="_blank" rel="noopener noreferrer">Read the v0.8.0 notes</a></p>
       </div>
-      <div class="release-points" data-count="2">
+      <div class="release-points" data-count="4">
         <article class="proof-point">
-          <h3>First light on Mac.</h3>
-          <p>A native macOS backend, contributed by @vitaliy-blprnt, runs turns under Seatbelt on fixed-size APFS images with its own process supervision: no VM, and no unsandboxed fallback. It’s a development opt-in, off unless the host sets DIAKTOROS_NATIVE_MACOS=1. The catalog install stays Linux-only until the backend meets its acceptance bar, and reports from Mac users help it get there.</p>
-          <p><a href="https://github.com/coe0718/diaktoros/pull/2502" target="_blank" rel="noopener noreferrer">See #2502</a> &middot; <a href="https://github.com/coe0718/diaktoros/blob/main/docs/native-macos.md" target="_blank" rel="noopener noreferrer">Read the macOS guide</a></p>
+          <h3>Guided setup, start to finish.</h3>
+          <p>Run hermes dk start and answer a few questions. It checks your host, shows you one real review, then helps you install a loop, add a fixer and turn on webhooks. The Set up page in the Desktop app guides you through the same steps.</p>
+          <p><a href="https://github.com/coe0718/diaktoros/pull/2916" target="_blank" rel="noopener noreferrer">See #2916</a></p>
         </article>
         <article class="proof-point">
-          <h3>Secrets in their place.</h3>
-          <p>As the Hermes catalog review recommended, Diaktoros reads profile secrets through Hermes’s agent.secret_scope instead of loading a profile’s .env into the environment, so under a multiplexing gateway one profile’s keys never reach another’s turns. It does so when Hermes provides both the scope and its profile-source hydration; otherwise it keeps the old .env load. The loop also makes fewer GitHub calls.</p>
-          <p><a href="https://github.com/coe0718/diaktoros/issues/2374" target="_blank" rel="noopener noreferrer">See #2374</a></p>
+          <h3>Try one review first.</h3>
+          <p>Point hermes dk try at any pull request your token can read and get one review from a sandboxed agent, printed in your terminal. It posts nothing to GitHub and installs nothing.</p>
+          <p><a href="https://github.com/coe0718/diaktoros/pull/2897" target="_blank" rel="noopener noreferrer">See #2897</a></p>
+        </article>
+        <article class="proof-point">
+          <h3>Clearer evidence.</h3>
+          <p>The reviewer can now cite any passing check you have mapped, required or not, and reads the issues that a closing issue names. So it is less likely to block a pull request over something already proved.</p>
+          <p><a href="https://github.com/coe0718/diaktoros/pull/3400" target="_blank" rel="noopener noreferrer">See #3400</a></p>
+        </article>
+        <article class="proof-point">
+          <h3>A way through disagreement.</h3>
+          <p>When the same finding is still open after two fixes, the pull request goes to your adjudicator. The ruling says whether what is left should block, become an issue, or be dropped. You can change the number or turn it off.</p>
+          <p><a href="https://github.com/coe0718/diaktoros/pull/3402" target="_blank" rel="noopener noreferrer">See #3402</a></p>
         </article>
       </div>
       <!-- release:end -->
