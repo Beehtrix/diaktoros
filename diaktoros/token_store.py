@@ -251,7 +251,8 @@ def problem(login: str, value: str) -> str:
 
 def save(login: str, value: str, *, replace: bool = False) -> tuple[str, bool]:
     """Have Hermes keep ``value`` as ``login``'s token: ``("", whether this call added it)``, or
-    ``(why not, False)``. Read back before it is called kept."""
+    ``(why not, False)``. Read back before it is called kept. A save that fails is undone, since
+    Hermes may have written it before it failed; when that cannot be told, the reason says so."""
     key = util.login_key(login)
     try:
         with _changing():
@@ -260,13 +261,37 @@ def save(login: str, value: str, *, replace: bool = False) -> tuple[str, bool]:
                 return "", False
             if now.get(key) and not replace:
                 return problem(login, value), False
-            _write({**now, key: value})
-            if _load().get(key) != value:
-                return (f"Hermes did not keep {login}'s token: something else sets {SECRET} "
-                        "(its environment, or an administrator)"), False
+            try:
+                _write({**now, key: value})
+                if _load().get(key) == value:
+                    return "", True
+            except StoreError as exc:
+                return str(exc) + _put_back(now, login), False
+            return (f"Hermes did not keep {login}'s token: something else sets {SECRET} (its "
+                    f"environment, or an administrator). It may be in {config.home() / '.env'} all "
+                    "the same: once nothing else sets that name, "
+                    f"`hermes dk token --remove {login}` deletes it"), False
     except (StoreError, OSError) as exc:
         return str(exc), False
-    return "", True
+
+
+def _maybe(login: str) -> str:
+    return (f". It may be in {config.home() / '.env'} all the same: `hermes dk token` lists what is "
+            f"kept, and `hermes dk token --remove {login}` deletes it")
+
+
+def _put_back(was: dict[str, str], login: str) -> str:
+    """After a save that failed: make the secret what it ``was``. "" when it is, else what to say."""
+    try:
+        same = _load() == was
+    except StoreError:
+        same = False                        # not to be told, so it is written back all the same
+    try:
+        if not same:
+            _write(was)
+        return "" if _load() == was else _maybe(login)
+    except StoreError:
+        return _maybe(login)
 
 
 def remove(login: str, value: str | None = None) -> str:
@@ -280,9 +305,16 @@ def remove(login: str, value: str | None = None) -> str:
                 return ""
             if value is not None and now[key] != value:
                 return f"Hermes keeps another token for {login} by now, so it was left"
-            _write({name: one for name, one in now.items() if name != key})
-            if key in _load():
-                return f"Hermes still has {login}'s token: something else sets {SECRET}"
+            wrong = ""
+            try:
+                _write({name: one for name, one in now.items() if name != key})
+            except StoreError as exc:       # and yet it may be gone: what is there now decides
+                wrong = str(exc)
+            if key not in _load():
+                return ""
+            return (f"{login}'s token is still kept by Hermes ({wrong}): `hermes dk token --remove "
+                    f"{login}`" if wrong else
+                    f"Hermes still has {login}'s token: something else sets {SECRET}")
     except (StoreError, OSError) as exc:
-        return f"{login}'s token is still kept by Hermes ({exc}): `hermes dk token --remove {login}`"
-    return ""
+        return (f"{login}'s token may still be kept by Hermes ({exc}): `hermes dk token --remove "
+                f"{login}`")
