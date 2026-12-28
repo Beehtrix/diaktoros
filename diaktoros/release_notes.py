@@ -1,7 +1,7 @@
 """What merged between a release tag and a target, for a draft of release notes (#3154).
 
-Read-only. GitHub is read as the loop's reader (GET only) and the run ledger is opened
-read-only. Nothing here writes: no tag, release, comment or post, and nothing is saved.
+Read-only. GitHub is read as the loop's reader (GET only here; ``release_notes_numbers`` asks
+one GraphQL query) and the run ledger is opened read-only. Nothing here writes: no tag, release, comment or post, and nothing is saved.
 
 The range is the first-parent chain from the target back to the tag's merge base. Each commit
 on it is one entry: a pull request's merge commit (a merge or a squash), or a commit pushed
@@ -69,7 +69,10 @@ def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict
     release_notes_who.attribute(loop, db, entries, gaps)
     # The target's own commit: read, or the tag's commit when the range is whole and empty.
     # Never a commit that only happens to be the last one read ("" when it is not known, #3181).
-    target = {"ref": ref, "sha": tip if tip is not None else "",
+    # ``at``: when each end was committed, the window ``release_notes_numbers`` counts in (#3488).
+    base["at"] = merge_base["at"]
+    at = next((c["at"] for c in commits if c["sha"] == tip), base["at"] if not commits and whole else None)
+    target = {"ref": ref, "sha": tip if tip is not None else "", "at": at,
               "release": _release(repo, to, get, gaps) if to else None}
     return redacted({"repo": repo, "since": base, "to": target, "pulls": entries,
                      "direct": directs, "gaps": list(dict.fromkeys(gaps))}, redact)
@@ -147,7 +150,8 @@ def _range(repo: str, since: str, ref: str, get, gaps: list) -> tuple[list, bool
         commits.extend({"sha": str(c["sha"]),
                         "parents": [str(p.get("sha")) for p in c.get("parents") or []],
                         "subject": str((c.get("commit") or {}).get("message") or "").split("\n")[0],
-                        "login": str((c.get("author") or {}).get("login") or "")}
+                        "login": str((c.get("author") or {}).get("login") or ""), "at": iso_epoch(
+                            ((c.get("commit") or {}).get("committer") or {}).get("date"))}
                        for c in data.get("commits") or [] if isinstance(c, dict) and c.get("sha"))
     agree = agree and len({c["sha"] for c in commits}) == len(commits)
     whole = total is not None and agree and len(commits) == total

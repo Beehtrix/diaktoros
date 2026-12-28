@@ -36,6 +36,17 @@ EXPECTED = f"""# Draft release notes: {REPO} since {TAG}
 - Loop turns on these: 2 review, 1 fix.
 - Outside contributors: @alice.
 
+## By the numbers
+
+| | |
+|---|---|
+| Pull requests merged | **7**, 1 of them reverted in this release |
+| Issues resolved | **0** |
+
+**Who opened the pull requests:** The loop's agents 1 (@drey-agent); Outside contributors 5 (@alice); Unattributed 1.
+
+Counted from 2026-11-24 00:00 UTC to 2026-12-01 00:00 UTC.
+
 ## Breaking changes (1)
 - config!: rename a key ([#6](https://github.com/{REPO}/pull/6)) · @alice
 
@@ -83,6 +94,7 @@ class Command(ts.Ledger):
         self.h.pull(6, "config!: rename a key")
         self.h.pull(7, f"token {TOKEN} in a title", author="")
         self.h.commit("typo fix")
+        self.turn(99, "triage", 1.0)                       # the ledger began before the range
         for seat in ("reviewer", "reviewer", "fixer"):
             run_id = self.turn(2, seat, ts.NOW)
         with ledger.connect(self.db) as con:               # text the notes must not carry
@@ -92,7 +104,8 @@ class Command(ts.Ledger):
 
     def request(self, loop, path, method="GET", body=None, login=None):
         self.methods.append((method, body, login))
-        data, error = self.h.get(path)
+        data, error = (self.h.query(body["query"], body["variables"]) if path == "/graphql"
+                       else self.h.get(path))
         return mock.Mock(data=data, error=error)
 
     def run_cli(self, *argv) -> tuple[int, str]:
@@ -138,7 +151,8 @@ class Command(ts.Ledger):
         self.h.pull(26, "a backport", labels=["Backport"], body=f"Backport of {secret}/x#2")
         self.h.commit(f"pushed with {TOKEN} in the subject", login=TOKEN)
         self.h.unlisted, self.h.unreadable = {1}, {1}
-        self.h.fail = {f"/commits/{self.h.pulls[1]['merge_commit_sha']}/pulls": f"HTTP 502 {TOKEN}"}
+        self.h.fail = {f"/commits/{self.h.pulls[1]['merge_commit_sha']}/pulls": f"HTTP 502 {TOKEN}",
+                       "/graphql": f"HTTP 502 {TOKEN}"}
         redactor = selftest.Redactor()
         redactor.add(secret)
         with mock.patch.object(selftest, "redactor_for", return_value=redactor):
@@ -149,6 +163,7 @@ class Command(ts.Ledger):
                 self.assertNotIn(TOKEN, text)
                 self.assertNotIn(secret, text)
                 self.assertNotIn(secret.lower(), text.lower())
+        self.assertIn("the closed issues could not be read (HTTP 502 [REDACTED])", outputs[()])
         self.assertGreaterEqual(outputs[()].count("[REDACTED]"), 8)
         self.assertGreaterEqual(outputs[("--format", "json")].count("[REDACTED]"), 8)
         self.assertNotRegex(outputs[()], r"(?m)^### (?!other$)")    # no secret became a heading
@@ -179,12 +194,17 @@ class Command(ts.Ledger):
 
     def test_making_the_draft_only_reads(self):
         before = self.on_disk()
-        for argv in (("--since", TAG), ("--since", TAG, "--announce"),
-                     ("--since", TAG, "--format", "json"), ("--since", TAG, "--to", "v1.1.0")):
-            self.assertEqual(self.run_cli(*argv)[0], 0)
+        for argv, asks in ((("--announce",), 0), (("--format", "site"), 0), ((), 1),
+                           (("--format", "json"), 1), (("--format", "release"), 1),
+                           (("--to", "v1.1.0"), 1)):
+            with self.subTest(argv):
+                self.methods.clear()
+                self.assertEqual(self.run_cli("--since", TAG, *argv)[0], 0)
+                sent = [body for method, body, _login in self.methods if (method, body) != ("GET", None)]
+                # One GraphQL query, which writes nothing, and only for the figures (#3488).
+                self.assertEqual([list(body) for body in sent], [["query", "variables"]] * asks)
+                self.assertTrue(all(body["query"].startswith("query(") for body in sent))
         self.assertEqual(self.on_disk(), before)             # the ledger, and nothing beside it
-        self.assertEqual({(method, body) for method, body, _login in self.methods},
-                         {("GET", None)})
         self.assertEqual({login for _m, _b, login in self.methods}, {"reader-bot"})
 
     def test_the_announcement_and_the_json_are_the_same_facts(self):

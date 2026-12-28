@@ -848,7 +848,8 @@ usage: hermes dk release --since TAG [options]
 
 It prints and does nothing else: no
 tag, release, comment or post is made, and there is no flag that makes one. GitHub is read as
-the loop's reader, and the run ledger is opened read-only.
+the loop's reader (GETs, and one GraphQL query for the closed issues), and the run ledger is
+opened read-only.
 
 What it reads, and what it says:
 
@@ -912,6 +913,24 @@ What it reads, and what it says:
   maintainer or an agent working as them; anyone else is an outside contributor, named at
   the top; no author read is unattributed. The loop's turns on each pull
   request are counts from the ledger. No review, finding or prompt text leaves it.
+- **By the numbers** is in the Markdown, `--format release` and the JSON (`numbers`), and not in
+  the announcement or the website's data. A second part, how the agents challenged each other,
+  holds the last three:
+  - **Pull requests merged** is every one in the range, one that was later reverted too, by the
+    account that opened it.
+  - **Issues resolved** are those closed as completed and still closed. "By a pull request in this
+    release" is GitHub's own link from the issue to a merged pull request of the range.
+  - **Reviews** are the reviewer's, from the ledger, with a verdict on record.
+  - **Shadow reviews** that disagreed are those where the reviewer's latest review at the same head
+    has the other verdict. With no review at that head there is nothing to disagree with.
+  - **Rulings** are the adjudicator's, and of them those made over a shadow review.
+
+  All but the pull requests are counted by time, and the notes say between which: from the commit
+  the range starts at to the target's own commit. GitHub closes an issue a moment after the merge
+  that does it, so issues are counted one minute later at both ends. A figure that could not be
+  read is left out and is in the gaps, never a 0: no ledger, one that starts after the range does,
+  a review with no verdict on record, an issue listing cut short. A loop with no shadow or no
+  adjudicator just has no such line.
 - **Gaps** lists everything that could not be read: a page that failed, a commit whose pull
   request could not be asked about, a release that could not be read, a missing or older
   ledger. A commit the closed list does not match is asked about on its own, whatever its
