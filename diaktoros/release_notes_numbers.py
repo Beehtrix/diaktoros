@@ -65,16 +65,28 @@ def _n(count: int, one: str) -> str:
     return f"{count:,} {one}{'s' * (count != 1)}"
 
 
+def _ranked(counts: dict) -> list:
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+
+
 def _by(pulls: dict) -> str:
-    """"Maintainers' accounts 312 (@coe0718)", each group with a login's own count when it has
-    more than one."""
+    """"Maintainers' accounts 312 (@boss)": each group, with a login's own count when it has more
+    than one, and an account agents share with theirs, "@boss: Robin 80, Wren 2, unsigned 3"."""
+    def named(login: str, count: int, alone: bool) -> str:
+        shared = pulls["signed"].get(login)
+        said = f"@{login}" + ("" if alone else f" {count:,}")
+        if not shared:
+            return said
+        rows = _ranked(shared["names"]) + [("unsigned", shared["unsigned"])] * bool(shared["unsigned"])
+        return said + ": " + ", ".join(f"{name} {n:,}" for name, n in rows)
     said = []
     for who, (heading, _phrase) in WHO.items():
-        logins = pulls["by"].get(who)
+        logins = pulls["by"].get(who) or {}
+        apart = "; " if set(logins) & set(pulls["signed"]) else ", "
+        names = apart.join(named(login, n, len(logins) == 1) for login, n in _ranked(logins))
         if logins:
-            names = ", ".join(f"@{login}" + (f" {count:,}" if len(logins) > 1 else "")
-                              for login, count in sorted(logins.items(), key=lambda i: (-i[1], i[0])))
-            said.append(f"{heading} {sum(logins.values()):,}" + (f" ({names})" if who != "unattributed" else ""))
+            said.append(f"{heading} {sum(logins.values()):,}"
+                        + (f" ({names})" if who != "unattributed" else ""))
     return "; ".join(said)
 
 
@@ -132,11 +144,18 @@ def _stamp(at: float) -> str:
 
 def _pulls(entries: list) -> dict:
     """Every pull request merged in the range, one later reverted too, by who opened it."""
-    by: dict = {}
+    by, signed = {}, {}
     for entry in entries:
-        by.setdefault(entry["who"], Counter())[entry["author"] or "?"] += 1
+        login = entry["author"] or "?"
+        by.setdefault(entry["who"], Counter())[login] += 1
+        signed.setdefault(login, Counter())[entry["signed"]] += 1
     return {"merged": len(entries), "reverted": sum(bool(e["reverted_by"]) for e in entries),
-            "by": {who: dict(sorted(logins.items())) for who, logins in sorted(by.items())}}
+            "by": {who: dict(sorted(logins.items())) for who, logins in sorted(by.items())},
+            # An account with a signature on none of them is not one that agents share.
+            "signed": {login: {"names": {name: names[name] for name in sorted(set(names) - {None})},
+                               "unsigned": names[None]}
+                       for login, names in sorted(signed.items())
+                       if set(names) - {None}}}
 
 
 def _issues(repo: str, start: float, end: float, pulls: set, query, gaps: list) -> dict | None:

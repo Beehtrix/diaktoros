@@ -285,6 +285,7 @@ DEFAULTS: dict = {
     "main_flake_rerun": False,  # main's flaky red is rerun once before its notice (#1784)
     "pr_infra_rerun": True,   # a PR red in setup reruns once (#670)
     "ci_setup_steps": [],     # exact step names that count as setup (#670)
+    "release_signers": [],    # agents ``release`` tells apart by signature (#3488)
     "update_behind": False,   # the host merges the base into a behind loop PR (#1785)
     "change_proof_max": None, # changed tests it runs per head; None = 20
     # provider-killed turns in a row that hold the account; None = 3, 0 = off (#1155)

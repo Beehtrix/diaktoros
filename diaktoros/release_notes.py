@@ -20,6 +20,7 @@ from __future__ import annotations
 from . import release_notes_who
 from .gh import status_of
 from .release_notes_entry import entry as _entry, named as _named, pair_reverts as _pair_reverts
+from .release_notes_signed import signer
 from .util import iso_epoch
 
 COMPARE_PAGES_MAX = 30      # 100 commits a page
@@ -60,7 +61,8 @@ def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict
             directs.append({"sha": commit["sha"], "subject": redact(commit["subject"]),
                             "login": commit["login"], "names": named, "checked": checked})
         else:
-            entries.append(_entry(repo, pr, commit["sha"], redact))
+            entries.append({**_entry(repo, pr, commit["sha"], redact), "signed": signer(
+                str(pr.get("body") or ""), loop.get("release_signers"))})
     if unasked:
         gaps.append(f"{unasked} commit{'s' * (unasked != 1)} not in the closed list "
                     f"{'were' if unasked != 1 else 'was'} not asked about (more than "
