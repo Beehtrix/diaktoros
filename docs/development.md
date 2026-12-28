@@ -124,7 +124,7 @@ python tests/leakguard.py -v test_desktop_reads   # needs FastAPI/HTTPX (and Her
 
 The required `verticals` core job runs the **entire** Node suite through
 `tests/run_desktop_query_core.py` on Node 24. `tests/query-core/package-lock.json`
-locks only `@tanstack/query-core==5.101.2`, matching CI's `HERMES_PINNED` desktop
+locks only `@tanstack/query-core==5.108.4`, matching CI's `HERMES_PINNED` desktop
 lock; `npm ci --ignore-scripts` installs it without lifecycle scripts or the
 Hermes frontend/Electron dependency tree. Run the same two commands above from
 the plugin root in a disposable development checkout. Installation needs registry
@@ -317,12 +317,12 @@ can make, such as a look on a real phone, belongs under the issue's `Manual chec
 
 ## Installed-mode checks
 
-Some behavior changes when Hermes is importable: model resolution and stored cron-expression checks use actual Hermes code. CI therefore repeats the harness with the pinned Hermes checkout on the interpreter path. This lane is **not** a full native Hermes install: its Python 3.14 job installs only the pinned resolver prerequisites, `croniter==6.0.0` and `ruamel.yaml==0.18.16`.
+Some behavior changes when Hermes is importable: model resolution and stored cron-expression checks use actual Hermes code. CI therefore repeats the harness with the pinned Hermes checkout on the interpreter path. This lane is **not** a full native Hermes install: its Python 3.14 job installs only the pinned resolver prerequisites, `croniter==6.2.4` and `ruamel.yaml==0.18.16`.
 
 Prepare a Hermes checkout at the `HERMES_PINNED` commit in [CI](../.github/workflows/ci.yml), then use this lane from the plugin root:
 
 ```sh
-python -m pip install 'croniter==6.0.0' 'ruamel.yaml==0.18.16'
+python -m pip install 'croniter==6.2.4' 'ruamel.yaml==0.18.16'
 export HERMES_AGENT_SOURCE="<absolute-hermes-source-path>"
 export PYTHONPATH="$HERMES_AGENT_SOURCE"
 export DIAKTOROS_REQUIRE_HERMES_SOURCE=1
@@ -420,7 +420,7 @@ The scanner wrapper can be run from the plugin checkout:
 python .github/scripts/./plugin_guard.py "<absolute-hermes-source-path>" .
 ```
 
-- The first positional argument supplies Hermes's scanner source (its `tools/` package is needed), not model credentials. Use the desired pinned/prepared checkout.
+- The first positional argument supplies Hermes's scanner source, the whole checkout, not model credentials. Use the desired pinned/prepared checkout, and its own `venv/bin/python` to run the script: the scanner imports Hermes's dependencies.
 - `.` is the plugin directory to scan from the current checkout root.
 - The script prints the real report and uses `should_allow_plugin_install(..., force=True)`: `dangerous` blocks, while `caution` can pass with findings printed for review. It does not install the plugin.
 

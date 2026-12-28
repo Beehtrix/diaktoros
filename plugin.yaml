@@ -23,7 +23,7 @@ description: >-
 author: Jeremy Coe
 homepage: https://github.com/coe0718/diaktoros
 license: MIT
-requires_hermes: ">=0.21.5"
+requires_hermes: ">=1.1.0"
 platforms:
   # Linux only: every seat turn runs in bubblewrap (user namespaces), which macOS lacks.
   - linux

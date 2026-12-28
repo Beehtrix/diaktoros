@@ -185,7 +185,7 @@ def format_scan_report(result):
 def should_allow_plugin_install(result, force=False):
     return True, "fixture"
 '''
-SHIM_HERMES = {      # Hermes main: tools/plugin_guard.py forwards into hermes_agent, which needs a locked dep
+SHIM_HERMES = {      # tools/plugin_guard.py forwards into hermes_agent, which needs a locked dep
     "tools/__init__.py": "",
     "tools/plugin_guard.py": "from hermes_agent.scan import *  # noqa\n",
     "hermes_agent/__init__.py": "",
@@ -193,7 +193,6 @@ SHIM_HERMES = {      # Hermes main: tools/plugin_guard.py forwards into hermes_a
     "hermes_cli/__init__.py": "",                # Hermes's catalog loader, which the block is tried with
     "hermes_cli/plugin_catalog.py": "def _reviewed_scan_findings(raw, label):\n    return tuple(raw)\n",
 }
-SELF_CONTAINED_HERMES = {"tools/__init__.py": "", "tools/plugin_guard.py": SCANNER}   # the pinned Hermes
 
 
 class PluginGuard(unittest.TestCase):
@@ -253,11 +252,12 @@ class PluginGuard(unittest.TestCase):
                 self.assertIn("Every high finding is on the reviewed list", output)
                 self.assertIn("with them this tree scans **safe**", output)
 
-    def test_the_pinned_leg_still_scans_the_pin_on_the_plain_interpreter(self):
+    def test_the_pinned_leg_scans_the_pin_from_its_locked_dependencies(self):
         for event in EVERY_PR + SCHEDULED:
             with self.subTest(event=event):
-                code, output, ran = self.run_leg("pinned", event, SELF_CONTAINED_HERMES)
-                self.assertEqual(ran, [f"hermes@{PINNED}", "scan with python"])
+                code, output, ran = self.run_leg("pinned", event, SHIM_HERMES)
+                self.assertEqual(ran, [f"hermes@{PINNED}", "uv sync",
+                                       "scan with hermes/.venv/bin/python"])
                 self.assertEqual(code, 0, output)
 
     def test_a_dangerous_verdict_from_hermes_main_fails_a_pr(self):

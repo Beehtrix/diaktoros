@@ -3,6 +3,6 @@
   "private": true,
   "version": "1.0.0",
   "dependencies": {
-    "@tanstack/query-core": "5.101.2"
+    "@tanstack/query-core": "5.108.4"
   }
 }

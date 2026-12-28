@@ -11,7 +11,7 @@ description: "Bounded autonomous software maintenance for Hermes: one agent revi
 maintainer: coe0718
 tier: community
 category: automation
-requires_hermes: '>=0.21.5'
+requires_hermes: '>=1.1.0'
 docs_url: https://github.com/coe0718/diaktoros#readme
 version: "0.8.0"
 # 2:1 card image; the release step pins it to the same commit as `sha` (catalog rule: re-pin it

@@ -22,8 +22,10 @@ concurrency:
 # pull request never waits for them and the required names stay exactly as they are.
 env:
   # Bump deliberately with the Hermes version the loop runs on: `plugin-guard` scans the plugin with
-  # this Hermes, and `installed-mode` runs the suite with it on the interpreter.
-  HERMES_PINNED: be5e9f72c6681af9dfb75bf480f08844f1499949
+  # this Hermes, and `installed-mode` runs the suite with it on the interpreter. It is v1.1.0, the
+  # oldest release `requires_hermes` in plugin.yaml allows: move the two together, so what the
+  # plugin says it runs on is what is tested.
+  HERMES_PINNED: 064c0c9df2d1df27a813b5978bcd11fd757dcb2d
 
 jobs:
   # The harness. The unit suite runs in the `unit` shards below (#850); this job keeps the
@@ -221,19 +223,16 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      # Hermes main's scanner imports Hermes's own modules (hermes_yaml needs ruamel.yaml, and
-      # more may follow), so that leg scans from a venv holding Hermes main's locked runtime
-      # dependencies (`uv sync --frozen --no-install-project`: uv.lock, as Hermes installs them;
-      # the bare pyproject list does not resolve with pip), not Hermes itself. The pinned scanner
-      # imports nothing outside tools/ and runs on the plain interpreter.
+      # The scanner imports Hermes's own modules (hermes_yaml needs ruamel.yaml, and more may
+      # follow), so it runs from a venv holding that Hermes's locked runtime dependencies
+      # (`uv sync --frozen --no-install-project`: uv.lock, as Hermes installs them; the bare
+      # pyproject list does not resolve with pip), not Hermes itself.
       - uses: astral-sh/setup-uv@v10.2.0
-        if: matrix.hermes == 'main'
-      - name: Hermes main's locked dependencies
-        if: matrix.hermes == 'main'
+      - name: Hermes's locked dependencies
         run: cd hermes && uv sync --frozen --no-dev --no-install-project
       - name: Scan the plugin as `hermes plugins install` would
         if: matrix.hermes == 'pinned'
-        run: python plugin/.github/scripts/plugin_guard.py hermes plugin
+        run: hermes/.venv/bin/python plugin/.github/scripts/plugin_guard.py hermes plugin
       # On Hermes main the high findings, which are what make the verdict "caution", must also be
       # exactly the ones read and listed with a reason in catalog/scan-reviewed.json (#3375).
       - name: Scan the plugin as `hermes plugins install` would, and check the reviewed list
@@ -316,7 +315,7 @@ jobs:
       # here" skip into a failure, so that check cannot quietly vanish from this lane.
       - name: Put the pinned Hermes on the interpreter's path
         run: |
-          pip install -q "croniter==6.0.0" "ruamel.yaml==0.18.16"
+          pip install -q "croniter==6.2.4" "ruamel.yaml==0.18.16"
           {
             echo "PYTHONPATH=$GITHUB_WORKSPACE/hermes"
             echo "HERMES_AGENT_SOURCE=$GITHUB_WORKSPACE/hermes"
@@ -451,7 +450,7 @@ jobs:
         if: matrix.part == 'core'
         run: >-
           uv pip install --python "$HERMES_AGENT_SOURCE/venv/bin/python"
-          "fastapi==0.133.1" "starlette==1.3.1" "httpx==0.28.1"
+          "fastapi==0.133.1" "starlette==1.10.0" "httpx==0.28.1"
       # Only query-core, pinned to the desktop lock: no Electron/frontend install.
       - uses: actions/setup-node@v6
         if: matrix.part == 'core'
