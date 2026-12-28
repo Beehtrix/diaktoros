@@ -78,53 +78,62 @@ MERGE_CHECK = "diaktoros/review"
 
 def _check_runs(loop: dict, head: str) -> list[dict] | None:
     """Every check run at the head but the loop's own check, or None when the view is partial or
-    unreadable: fewer distinct runs in hand than any page's `total_count` said there are (a short
-    page, or one that repeats a run because the listing moved) could hide a failure (#3526)."""
-    found: dict[tuple, dict] = {}
-    most = 0
+    unreadable. Partial is fewer distinct run ids in hand than `total_count` says there are, or
+    pages that give different totals (#3526): a short page, or one that repeats a run because the
+    listing moved, could hide a failure. A run with no id can't be told from another."""
+    found: dict[int, dict] = {}
+    totals = set()
     for page in range(1, MAX_PAGES + 1):
         reply = gh.api(loop, f"/repos/{loop['repo']}/commits/{head}/check-runs?per_page=100&page={page}",
                        login=loop.get("read_token"))
         batch = reply.get("check_runs") if isinstance(reply, dict) else None
-        if not isinstance(batch, list) or not all(isinstance(run, dict) for run in batch):
+        if not isinstance(batch, list) or not all(
+                isinstance(run, dict) and type(run.get("id")) is int for run in batch):
             return None
-        found.update({(run.get("id"), _name(run.get("name"))): run for run in batch})
+        found.update({run["id"]: run for run in batch})
         # The last page is the one that reaches total_count or, with no usable total_count, a
         # short one. A full page with no count proves nothing, so the next page is read (#2299):
         # a failed run on it must not hide behind a green first page.
         total = reply.get("total_count")
-        most = max(most, total) if type(total) is int else most
+        totals.add(total if type(total) is int else None)
         if (page * 100 >= total) if type(total) is int else len(batch) < 100:
             break
     else:
         return None   # more check runs than we read: never call a partial view green
-    if len(found) < most:
+    if len(totals) > 1 or len(found) < (total if type(total) is int else 0):
         return None
-    return [run for (_id, name), run in found.items() if name != MERGE_CHECK]
+    return [run for run in found.values() if _name(run.get("name")) != MERGE_CHECK]
 
 
 def _rank(run: dict) -> int:
-    """How much a run stands in the way: failed 3, cancelled 2, not finished 1, passed 0."""
+    """How much a run stands in the way: failed 4, cancelled 3, not finished 2, and of those that
+    pass, one with no `success` (skipped, neutral) 1: it gates nothing and proves nothing, so
+    another workflow's success must not be cited for it (``coverage_view``)."""
     if run.get("status") != "completed":
-        return 1
-    return 3 if run.get("conclusion") in FAILED_CONCLUSIONS else \
-        2 if run.get("conclusion") in CANCELLED_CONCLUSIONS else 0
+        return 2
+    said = run.get("conclusion")
+    return 4 if said in FAILED_CONCLUSIONS else 3 if said in CANCELLED_CONCLUSIONS else \
+        0 if said == "success" else 1
+
+
+def _suite(run: dict):
+    """The run's check suite, or the run itself when it names none: unknown is no one's re-run."""
+    suite = (run.get("check_suite") or {}).get("id")
+    return suite if type(suite) is int else ("run", run["id"])
 
 
 def _workflow(loop: dict, run: dict, known: dict):
     """What a later run must share with ``run`` to be a re-run of it: the Actions workflow, one
     read a check suite (``known``), or, for a check that is not an Actions job, the App that made
-    it. A workflow that can't be read is no other run's, so its failure stands."""
-    suite = (run.get("check_suite") or {}).get("id")
+    it. One that can't be told is no other run's, so its failure stands."""
+    suite = _suite(run)
     if suite not in known:
         actions = re.search(r"/actions/runs/(\d+)", str(run.get("html_url") or run.get("details_url")))
-        if actions:
-            read = gh.api(loop, f"/repos/{loop['repo']}/actions/runs/{actions[1]}",
-                          login=loop.get("read_token"))
-            flow = read.get("workflow_id") if isinstance(read, dict) else None
-            known[suite] = ("workflow", flow) if flow else ("suite", suite)
-        else:
-            known[suite] = ("app", (run.get("app") or {}).get("id"))
+        read = actions and gh.api(loop, f"/repos/{loop['repo']}/actions/runs/{actions[1]}",
+                                  login=loop.get("read_token"))
+        kind, which = (("workflow", read.get("workflow_id") if isinstance(read, dict) else None)
+                       if actions else ("app", (run.get("app") or {}).get("id")))
+        known[suite] = (kind, which) if which else ("suite", suite)
     return known[suite]
 
 
@@ -133,16 +142,13 @@ def _standing(loop: dict, runs: list[dict], known: dict) -> dict:
     own check suite or as a later run of the same workflow. A name is only unique within a
     workflow, so of two workflows' jobs the worse one stands, whichever ran last (#3525). Nothing
     is read unless an older suite's run is worse than the newest run."""
-    def newest(run: dict) -> int:
-        return run.get("id") or 0
-    suites: dict = {}
-    for run in sorted(runs, key=newest):
-        suites[(run.get("check_suite") or {}).get("id")] = run
-    last = max(runs, key=newest)
-    if all(_rank(run) <= _rank(last) for run in suites.values()):
-        return last
-    flows = {_workflow(loop, run, known): run for run in suites.values()}    # oldest first
-    return max(flows.values(), key=lambda run: (_rank(run), newest(run)))
+    runs = sorted(runs, key=lambda run: run["id"])
+    # Each suite's latest, oldest first by its own id: not by when its suite was first seen.
+    latest = sorted({_suite(run): run for run in runs}.values(), key=lambda run: run["id"])
+    if all(_rank(run) <= _rank(latest[-1]) for run in latest):
+        return latest[-1]
+    flows = {_workflow(loop, run, known): run for run in latest}
+    return max(flows.values(), key=lambda run: (_rank(run), run["id"]))
 
 
 def read(loop: dict, head: str) -> CIState | None:
@@ -162,12 +168,12 @@ def read(loop: dict, head: str) -> CIState | None:
     known: dict = {}
     latest = {name: _standing(loop, group, known) for name, group in sorted(named.items())}
     required = set(config.required_checks(loop))
-    asked = sorted((name for name, run in latest.items() if run.get("conclusion") == "failure"),
+    asked = sorted((name for name, run in latest.items() if run.get("status") == "completed"
+                    and run.get("conclusion") == "failure"),
                    key=lambda name: (name not in required, name))[:MAX_ANNOTATION_READS]
     state = CIState()
     for name, run in latest.items():
-        if type(run.get("id")) is int:
-            state.ids[name] = run["id"]
+        state.ids[name] = run["id"]
         if isinstance(run.get("html_url"), str):
             state.urls[name] = run["html_url"][:300]
         if run.get("status") != "completed":

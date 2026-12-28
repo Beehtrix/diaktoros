@@ -7,6 +7,7 @@ APPROVE while a check has failed or CI cannot be read — before the one write i
 seat's REQUEST_CHANGES in the same turn goes through. Offline: GitHub REST is mocked.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import itertools
 from pathlib import Path
 import sys
 import unittest
@@ -21,8 +22,13 @@ HEAD = pv.HEAD
 LOOP = {"repo": pv.REPO, "read_token": "read"}
 
 
-def run(name, status="completed", conclusion="success", id=1):
-    return {"id": id, "name": name, "status": status, "conclusion": conclusion}
+IDS = itertools.count(1000)
+
+
+def run(name, status="completed", conclusion="success", id=None):
+    """As GitHub gives one: an id of its own, in the head's one check suite."""
+    return {"id": next(IDS) if id is None else id, "name": name, "status": status,
+            "conclusion": conclusion, "check_suite": {"id": 1}}
 
 
 class Fake:
