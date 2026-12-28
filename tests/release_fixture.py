@@ -3,7 +3,8 @@
 ``History`` holds a first-parent chain of commits and the pull requests behind them, and
 answers the GETs ``release_notes.collect`` makes: the tag, its release, the default branch,
 the compare range (paged), the closed pull requests (paged), the pull requests of one commit,
-and the target's own commit. Every path asked is kept in ``asked``.
+and the target's own commit. ``query`` answers the one GraphQL read, the closed issues (paged).
+Every path asked is kept in ``asked``.
 """
 from __future__ import annotations
 
@@ -36,6 +37,8 @@ class History:
         self.fail: dict = {}           # a piece of a path -> the error its read fails with
         self.asked: list = []
         self.listing_order = None      # a fixed order for the closed list, when set
+        self.issues: list = []         # closed issues, as GraphQL gives them (``issue``)
+        self.tip_date = "2026-12-01T00:00:00Z"      # every commit's date after the base's
         self.old = 0                   # closed PRs last updated before the tag, after the rest
 
     # -- building ---------------------------------------------------------------------------
@@ -51,7 +54,8 @@ class History:
             self.side = getattr(self, "side", []) + [side]
             parents.append({"sha": side["sha"]})
         self.commits.append({"sha": sha(number), "parents": parents,
-                             "commit": {"message": subject + "\n\nbody"},
+                             "commit": {"message": subject + "\n\nbody",
+                                        "committer": {"date": self.tip_date}},
                              "author": {"login": login} if login else None})
         return sha(number)
 
@@ -69,7 +73,27 @@ class History:
             "labels": [{"name": name} for name in labels]}
         return self.pulls[number]
 
+    def issue(self, number: int, closed: str, *by, reason: str = "COMPLETED",
+              repo: str = REPO, merged: bool = True) -> None:
+        """An issue closed at ``closed``, linked to the pull requests ``by``."""
+        self.issues.append({"number": number, "closedAt": closed, "stateReason": reason,
+                            "closedByPullRequestsReferences": {"nodes": [
+                                {"number": n, "merged": merged,
+                                 "repository": {"nameWithOwner": repo}} for n in by]}})
+
     # -- answering --------------------------------------------------------------------------
+    def query(self, document: str, variables: dict):
+        self.asked.append("/graphql")
+        if "/graphql" in self.fail:
+            return None, self.fail["/graphql"]
+        assert document.startswith("query(") and "mutation" not in document
+        assert f"{variables['owner']}/{variables['name']}" == REPO
+        start = int(variables["after"] or 0)
+        return {"data": {"repository": {"issues": {
+            "nodes": self.issues[start:start + 100],
+            "pageInfo": {"hasNextPage": len(self.issues) > start + 100,
+                         "endCursor": str(start + 100)}}}}}, ""
+
     def get(self, path: str):
         self.asked.append(path)
         for piece, error in self.fail.items():

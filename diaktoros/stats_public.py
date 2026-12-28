@@ -98,12 +98,16 @@ def read_ledger(db: Path, repo: str) -> dict:
         con.close()
 
 
+def verdict(row) -> str:
+    """A review's verdict, posted or shadow: ``approved``, ``changes``, or ``other``."""
+    return _VERDICT.get(str(row["verdict"]), "other")
+
+
 def approvals(rows: dict) -> dict:
     """The reviewer's latest posted verdict at each ``(pr, head)``, with its model."""
     latest = {}
     for row in rows["reviews"]:                     # in creation order: the latest wins
-        latest[(row["pr"], row["head"])] = (_VERDICT.get(str(row["verdict"]), "other"),
-                                            row["model"] or "unknown")
+        latest[(row["pr"], row["head"])] = (verdict(row), row["model"] or "unknown")
     return latest
 
 
@@ -123,7 +127,7 @@ def caught(rows: dict, since: float, until: float) -> tuple[dict, dict]:
         if ruling["verdict"] == "ACCEPT":
             overruled += 1
         elif (ruling["verdict"] == "REJECT" and shadow is not None
-              and _VERDICT.get(str(shadow["verdict"])) == "changes"
+              and verdict(shadow) == "changes"
               and (latest.get((shadow["pr"], shadow["head"])) or ("",))[0] == "approved"):
             stopped[(shadow["pr"], shadow["head"])] = int(shadow["pr"])
     prs = sorted(set(stopped.values()), reverse=True)

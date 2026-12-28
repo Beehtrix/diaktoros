@@ -8,6 +8,7 @@ that this text is a draft whatever its target is, and every gap."""
 from __future__ import annotations
 
 from .release_notes_entry import KINDS
+from .release_notes_numbers import lines as number_lines
 from .release_notes_text import (HEADINGS, _line, _since, _to, direct_lines, kind_lines, split,
                                  undone_lines)
 
@@ -36,6 +37,7 @@ def release(data: dict) -> str:
     picked = sorted((e for e in changes if e["highlight"]), key=lambda e: e["number"])
     if picked:
         out += ["", "## Highlights", "", *map(_line, picked)]
+    out += number_lines(data)
     folded = [(f"{HEADINGS[kind]} ({len(rows)})", kind_lines(rows, after_blank=True))
               for kind in KINDS if (rows := [e for e in changes if e["kind"] == kind])]
     if undone:

@@ -15,6 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_stats as ts  # noqa: E402
 from release_fixture import REPO, TAG, History, sha  # noqa: E402
 from diaktoros import release_notes, release_notes_text, release_notes_who  # noqa: E402
+from diaktoros.util import iso_epoch  # noqa: E402
 
 LOOP = {"repo": REPO, "id": "w", "fixers": ["fix-bot"], "reviewers": ["rev-bot"],
         "operator_agents": ["Drey-Agent"], "maintainers": ["Maint"], "read_token": "reader-bot"}
@@ -50,7 +51,9 @@ class Facts(ts.Ledger):
         self.assertEqual(data["gaps"], [])
         # The merge's second parent (the PR's own commit) is in the range and is not an entry.
         self.assertEqual(len(self.h.side), 1)
-        self.assertEqual(data["to"], {"ref": "main", "sha": direct, "release": None})
+        self.assertEqual(data["to"], {"ref": "main", "sha": direct, "release": None,
+                                      "at": iso_epoch("2026-12-01T00:00:00Z")})
+        self.assertEqual(data["since"]["at"], iso_epoch(self.h.base_date))
         self.assertEqual([(c["names"], c["checked"]) for c in data["direct"]], [(None, True)])
         self.assertEqual([e["url"] for e in data["pulls"]],
                          [f"https://github.com/{REPO}/pull/102", f"https://github.com/{REPO}/pull/101"])
