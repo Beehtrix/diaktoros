@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
 import hashlib
 import io
 import json
@@ -169,7 +170,13 @@ class Host:
         path.chmod(0o600)
 
     def model(self, request: dict) -> bytes:
-        """The model's answer: the turn's command, then, once it has run, that it is done."""
+        """The model's answer: the turn's command, then, once it has run, that it is done. A
+        request that offers no tools is not a turn: some versions of Hermes ask for a title."""
+        if not request.get("tools"):
+            return json.dumps({"id": "scripted", "object": "chat.completion", "created": 1,
+                               "model": "scripted-model", "choices": [{
+                                   "index": 0, "finish_reason": "stop",
+                                   "message": {"role": "assistant", "content": "Scripted"}}]}).encode()
         ran = [message for message in request.get("messages", []) if message.get("role") == "tool"]
         if ran:
             self.output = str(ran[-1].get("content"))
@@ -252,14 +259,13 @@ class Host:
         return sorted(self.ledger("seat, state"))
 
     def ledger(self, columns: str) -> list[tuple]:
-        """``columns`` of every run; none when the ledger does not have them."""
-        ledger = sqlite3.connect(self.home / "state" / "diaktoros-runs.sqlite")
+        """``columns`` of every run; none when there is no ledger, or it does not have them."""
+        path = self.home / "state" / "diaktoros-runs.sqlite"
         try:
-            return ledger.execute(f"SELECT {columns} FROM runs").fetchall()
+            with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as ledger:
+                return ledger.execute(f"SELECT {columns} FROM runs").fetchall()
         except sqlite3.Error:
             return []
-        finally:
-            ledger.close()
 
     # -- counting ---------------------------------------------------------------------------
 

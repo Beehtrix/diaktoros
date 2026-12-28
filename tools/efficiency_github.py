@@ -438,7 +438,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if self.path == self.server.model_path:
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            self.answer(200, self.server.model(request), Content_Type="text/event-stream")
+            self.answer(200, self.server.model(request), Content_Type=(
+                "text/event-stream" if request.get("stream") else "application/json"))
         else:
             self.handle_github()
 

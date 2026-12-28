@@ -41,8 +41,9 @@ def call(login, path, body=None, etag=None, host="https://api.github.com"):
             return exc.code, b"", None
 
 def model():
-    settings = json.loads((HOME / "diaktoros-runtime.json").read_text())
-    call("reader", "", {"messages": []}, host=settings["upstream"])
+    upstream = json.loads((HOME / "diaktoros-runtime.json").read_text())["upstream"]
+    call("reader", "", {"messages": [], "tools": [{}]}, host=upstream)
+    assert json.loads(call("reader", "", {"messages": []}, host=upstream)[1])["choices"]
 
 def ran(seat):
     (HOME / "state").mkdir(exist_ok=True)
