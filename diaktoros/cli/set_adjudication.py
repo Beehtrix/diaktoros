@@ -138,7 +138,10 @@ def _check(args, loop: dict):
         except config.ConfigError as exc:
             print(f"refused: {exc}")
             return 2
-        return {**plan, "off": True, "updated": updated}
+        # Here, not only at the write: ``set`` writes its other changes from this loop (#3645).
+        retired = []
+        updated = credentials.without_retired(loop, updated, retired.append)
+        return {**plan, "off": True, "updated": updated, "retired": retired}
 
     d = settings_form.settings_defaults(cli_common._SETTINGS)
     profile = (str(getattr(args, "adjudicator_profile", None) or "").strip()
@@ -203,8 +206,8 @@ def _committed(plan: dict) -> int:
                                               if other["id"] != loop["id"]]])
         print(f"[{loop['id']}] adjudication off: route {old_route} removed — a spent cap now "
               "writes only the breach marker (existing markers and rulings stay in the ledger)")
-        for line in shims:
-            print(f"  {line}")
+        for line in plan["retired"] + [f"  {line}" for line in shims]:
+            print(line)
         return 0
 
     with route_rebind.rebinding(updated), config.push_policy_lock():

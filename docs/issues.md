@@ -435,8 +435,9 @@ The first command disables triage **and issue fixes**, removing configuration, r
 and shim, and with hook-admin permission removing the repository issues hook. Without
 `--admin-token`, the hook stays and receives 404s; remove it on GitHub. The second
 command is an alternative: an empty `--fix-label` disables only issue fixes and preserves
-triage. Already posted labels/comments, opened PRs, ledger history, token mappings,
-`seats.triage` settings and fixer push permission remain. Revoke push permission separately
+triage. Already posted labels/comments, opened PRs, ledger history,
+`seats.triage` settings and fixer push permission remain. A login only triage used loses its token
+mapping with the first command (the token itself stays; pass `--token` to turn triage on again). Revoke push permission separately
 with `fixer-push --loop "<loop-id>" --disable`. Do not assume disabling reverses an
 already accepted write or stops an in-flight child.
 

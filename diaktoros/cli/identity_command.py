@@ -289,7 +289,7 @@ def cmd_identity(args) -> int:
         print(f"[{lid}] dry run: {seat} {old or '(none)'} → {login} ({kind}); resolved on GitHub as "
               f"{account.get('login')} (id {account.get('id')}); nothing written")
         return 0
-    cli_common._write_config(updated)
+    cli_common._write_config(updated, keep_old=True)
     print(f"[{lid}] {seat}: {old or '(none)'} → {login} ({kind}); resolved on GitHub as "
           f"{account.get('login')} (id {account.get('id')})")
     if old and old.lower() != login.lower() and seat in ("reviewer", "fixer"):
