@@ -2087,9 +2087,10 @@ It holds `migrate`'s pause marker for its run (gates defer, the worker
 claims nothing), refuses to overwrite existing files, routes or the watchdog job without
 `--force`, rewrites the shims, and recreates the watchdog job through `hermes cron` and reads it
 back. It checks that the token files the loops name exist and lists any that are missing.
-`--dry-run` reads the archive back like `backup --verify` and exits `2`, `NOT RESTORABLE`, if it
-cannot. Exit `1` means a step is not finished or `doctor`
-listed a check that is not verified.
+It reads the archive back like `backup --verify` before it writes anything, with or without
+`--dry-run` or `--force`, and exits `2`, `NOT RESTORABLE`, if it cannot. It works on a private copy
+in the system's temporary directory, so what it checked is what it puts back. Exit `1` means a step
+is not finished or `doctor` listed a check that is not verified.
 
 Not restored, because the archive does not hold them: GitHub tokens (PATs) and App private keys,
 Hermes profiles, model logins, and the plugin's lock files and in-progress temp files (see
