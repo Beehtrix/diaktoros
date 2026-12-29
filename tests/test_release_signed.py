@@ -42,7 +42,8 @@ class Signature(unittest.TestCase):
                            ("Mentions `<pre>` and `<!--`.\n\n\u2014 Robin", "Robin"),
                            ("<details>\ntext\n\n</details>\n\n\u2014 Robin", "Robin"),
                            ("<pre>\ntext\n</pre>\n\n\u2014 Robin", "Robin"),
-                           ("\u2014 Robin\n<!-- a tool's mark -->", "Robin")):
+                           ("\u2014 Robin\n<!-- a tool's mark -->", "Robin"),
+                           ("<pre><code>x</code></PRE>\n\n\u2014 Robin", "Robin")):
             with self.subTest(body):
                 self.assertEqual(signer(body, NAMES), name)
 
@@ -62,7 +63,10 @@ class Signature(unittest.TestCase):
                      "`a span\n\u2014 Robin\nthat ends` here", "<pre>\n\u2014 Robin\n</pre>",
                      # #3623: raw HTML with no end holds the rest, blank lines too.
                      "<pre>\n\u2014 Robin", "<script>\n\n\u2014 Robin", "a <PRE>\n\nb\n\n\u2014 Robin",
-                     "<div>\n\u2014 Robin", "</pre>\n<pre>\n\n\u2014 Robin",
+                     "<div>\n\u2014 Robin",
+                     # Only its own end tag ends one (review of #3622, F2).
+                     "<pre>\n</code>\n\n\u2014 Robin", "<pre>\n<code>x</code>\n\n\u2014 Robin",
+                     "<Script>\n</style></pre>\n\n\u2014 Robin","</pre>\n<pre>\n\n\u2014 Robin",
                      f"\u2014 Robin\n\n{FENCE}\nnever closed", f"{FENCE}\n{FENCE} not a close\n\u2014 Robin"):
             with self.subTest(body):
                 self.assertIsNone(signer(body, NAMES))

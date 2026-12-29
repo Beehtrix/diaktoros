@@ -20,10 +20,11 @@ from .release_notes_bare import _LINE_END, _QUOTE, _closes
 
 _SIGNED = re.compile(r" {0,3}(?:\u2014|--)[ \t]*(\S(?:.*\S)?)[ \t]*")
 _FENCE = re.compile(r"[ \t]*(`{3,}(?!.*`)|~{3,})(.*)")
-_SPAN = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
+# ``[`]`` and not a bare backtick after a ``!``: Hermes's install scanner reads that as a command.
+_SPAN = re.compile(r"(`+)(?![`]).*?(?<![`])\1(?![`])")
 # HTML that holds text as it is until its own end tag, however many blank lines are in it. Any
 # other tag that begins a line starts raw HTML up to the next blank line.
-_HOLDS = re.compile(r"<(/?)(?:pre|script|style|textarea|code)\b", re.I)
+_HOLDS = re.compile(r"<(/?)(pre|script|style|textarea|code)\b", re.I)
 _TAG = re.compile(r" {0,3}</?[A-Za-z]")
 
 
@@ -59,8 +60,8 @@ def _may_be_open(before: list) -> bool:
     """Whether something ``before`` opened may still hold the line after it: a comment, HTML that
     holds its text, or the paragraph of a block quote or of raw HTML."""
     text = _SPAN.sub("", "\n".join(before))
-    held = [found.group(1) for found in _HOLDS.finditer(text)]
-    if text.rfind("<!--") > text.rfind("-->") or (held and not held[-1]):
+    ended = {found.group(2).lower(): bool(found.group(1)) for found in _HOLDS.finditer(text)}
+    if text.rfind("<!--") > text.rfind("-->") or not all(ended.values()):    # each by its own tag
         return True
     for line in reversed(before):
         if not line.strip(" \t"):
