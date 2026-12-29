@@ -91,6 +91,57 @@ class Signature(unittest.TestCase):
                 self.assertIsNone(signer(f"{above}\n\u2014 Robin", NAMES))
                 self.assertIsNone(signer(f"{above}\n\u2014 Robin\n</pre></code>", NAMES))
 
+    def test_a_comment_left_open_in_raw_html_hides_what_is_below_the_block(self):
+        # #3792, each as GitHub renders it. Only a ``-->`` in raw HTML ends one, so below a later
+        # one nothing is sure.
+        hint = "<details>\n<!-- Sign like this:\n\n\u2014 Robin\n\n-->\n</details>"
+        for body, name in ((f"{hint}\n\nText.", None), (f"\u2014 Wren\n\n{hint}", "Wren"),
+                           (f"\u2014 Wren\n\n{hint}\n\n\u2014 Wren", "Wren"),
+                           (f"{hint}\n\n\u2014 Wren", None),
+                           (f"\u2014 Robin\n\n{hint}\n\n\u2014 Wren", None),
+                           ("\u2014 Wren\n\n<div>\n<!-- a\n\n<!-- b -->\n\n\u2014 Robin", None),
+                           ("\u2014 Wren\n\n<div>\n<!-- a\n\n\u2014 Robin", "Wren"),
+                           # A comment that is its own block: opened again on its last line, or cut off
+                           # by the end of its list item.
+                           ("\u2014 Wren\n\n<!-- a --> <!-- b\n\n\u2014 Robin", "Wren"),
+                           ("\u2014 Wren\n\n- x\n  <!-- a\n\nText\n\n\u2014 Robin", "Wren"),
+                           # Above the comment, on its block's own line, it is shown; and one that a
+                           # tag further up may hold stays in doubt.
+                           ("\u2014 Wren\n\n<div>\n\u2014 Robin\n<!-- a\n\nText", None),
+                           ("\u2014 Wren\n\n<pre>x</pre>\n\n\u2014 Robin\n\n<div>\n<!-- a\n\nText", None),
+                           # Not sure to be a comment: a broken tag holds it, or a script does.
+                           ("\u2014 Wren\n\n<div <!-- a>\n</div>\n\n\u2014 Robin", None),
+                           ("\u2014 Wren\n\n<div><script>\n<!-- a\n\n\u2014 Robin", None)):
+            with self.subTest(body):
+                self.assertEqual(signer(body, NAMES), name)
+
+    def test_a_comment_that_ends_in_raw_html_hides_nothing_below(self):
+        for above in ("<div>\n<!--\n<pre>\n-->\n</div>", "<div>\n<!-- a ?>\n<pre> -->\n</div>",
+                      "<div>\n<!--> x\n</div>", "<div>\n<!---> x\n</div>", "<div>\n<!-- a --!>\n</div>",
+                      "<div title='<!--'>\n</div>", "<!-- a\n\n<pre> --> <br>", "<!-- a ?>\ntext -->",
+                      "text <!-- a",
+                      "<b><!-- a\nb --> c</b>", f"{FENCE}\n<!-- a\n{FENCE}", "    <!-- a"):
+            with self.subTest(above):
+                self.assertEqual(signer(f"\u2014 Wren\n\n{above}\n\n\u2014 Robin", NAMES), "Robin")
+
+    def test_an_earlier_signature_stands_in_for_one_in_doubt_only_if_it_is_the_same(self):
+        # #3788: GitHub shows both names of the first, so the first of them did not sign last.
+        for between in ("<pre>example</pre>\n\n", "a <code>b\n\n", "> A reply:\n", "`a span\n"):
+            for first, name in (("Wren", None), ("Robin", "Robin")):
+                with self.subTest(between, first=first):
+                    self.assertEqual(signer(f"\u2014 {first}\n\n{between}\u2014 Robin", NAMES), name)
+        # On a line of a raw HTML block, or after a ``<!--`` that never closes and so is text.
+        for between in ("<details>\nx\n</details>\n", "<div>\n", "<div>\n<!-- a\n-->\n", "text <!-- a\n"):
+            for first, name in (("Wren", None), ("Robin", "Robin")):
+                with self.subTest(between, first=first):
+                    self.assertEqual(signer(f"\u2014 {first}\n\n{between}\u2014 Robin", NAMES), name)
+        for quoted in ("<div>\n<!--\n\u2014 Robin\n-->\n</div>", "<!--\n\u2014 Robin\n-->",
+                       "text <!-- a\n\u2014 Robin\n-->"):      # in a comment that closes: not shown
+            with self.subTest(quoted):
+                self.assertEqual(signer(f"\u2014 Wren\n\n{quoted}", NAMES), "Wren")
+        self.assertIsNone(signer("\u2014 Robin\n\n> A\n\u2014 Wren\n\n> B\n\u2014 Robin", NAMES))
+        self.assertIsNone(signer("> A\n\u2014 Robin\n\n> B\n\u2014 Robin", NAMES))
+
 
 class Counted(unittest.TestCase):
     def setUp(self):

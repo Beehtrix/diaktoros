@@ -922,8 +922,10 @@ What it reads, and what it says:
     --release-signer NAME`). A signature is a line of its own that is a dash and a listed name,
     `— Robin` or `--Robin`, whatever its case; the last one counts, and a tool's footer may follow
     it. It counts only on a pull request of the loop's own or its maintainers' accounts, and one
-    that may be quoted (in a code block, a comment or a quoted reply) is not read. A pull request
-    with none is unsigned: nothing is guessed from its branch or its wording.
+    that may be quoted (in a code block, a comment or a quoted reply) is not read. If the last one
+    only may be quoted (it is below a `<pre>`, say) and another name signed above it, which of the
+    two signed is not known. Such a pull request, and one with no signature, is unsigned: nothing
+    is guessed from its branch or its wording.
   - **Issues resolved** are those closed as completed and still closed. "By a pull request in this
     release" is GitHub's own link from the issue to a merged pull request of the range.
   - **Reviews** are the reviewer's, from the ledger, with a verdict on record.
