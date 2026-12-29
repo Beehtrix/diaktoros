@@ -31,7 +31,7 @@ from diaktoros import cli, config, routes  # noqa: E402
 from diaktoros.state import backup  # noqa: E402
 from diaktoros.state import migrate  # noqa: E402
 from diaktoros import conflict_scan, onboarding, util  # noqa: E402
-from diaktoros.state import restore_checks  # noqa: E402
+from diaktoros.state import restore_checks, restore_settle  # noqa: E402
 from diaktoros import state as state_mod  # noqa: E402
 from diaktoros.cli import lifecycle as cli_lifecycle  # noqa: E402
 from diaktoros.cli import common as cli_common  # noqa: E402
@@ -1591,6 +1591,18 @@ class MigrateBacksUpFirst(Base):
         self.assertIn(line.removeprefix("backup: "), direct.splitlines())
 
 
+def swap_fails_once(target, failed):
+    """The disk fills as a restore puts ``target`` in place (a hard link); ``failed`` notes it."""
+    real = os.link
+
+    def flaky(src, dst, *a, **k):
+        if Path(dst) == target and not failed:
+            failed.append(dst)
+            raise OSError(28, "No space left on device")
+        return real(src, dst, *a, **k)
+    return mock.patch.object(os, "link", flaky)
+
+
 class AllOrNothing(Base):
     """#1049: a restore that fails partway leaves the live files as they were, and every restore
     that overwrites something first backs the live install up, through ``cmd_restore``."""
@@ -1607,14 +1619,8 @@ class AllOrNothing(Base):
         out = self.changed_live_install()
         runtime = self.root / "home" / "diaktoros-runtime.json"
         queue = self.state / "queue.json"
-        real, failed = os.replace, []
-
-        def flaky(src, dst, *a, **k):
-            if Path(dst) == queue and not failed:      # the disk fills on the state file
-                failed.append(dst)
-                raise OSError(28, "No space left on device")
-            return real(src, dst, *a, **k)
-        with mock.patch.object(os, "replace", flaky):
+        failed = []
+        with swap_fails_once(queue, failed):
             code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
         self.assertEqual(code, 2, text)
         self.assertTrue(failed)
@@ -1633,14 +1639,11 @@ class AllOrNothing(Base):
         real, failed, stuck = os.replace, [], []
 
         def flaky(src, dst, *a, **k):
-            if Path(dst) == queue and not failed:      # the swap fails on the state file
-                failed.append(dst)
-                raise OSError(28, "No space left on device")
             if Path(dst) == runtime and ".pre-restore-" in Path(src).name:
-                stuck.append(src)                      # and the rollback cannot put this back
+                stuck.append(src)                      # the rollback cannot put this back
                 raise OSError(5, "Input/output error")
             return real(src, dst, *a, **k)
-        with mock.patch.object(os, "replace", flaky):
+        with swap_fails_once(queue, failed), mock.patch.object(os, "replace", flaky):
             code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
         self.assertEqual(code, 2, text)
         self.assertTrue(failed)
@@ -1965,7 +1968,7 @@ class Verify(Base):
     def test_a_ledger_snapshot_failing_the_integrity_check_fails_verify(self):
         with mock.patch.object(backup.sqlite3, "connect") as connect:
             connect.return_value.execute.return_value = [("row 1 missing from index x",)]
-            why = backup._ledger_problem(self.db)
+            why = restore_settle.ledger_problem(self.db)
         self.assertIn("integrity check", why)
 
     def test_a_member_the_manifest_names_but_the_archive_lacks_fails_verify(self):

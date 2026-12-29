@@ -39,6 +39,25 @@ CORE = {"id", "state", "owner", "lease", "error", "created", "updated"}
 PUSH_IN_FLIGHT = "post-write push quarantine: in flight with push intent when the backup was taken"
 
 
+def ledger_problem(path: pathlib.Path) -> str | None:
+    """Why the extracted ledger snapshot at ``path`` is not a usable SQLite database, or None.
+
+    Opened on the caller's private scratch copy, never on the archive or the live ledger."""
+    if path.stat().st_size == 0:
+        return "the ledger snapshot is empty"
+    try:
+        con = sqlite3.connect(path, timeout=LOCK_WAIT_S)
+        try:
+            rows = [row[0] for row in con.execute("PRAGMA integrity_check")]
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        return f"the ledger snapshot does not open as SQLite ({type(exc).__name__}: {exc})"
+    if rows == ["ok"]:
+        return None
+    return "the ledger snapshot fails SQLite's integrity check: " + "; ".join(rows[:3])
+
+
 def settle(ledger: pathlib.Path) -> list[dict]:
     """Settle the in-flight runs of the ledger file at ``ledger`` (a staged copy, never the live
     one) and return those marked uncertain, oldest first, each ``{"id", "seat", "repo", "pr",

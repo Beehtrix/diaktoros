@@ -61,7 +61,7 @@ import tempfile
 import time
 import zlib
 
-from .ledger import LOCK_WAIT_S, read_only
+from .ledger import read_only
 from ..config import credentials
 from ..config import install_marker
 from .. import config, route_intent, routes, run_supervisor, token_store, util
@@ -552,25 +552,6 @@ def read_manifest(archive: pathlib.Path) -> dict:
     return manifest
 
 
-def _ledger_problem(path: pathlib.Path) -> str | None:
-    """Why the extracted ledger snapshot at ``path`` is not a usable SQLite database, or None.
-
-    Opened on the caller's private scratch copy, never on the archive or the live ledger."""
-    if path.stat().st_size == 0:
-        return "the ledger snapshot is empty"
-    try:
-        con = sqlite3.connect(path, timeout=LOCK_WAIT_S)
-        try:
-            rows = [row[0] for row in con.execute("PRAGMA integrity_check")]
-        finally:
-            con.close()
-    except sqlite3.Error as exc:
-        return f"the ledger snapshot does not open as SQLite ({type(exc).__name__}: {exc})"
-    if rows == ["ok"]:
-        return None
-    return "the ledger snapshot fails SQLite's integrity check: " + "; ".join(rows[:3])
-
-
 def _read_stream_to_end(archive: pathlib.Path) -> None:
     """Decompress the whole gzip stream of ``archive`` and throw the bytes away.
 
@@ -594,6 +575,7 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
     archive is restorable as far as its bytes go. Whether it is *safe* to restore here is
     ``restore_checks.unsafe``'s question. ``restore`` asks both, dry run or not. A manifest
     that does not read raises ``BackupError``."""
+    from . import restore_settle  # noqa: PLC0415 - backup is imported early, this rarely
     manifest = read_manifest(archive)
     problems: list[str] = []
     read = 0
@@ -615,7 +597,7 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
                 if copy.stat().st_size != member.size:
                     problems.append(f"{entry['path']}: {entry['member']} is truncated")
                 elif entry.get("kind") == "ledger":
-                    why = _ledger_problem(copy)
+                    why = restore_settle.ledger_problem(copy)
                     if why:
                         problems.append(f"{entry['path']}: {why}")
                 copy.unlink()        # one member's room at a time: every restore needs it (#3534)
@@ -679,7 +661,7 @@ def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
     """Put each staged file in place, journalling in ``undo`` how to take it back: each live file
     it displaces (and, for the ledger, its ``-wal``/``-shm``/``-journal`` sidecars, which belong
     to the live database, not the restored one) is renamed aside first, as ``(path, aside)``; a
-    path that did not exist is ``(path, None)``."""
+    path that did not exist is ``(path, None)``. The staged file stays, for ``_roll_back``."""
     from . import restore_checks  # noqa: PLC0415 - imports the gates
     for tmp, target, ledger in staged:
         sides = [pathlib.Path(str(target) + s) for s in ("-wal", "-shm", "-journal")] if ledger else []
@@ -688,20 +670,25 @@ def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
                 aside = path.with_name(f".{path.name}.pre-restore-{os.getpid()}")
                 os.rename(path, aside)
                 undo.append((path, aside))
-                if path == target:
+                if path in (found or ()):          # the target, and a ledger's ``-wal``
                     restore_checks.require_same(path, aside, found)
             else:
                 undo.append((path, None))
-        os.replace(tmp, target)
+        restore_checks.put_new(tmp, target)
 
 
-def _roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]]) -> list[str]:
+def _roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]], staged=()) -> list[str]:
     """Undo ``_swap_in``'s journal, newest first: each displaced file goes back, each path that
-    did not exist before is removed. Returns what could not be put back, as text."""
-    left = []
+    did not exist before is removed. Another program's file at a target of ``staged`` stays.
+    Returns what could not be put back, as text."""
+    from .restore_checks import another_programs  # noqa: PLC0415 - imports the gates
+    left, theirs = [], another_programs(staged)
     for path, aside in reversed(undo):
         try:
-            if aside is None:
+            if theirs(path):
+                if aside:
+                    left.append(f"{path} (another program wrote it; the original is at {aside})")
+            elif aside is None:
                 path.unlink(missing_ok=True)
             else:
                 os.replace(aside, path)
@@ -760,7 +747,7 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
         try:
             _swap_in(staged, undo, found)
         except BaseException as exc:
-            left = _roll_back(undo)
+            left = _roll_back(undo, staged)
             if left:
                 raise BackupError(f"restore failed ({exc}) and could not be undone for: "
                                   + "; ".join(left)) from exc

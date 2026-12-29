@@ -256,24 +256,56 @@ def require_covered(writes, manifest: dict) -> None:
             + (" ..." if len(left) > 5 else ""))
 
 
-def as_found(path) -> tuple | None:
+def as_found(path, *, wal: bool = False) -> tuple | None:
     """What is at ``path`` now, as an identity that a write or a replacement changes and a rename
-    does not; ``None`` when nothing is there."""
+    does not; ``None`` when nothing is there, or a ledger's ``wal`` that is empty: reading the
+    ledger makes one."""
     try:
         at = os.lstat(path)
     except FileNotFoundError:
         return None
+    if wal and not at.st_size:
+        return None
     return at.st_dev, at.st_ino, at.st_size, at.st_mtime_ns
 
 
-def require_same(path: pathlib.Path, at: pathlib.Path, found: dict | None) -> None:
-    """Raise ``BackupError`` unless what is ``at`` (``path``, or where it was set aside) is what
-    was at ``path`` before the undo backup (``found``: each target's ``as_found`` then). Anything
-    a program outside the pause wrote there since is not in that backup (#3535)."""
+def found_now(manifest: dict) -> dict:
+    """``as_found`` for each target of ``manifest``, and for a ledger's ``-wal``: a commit goes
+    there first and leaves the ledger file as it was."""
+    wals = [f["path"] + "-wal" for f in manifest["files"] if f.get("kind") == "ledger"]
+    return {**{pathlib.Path(wal): as_found(wal, wal=True) for wal in wals},
+            **{pathlib.Path(f["path"]): as_found(f["path"]) for f in manifest["files"]}}
+
+
+def written_meanwhile(path: pathlib.Path) -> Exception:
+    """The ``BackupError`` for a target a program outside the pause wrote since the undo backup:
+    what it wrote is not in that backup, so it is not overwritten (#3535)."""
     from . import backup
-    if found is not None and as_found(at) != found[path]:
-        raise backup.BackupError(f"{path} was written while the restore ran, after the backup of "
-                                 "the live install; run restore again")
+    return backup.BackupError(f"{path} was written while the restore ran, after the backup of the "
+                              "live install; run restore again")
+
+
+def require_same(path: pathlib.Path, at: pathlib.Path, found: dict | None) -> None:
+    """Raise ``written_meanwhile`` unless what is ``at`` (``path``, or where it was set aside) is
+    what was at ``path`` before the undo backup (``found``: each target's ``as_found`` then)."""
+    if found is not None and as_found(at, wal=path.name.endswith("-wal")) != found[path]:
+        raise written_meanwhile(path)
+
+
+def put_new(staged: pathlib.Path, target: pathlib.Path) -> None:
+    """Give the ``staged`` file the name ``target`` as well, by a hard link: unlike a rename it
+    refuses a file that is there, so one made after every check is not overwritten either."""
+    try:
+        os.link(staged, target)
+    except FileExistsError:
+        raise written_meanwhile(target) from None
+
+
+def another_programs(staged):
+    """A test for ``path``: a target of ``staged`` that holds something, and not a staged file."""
+    targets = {target for _, target, _ in staged}
+    ours = {None, *(as_found(tmp) for tmp, _, _ in staged)}
+    return lambda path: path in targets and as_found(path) not in ours
 
 
 def refusal(manifest: dict, *, force: bool) -> str:

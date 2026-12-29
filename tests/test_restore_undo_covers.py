@@ -8,7 +8,10 @@ Uses the ``test_backup`` fixture: a real temporary home, ledger, state files and
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
 import json
+import os
+import sqlite3
 import sys
 from pathlib import Path
 import unittest
@@ -243,6 +246,95 @@ class WrittenMeanwhile(Fixture):
                     after.pop(str(migrate.marker_path()), None)   # a swap that began stays paused
                     self.assertEqual(after, before)
                     self.assertEqual("nothing was written" in text, moment == "after the backup")
+
+    def restore_as_it_is_put_in_place(self) -> tuple[int, str]:
+        """Restore, with the queue written after the last look at it: once whatever was there is
+        out of the way, and just before the restored file takes the name."""
+        real, done = os.link, []
+
+        def link(src, dst, *a, **kw):
+            if Path(dst) == self.queue and not done:
+                self.assertFalse(self.queue.exists())
+                done.append(self.queue.write_text("LATE"))
+            return real(src, dst, *a, **kw)
+        with mock.patch.object(os, "link", link):
+            result = self.restore()
+        self.assertEqual(len(done), 1)
+        return result
+
+    def litter(self) -> list[str]:
+        return [p.name for p in self.home.rglob(".*restore-*")]
+
+    def test_one_written_as_the_restored_file_takes_its_name_is_not_overwritten(self):
+        """Review of #3802, F3 again: on an empty install, and where a live file was moved aside."""
+        backup.create(self.archive)
+        for live in (True, False):
+            with self.subTest(live_file=live):
+                migrate.marker_path().unlink(missing_ok=True)
+                self.queue.write_text(LIVE)
+                if not live:
+                    self.wipe()
+                runtime = self.home / "diaktoros-runtime.json"
+                before = runtime.read_bytes() if live else None
+                code, text = self.restore_as_it_is_put_in_place()
+                self.assertEqual(code, 2, text)
+                self.assertIn(f"{self.queue} was written while the restore ran", text)
+                self.assertEqual(self.queue.read_text(), "LATE")      # nor by the rollback
+                self.assertEqual(runtime.read_bytes() if live else runtime.exists() or None, before)
+                if live:       # the name is taken, so the original stays aside, and is named
+                    [aside] = self.litter()
+                    self.assertIn(f"the original is at {self.state / aside}", text)
+                    self.assertEqual((self.state / aside).read_text(), LIVE)
+                    (self.state / aside).unlink()
+                self.assertEqual(self.litter(), [])
+
+    def test_a_ledger_row_committed_after_the_undo_backup_is_not_lost(self):
+        """A commit goes to the ledger's ``-wal`` first and leaves the ledger file as it was."""
+        ledger = self.db
+        backup.create(self.archive)
+        for earlier in (False, True):       # a ``-wal`` with rows the undo backup does hold
+            with self.subTest(wal_before=earlier), \
+                    contextlib.closing(sqlite3.connect(ledger)) as con:
+                migrate.marker_path().unlink(missing_ok=True)
+                con.execute("PRAGMA journal_mode=WAL")
+                con.execute("CREATE TABLE IF NOT EXISTS late (x)")
+                con.commit()
+                if not earlier:
+                    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+                def commit():
+                    con.execute("INSERT INTO late VALUES (1)")
+                    con.commit()
+                rows = con.execute("SELECT count(*) FROM late").fetchone()[0]
+                code, text = self.restore_while("at the swap", commit)
+                self.assertEqual(code, 2, text)
+                self.assertIn(f"{ledger}-wal was written while the restore ran", text)
+                with contextlib.closing(sqlite3.connect(ledger)) as again:
+                    self.assertEqual(again.execute("SELECT count(*) FROM late").fetchone()[0],
+                                     rows + 1)
+
+    def test_a_ledger_in_use_and_not_written_is_restored_and_undone(self):
+        """Its ``-wal`` alone does not refuse the restore: the undo backup holds those rows. Nor
+        does the empty one that reading a ledger leaves."""
+        ledger = self.db
+        backup.create(self.archive)
+        with contextlib.closing(sqlite3.connect(ledger)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
+        code, text = self.restore_while("at the swap", Path(f"{ledger}-wal").touch)
+        self.assertEqual(code, 0, text)
+        migrate.marker_path().unlink(missing_ok=True)
+        self.undo_archives()[0].unlink()
+        with contextlib.closing(sqlite3.connect(ledger)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("CREATE TABLE late (x)")
+            con.commit()
+            self.assertGreater(Path(f"{ledger}-wal").stat().st_size, 0)
+            code, text = self.restore()
+        self.assertEqual(code, 0, text)
+        code, text = self.restore(self.undo_archives()[0])
+        self.assertEqual(code, 0, text)
+        with contextlib.closing(sqlite3.connect(ledger)) as con:
+            self.assertEqual(con.execute("SELECT count(*) FROM late").fetchone(), (0,))
 
     def test_one_that_appears_on_an_empty_install_is_not_overwritten(self):
         """No undo backup is taken there, so nothing else would hold it."""
