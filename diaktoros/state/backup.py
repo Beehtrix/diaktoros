@@ -241,9 +241,11 @@ def _transient(path: pathlib.Path, root: pathlib.Path) -> bool:
     return util.is_temp_name(path.name) and util.temp_in_use(path)
 
 
-def _regular_files(root: pathlib.Path, skipped: list[str] | None = None) -> list[pathlib.Path]:
+def _regular_files(root: pathlib.Path, skipped: list[str] | None = None,
+                   keep: frozenset[str] = frozenset()) -> list[pathlib.Path]:
     """The regular files to archive under ``root``. Each temp-shaped name left out is appended to
-    ``skipped`` when given, so the archive says what it did not take."""
+    ``skipped`` when given, so the archive says what it did not take. Scaffolding whose
+    ``_path_key`` is in ``keep`` is taken too: a restore overwrites it (#3535)."""
     if root.is_symlink() or not root.exists():
         return []
     if root.is_file():
@@ -256,7 +258,7 @@ def _regular_files(root: pathlib.Path, skipped: list[str] | None = None) -> list
             continue
         if path.resolve().is_relative_to(shared):
             continue        # live App tokens (#1780), even under a state_dir set to state/ itself
-        if _transient(path, root):
+        if _transient(path, root) and _path_key(path) not in keep:
             if skipped is not None and util.is_temp_name(path.name):
                 skipped.append(str(path))
             continue
@@ -465,9 +467,9 @@ def create(out: pathlib.Path | None = None, keep: int = DEFAULT_KEEP,
     A listed file that is gone by the time it is read is left out and named in ``skipped``
     (#1694), unless its path is in ``must_read``: then the backup fails with ``BackupError``.
     ``restore``'s undo snapshot passes every path it is about to write, so a file removed (and
-    perhaps recreated) while the snapshot reads it is never overwritten without being in it. The
-    snapshot also takes the kept state among them of a loop no config names any more, and fails
-    if one of them exists that it does not hold (``restore_checks``, #3535)."""
+    perhaps recreated) while the snapshot reads it is never overwritten without being in it. It
+    also takes the state among them a backup leaves out, and fails if one exists that it does
+    not hold (``restore_checks``, #3535)."""
     check_keep(keep)
     from .backup_pause import held_off  # noqa: PLC0415 - imports backup
     with held_off(held):         # no migrate or restore starts until the archive is whole (#2322)
@@ -499,7 +501,8 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
     with _loops_at_rest():
         loops = config.all_loops()
         files, skipped = _listed_files(loops)
-        files += [(path, path, "file") for path in restore_checks.kept_state(must_read, files)]
+        files += [(path, path, "file")
+                  for path in restore_checks.unlisted_state(must_read, files, loops)]
         manifest = _manifest(loops, skipped, half_moved)
     ledger = run_supervisor.production_ledger()
     out.parent.mkdir(parents=True, exist_ok=True)

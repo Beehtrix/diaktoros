@@ -133,15 +133,56 @@ class UndoCovers(tb.Base):
             {"member": "files/env", "path": str(env), "kind": "file"}), {"files/env": b"KEY=x"})
         self.assert_refused_untouched(env)
 
-    def test_an_empty_lock_file_at_a_target_does_not_refuse_the_restore(self):
-        """A backup leaves the plugin's empty locks out; an archive may still hold one."""
-        good, lock = self.root / "good.tar.gz", self.state / "state.lock"
+    def with_a_lock(self, lock: Path) -> None:
+        """An archive that puts data at ``lock``, where the live install has an empty file."""
+        good = self.root / "good.tar.gz"
+        good.unlink(missing_ok=True)
         backup.create(good)
         tb.rewrite_manifest(good, self.archive, lambda m: m["files"].append(
-            {"member": "files/lock", "path": str(lock), "kind": "file"}), {"files/lock": b""})
+            {"member": "files/lock", "path": str(lock), "kind": "file"}), {"files/lock": b"NEW"})
+        lock.parent.mkdir(parents=True, exist_ok=True)
         lock.write_text("")
-        code, text = self.restore()
-        self.assertEqual(code, 0, text)
+
+    def test_the_plugins_own_empty_lock_is_in_the_undo_archive_when_it_is_overwritten(self):
+        """A backup leaves these out; the undo of a restore that replaces one holds it."""
+        custom, state = self.home / "custom", self.home / "state"
+        custom.mkdir()
+        raw = json.loads(self.config.read_text())
+        for place, live in ((self.state, self.state),              # a loop configured now
+                            (custom, custom),                      # with a directory of its own
+                            (state / "diaktoros" / "removed", self.state),
+                            (state / "diaktoros-gate-failures", self.state)):
+            with self.subTest(place.name):
+                self.config.write_text(json.dumps({**raw, "state_dir": str(live)}))
+                lock = place / "state.lock"
+                spare = lock.with_name("breach.lock")
+                self.with_a_lock(lock)
+                spare.write_text("")
+                code, text = self.restore()
+                self.assertEqual((code, lock.read_text()), (0, "NEW"), text)
+                [undo] = self.undo_archives()
+                held = {f["path"] for f in backup.read_manifest(undo)["files"]}
+                self.assertIn(str(lock), held)
+                self.assertNotIn(str(spare), held)             # not overwritten: left out as ever
+                code, text = self.restore(undo)
+                self.assertEqual((code, lock.read_text()), (0, ""), text)
+                for path in self.undo_archives():
+                    path.unlink()
+
+    def test_an_empty_file_with_a_locks_name_elsewhere_refuses_the_restore(self):
+        """Review of #3802, F1: the name alone does not make it this plugin's."""
+        lock = self.home / "other" / "state.lock"
+        self.with_a_lock(lock)
+        self.assert_refused_untouched(lock)
+        self.assertEqual(lock.read_text(), "")
+
+    def test_an_empty_file_with_a_locks_name_deeper_in_a_loops_state_is_undone(self):
+        lock = self.state / "artifacts" / "7" / "state.lock"
+        self.with_a_lock(lock)
+        self.assertEqual(self.restore()[0], 0)
+        self.assertEqual(lock.read_text(), "NEW")
+        code, text = self.restore(self.undo_archives()[0])
+        self.assertEqual((code, lock.read_text()), (0, ""), text)
 
 
 if __name__ == "__main__":
