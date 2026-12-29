@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import errno
 import fcntl
 import math
 import os
 import re
 from pathlib import Path
+import secrets
 import sys
 import time
 from typing import NoReturn
@@ -139,6 +141,49 @@ def atomic_write(path, data: str | bytes, *, mode: int = 0o600, before_replace=N
         if temp is not None:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temp)
+
+
+def rename_new(src, dst) -> None:
+    """Rename ``src`` to ``dst`` only if nothing is there (``FileExistsError``), as one atomic step:
+    ``os.rename`` replaces a file. ``OSError`` with ``ENOSYS``, ``EINVAL`` or ``ENOTSUP`` where
+    the system or the filesystem has no such rename."""
+    import ctypes
+    libc, darwin = ctypes.CDLL(None, use_errno=True), sys.platform == "darwin"
+    rename = getattr(libc, "renamex_np" if darwin else "renameat2", None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+    names = os.fsencode(src), os.fsencode(dst)
+    path, at, flags = ctypes.c_char_p, ctypes.c_int, ctypes.c_uint
+    rename.argtypes, rename.restype = (path, path, flags) if darwin else (at, path, at, path, flags), at
+    # RENAME_EXCL, and RENAME_NOREPLACE from AT_FDCWD.
+    if rename(*names, 4) if darwin else rename(-100, names[0], -100, names[1], 1):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), os.fspath(src), None, os.fspath(dst))
+
+
+def prefix_beside(path: Path, role: str) -> str:
+    """``.<name>.<role>-``, for a file made beside ``path``. Only 100 bytes of ``path``'s own name
+    are in it, so with a short random end it fits wherever ``path`` itself does."""
+    return f".{os.fsencode(path.name)[:100].decode(errors='ignore')}.{role}-"
+
+
+def set_aside(path: Path, role: str) -> Path:
+    """Move ``path`` to an unpredictable name beside it (``prefix_beside``) and return that. It
+    never replaces a file, whenever one appears at the name: another name is taken instead. Where
+    there is no such rename it refuses: any other way has a moment in which a file can be lost."""
+    for _ in range(100):
+        aside = path.with_name(prefix_beside(path, role) + secrets.token_hex(4))
+        try:
+            rename_new(path, aside)
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):
+                raise
+            raise OSError(exc.errno, "this filesystem cannot rename a file without the risk of "
+                          "replacing another; move it aside yourself and try again", str(path)) from exc
+        return aside
+    raise FileExistsError(errno.EEXIST, "no free name to move it aside to", str(path))
 
 
 def append_keeping(path, line: str, keep: int, lock) -> None:

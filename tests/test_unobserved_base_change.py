@@ -118,6 +118,173 @@ class UnobservedBaseChange(unittest.TestCase):
         self.assertEqual(len(self.fix.enqueued), 1)
 
 
+class MovedDuringARefresh(unittest.TestCase):
+    """#3822: a refresh that read the PR before it moved never leaves its success posted."""
+
+    def setUp(self):
+        self.fresh()
+        for patch in (mock.patch.object(gh, "api", self.api),
+                      mock.patch.object(merge_check, "_blocked_counts", return_value={}),
+                      mock.patch.object(merge_check.ready, "collect_kinds", self.collect)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def fresh(self):
+        self.pr = UnobservedBaseChange()            # its gate and state; not its tests
+        self.addCleanup(self.pr.doCleanups)
+        self.pr.setUp()
+        self.fix, self.edited = self.pr.fix, self.pr.edited
+        self.fix.loop["merge_check"] = "on"
+        self.posted, self.when_posting, self.when_reading = [], None, None
+
+    def api(self, _loop, _path, method="GET", body=None, login=None):
+        hook, self.when_posting = self.when_posting, None
+        if hook:
+            hook()
+        self.posted.append(body["state"])
+        return {"context": merge_check.NAME}
+
+    def collect(self, *_args):
+        """What the refresh reads: a PR that nothing holds, as it was before the move."""
+        hook, self.when_reading = self.when_reading, None
+        if hook:
+            hook()
+        return [self.fix.child], {184: []}, ""
+
+    def refresh(self):
+        merge_check.refresh(self.fix.loop, self.fix.st)
+
+    def unread(self):
+        with mock.patch.object(self.fix, "live", return_value=None):
+            self.edited()
+
+    def test_the_old_success_goes_with_no_later_sweep(self):
+        for read in (True, False):
+            for when in ("when_posting", "when_reading"):
+                with self.subTest(read=read, when=when):
+                    self.fresh()
+                    setattr(self, when, self.edited if read else self.unread)
+                    self.refresh()
+                    self.assertEqual(self.posted[-1], "pending", self.posted)
+                    self.assertEqual(merge_check.posted_state(self.fix.st, 184, C), "pending")
+
+    def test_so_it_does_wherever_in_the_refresh_the_event_comes(self):
+        # Before each step that reads or writes the loop's state, one refresh for each; not the
+        # first, whose refresh reads the PR as the event left it.
+        def at(step, event):
+            """The refresh with ``event`` before its ``step``-th state access; how many it made."""
+            self.fresh()
+            st, seen = self.fix.st, []
+            real = st.locked
+
+            def locked():
+                if not seen or seen[-1] is not None:
+                    seen.append(len(seen))
+                    if len(seen) == step:
+                        seen.append(None)                   # the event's own do not count
+                        getattr(self, event)()
+                return real()
+            with mock.patch.object(st, "locked", locked):
+                self.refresh()
+            return len(seen)
+        for event in ("edited", "unread", "moved_and_closed"):
+            steps = at(0, event)
+            self.assertGreater(steps, 4)
+            for step in range(2, steps + 1):
+                at(step, event)
+                self.assertNotEqual(merge_check.posted_state(self.fix.st, 184, C), "success",
+                                    (event, step, self.posted))
+
+    def test_so_does_one_the_refresh_had_nothing_to_write_over(self):
+        # The refresh holds the PR and finds its success posted already: the event comes between.
+        self.refresh()
+        real, events = merge_check._digest, [self.edited]
+
+        def digest(*args):
+            if events:
+                events.pop()()
+            return real(*args)
+        with mock.patch.object(merge_check, "_digest", digest):
+            self.refresh()
+        self.assertEqual(self.posted, ["success", "pending"])
+
+    def test_so_does_one_while_another_prs_writer_holds_the_only_lock(self):
+        # Off Linux, and on a filesystem without byte-range locks, every PR has the same one.
+        other = {**self.fix.child, "number": 185, "head": {"ref": "x", "sha": PUSHED}}
+        with mock.patch.object(merge_check, "_OFD", False):
+            self.refresh()
+            self.when_posting = self.edited
+            with mock.patch.object(merge_check.ready, "collect_kinds", return_value=(
+                    [self.fix.child, other], {184: [], 185: []}, "")):
+                merge_check.refresh(self.fix.loop, self.fix.st, only={185})
+        self.assertEqual(self.posted, ["success", "success", "pending"])
+        self.assertEqual([merge_check.posted_state(self.fix.st, *pr) for pr in ((184, C), (185, PUSHED))],
+                         ["pending", "success"])
+
+    def test_no_other_prs_moves_push_one_out(self):
+        def many():
+            self.unread()
+            for number in range(1000, 1300):
+                merge_check.base_moved(self.fix.loop, self.fix.st, number, PUSHED, "parent")
+        self.when_reading = many
+        self.refresh()
+        self.assertEqual(set(self.posted), {"pending"})
+
+    def listed_as_closed(self):
+        """A refresh whose complete listing no longer shows the PR."""
+        other = {**self.fix.child, "number": 185, "head": {"ref": "x", "sha": PUSHED}}
+        with mock.patch.object(merge_check.ready, "collect_kinds",
+                               return_value=([other], {185: []}, "")):
+            self.refresh()
+
+    def moved_and_closed(self):
+        self.edited()
+        self.listed_as_closed()
+
+    def test_nor_does_the_pr_closing_and_reopening_meanwhile(self):
+        # The refresh read the PR before it moved, and writes after it was closed and reopened.
+        for posted in (False, True):
+            with self.subTest(posted=posted):
+                self.fresh()
+                if posted:
+                    self.refresh()
+                self.when_reading = self.moved_and_closed
+                self.refresh()
+                self.assertEqual(merge_check.posted_state(self.fix.st, 184, C), "pending")
+
+    def test_a_success_no_longer_on_record_is_taken_back_too(self):
+        # Listed as closed just before it was reopened and moved: its success is still on GitHub.
+        self.refresh()
+        self.listed_as_closed()
+        self.assertIsNone(merge_check.posted_state(self.fix.st, 184, C))
+        self.edited()
+        self.assertEqual(self.posted, ["success", "success", "pending"])
+
+    def test_another_edit_does_not_settle_a_move_whose_own_read_failed(self):
+        self.refresh()
+        self.unread()
+        self.edited({"title": {"from": "old"}})
+        self.refresh()
+        self.assertEqual((self.posted, self.pr.hold()), (["success", "pending"], None))
+        self.assertIn("fresh review enqueued", self.edited())           # its own event, run again
+
+    def test_a_pr_moved_while_closed_is_held_for_its_review_when_reopened(self):
+        self.fix.child["state"] = "closed"
+        self.edited()
+        self.assertEqual(self.fix.enqueued, [])
+        self.fix.child["state"] = "open"
+        self.fix.sweep([self.fix.child])
+        self.assertEqual(len(self.fix.enqueued), 1)
+
+    def test_no_success_until_the_event_is_settled_and_then_again(self):
+        self.unread()
+        self.refresh()                              # reads that began after the event
+        self.assertEqual(self.posted, ["pending"])
+        self.edited()                               # run again, and read this time
+        self.refresh()                              # the fresh review approved since
+        self.assertEqual(self.posted, ["pending", "success"])
+
+
 class GitHubDownAtTheEvent(unittest.TestCase):
     """The gate as the gateway runs it, a process of its own, whose reads of GitHub all fail."""
 

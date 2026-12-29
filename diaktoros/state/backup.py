@@ -640,13 +640,15 @@ def missing_tokens(manifest: dict) -> list[str]:
 
 def _stage(data, target: pathlib.Path) -> pathlib.Path:
     """Stream one archive member to a private temp file beside ``target`` and return its path.
-    Nothing live is touched: ``put_files`` swaps the staged files in only once every member has
-    been read and written."""
+    The file is new, 0600 and of an unpredictable name (``mkstemp``): nothing that was there, a
+    planted symlink included, is written through or reused (#3536). Nothing live is touched: ``put_files`` swaps the staged
+    files in only once every member has been read and written."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.restore-{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, name = tempfile.mkstemp(prefix=util.prefix_beside(target, "restore"), dir=target.parent)
+    tmp = pathlib.Path(name)
     try:
         with os.fdopen(fd, "wb") as stream:
+            os.fchmod(fd, 0o600)          # ``mkstemp`` leaves it to the umask
             while chunk := data.read(1 << 20):
                 stream.write(chunk)
     except BaseException:
@@ -667,8 +669,7 @@ def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
         sides = [pathlib.Path(str(target) + s) for s in ("-wal", "-shm", "-journal")] if ledger else []
         for path in [target, *sides]:
             if os.path.lexists(path):
-                aside = path.with_name(f".{path.name}.pre-restore-{os.getpid()}")
-                os.rename(path, aside)
+                aside = util.set_aside(path, "pre-restore")
                 undo.append((path, aside))
                 if path in (found or ()):          # the target, and a ledger's ``-wal``
                     restore_checks.require_same(path, aside, found, wal=path != target)
