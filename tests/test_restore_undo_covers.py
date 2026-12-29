@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 import unittest
@@ -20,7 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
 from diaktoros import cli, config  # noqa: E402
-from diaktoros.state import backup, migrate  # noqa: E402
+from diaktoros.state import backup, migrate, restore_undo  # noqa: E402
 
 SAVED, LIVE = '{"owner/one#7": {"head": "abc"}}', '{"newer": true}'
 
@@ -330,14 +331,21 @@ class WrittenMeanwhile(Fixture):
                 (self.home / aside).unlink()
 
     def fail_after(self, target: Path, write) -> tuple[int, str]:
-        """Restore, failing at the queue, with ``write`` run once ``target`` has been put in."""
-        real, done = os.link, []
+        """Restore, with ``write`` run once ``target`` has been put in, and failing at the next
+        look at what was set aside."""
+        real, look, done = os.link, restore_undo.require_untouched, []
 
         def link(src, dst, *a, **kw):
             real(src, dst, *a, **kw)
             if Path(dst) == target and not done:
                 done.append(write())
-        with mock.patch.object(os, "link", link), tb.swap_fails_once(self.queue, []):
+
+        def untouched(*a):
+            if done:
+                raise OSError(28, "No space left on device")
+            return look(*a)
+        with mock.patch.object(os, "link", link), \
+                mock.patch.object(restore_undo, "require_untouched", untouched):
             result = self.restore()
         self.assertEqual(len(done), 1)
         return result
@@ -515,14 +523,14 @@ class WrittenMeanwhile(Fixture):
             for write, named in ((row, f"{self.db}-wal"), (line, self.queue)):
                 with self.subTest(named):
                     migrate.marker_path().unlink(missing_ok=True)
-                    real, done = os.link, []
+                    real, done = restore_undo.require_untouched, []
 
-                    def link(src, dst, *a, real=real, done=done, write=write, **kw):
-                        if Path(dst) == self.db and not done:
+                    def look(*a, real=real, done=done, write=write):
+                        if not done:
                             self.assertFalse(self.db.exists())
                             done.append(write())
-                        return real(src, dst, *a, **kw)
-                    with mock.patch.object(os, "link", link):
+                        return real(*a)
+                    with mock.patch.object(restore_undo, "require_untouched", look):
                         code, text = self.restore()
                     self.assertEqual((len(done), code), (1, 2), text)
                     self.assertIn(f"{named} was written while the restore ran", text)
@@ -530,6 +538,65 @@ class WrittenMeanwhile(Fixture):
             self.assertTrue(self.queue.read_text().endswith("LATE"))
         with contextlib.closing(sqlite3.connect(self.db)) as con:
             self.assertEqual(con.execute("SELECT count(*) FROM late").fetchone(), (1,))
+
+    def test_a_connection_from_before_the_restore_cannot_write_after_it(self):
+        """#3833: it reported a commit, which was lost or put old pages over the restored rows.
+        ``late`` writes once the restore is done, ``waiting`` as the restored ledger goes in."""
+        program = (
+            "import sqlite3, sys\ncon = sqlite3.connect(sys.argv[1])\n"
+            "if sys.argv[2] == 'used':\n    con.execute('SELECT * FROM rows').fetchall()\n"
+            "print(1, flush=True)\ninput()\ntry:\n"
+            "    con.execute('INSERT INTO rows VALUES (99)')\n    con.commit()\n"
+            "    print('committed')\nexcept sqlite3.Error as exc:\n    print(exc)\n"
+            "finally:\n    con.close()\n")
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("CREATE TABLE rows (x)")
+            con.executemany("INSERT INTO rows VALUES (?)", [(n,) for n in range(5000)])
+            con.commit()
+        backup.create(self.archive)
+        for use in ("unused", "used", "used, with rows in the -wal"):
+            for when in ("late", "waiting"):
+                with self.subTest(use=use, when=when), subprocess.Popen(
+                        [sys.executable, "-c", program, str(self.db), use.partition(",")[0]],
+                        text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+                    migrate.marker_path().unlink(missing_ok=True)
+                    other.stdout.readline()
+                    if "-wal" in use:
+                        with contextlib.closing(sqlite3.connect(self.db)) as con:
+                            con.execute("DELETE FROM rows")
+                            con.commit()
+                    real, said = os.link, []
+
+                    def link(src, dst, *a, real=real, said=said, other=other, when=when, **kw):
+                        real(src, dst, *a, **kw)
+                        if when == "waiting" and Path(dst) == self.db:
+                            said.append(other.communicate("\n")[0])
+                    with mock.patch.object(os, "link", link):
+                        code, text = self.restore()
+                    said = said or [other.communicate("\n")[0]]
+                    self.assertEqual(code, 0, text)
+                    self.assertIn("file is not a database", said[0])
+                    with contextlib.closing(sqlite3.connect(self.db)) as con:
+                        self.assertEqual(con.execute("SELECT count(*), max(x) FROM rows").fetchone(),
+                                         (5000, 4999))
+                        self.assertEqual(con.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+
+    def test_a_ledger_that_was_blanked_is_put_back_whole(self):
+        backup.create(self.archive)
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("CREATE TABLE late (x)")
+            con.commit()
+            before = [Path(f"{self.db}{end}").read_bytes() for end in ("", "-wal", "-shm")]
+            with tb.swap_fails_once(self.db, []):
+                code, text = self.restore()
+            self.assertEqual(code, 2, text)
+            self.assertEqual(before[:2], [Path(f"{self.db}{end}").read_bytes()
+                                          for end in ("", "-wal")])
+            con.execute("INSERT INTO late VALUES (1)")
+            con.commit()
+        self.assertEqual(self.litter(), [])
 
     def test_a_ledger_in_use_and_not_written_is_restored_and_undone(self):
         """Its ``-wal`` alone does not refuse the restore: the undo backup holds those rows. Nor

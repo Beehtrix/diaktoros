@@ -2114,9 +2114,9 @@ overwrite anything else that backup does not hold, such as a file in a custom `s
 uses now, the restore is refused and names it: move it aside first (a dry run does not check this).
 A file another program writes at a target while the restore runs is not overwritten either, nor are
 rows it adds to the run ledger: the restore stops with exit `2` and leaves them (it needs hard
-links for that, and is refused where a file cannot have one). Close any other program that has the
-run ledger open first: one that writes to it later, through a connection from before the restore,
-is not noticed. A restore onto an install with nothing to overwrite takes no such backup.
+links for that, and is refused where a file cannot have one). A program that had the run ledger
+open before the restore can no longer use it: SQLite tells it `file is not a database`, so restart
+it. A restore onto an install with nothing to overwrite takes no such backup.
 The files are then put back all or none: every member is first written to a temp file
 beside its target, and only when all of them are written are they swapped in; if a swap fails,
 the files already swapped are put back as they were, but for one another program has written

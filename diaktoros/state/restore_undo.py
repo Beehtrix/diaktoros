@@ -39,13 +39,26 @@ def put_new(staged: pathlib.Path, target: pathlib.Path) -> None:
         raise written_meanwhile(target) from None
 
 
-def require_untouched(undo: list, staged: list, found: dict | None) -> None:
-    """Raise unless each file that was set aside is still as ``found``: a program that had it open
-    can write to it there. The rollback then puts it back, with what was written."""
+def require_untouched(undo: list, staged: list, found: dict | None, blanked=()) -> None:
+    """Raise unless each file that was set aside is still as ``found``, but for the ``blanked``: a
+    program that had it open can write to it there. The rollback then puts it back, with what was
+    written."""
     targets = {target for _, target, _ in staged}
     for path, aside in undo:
-        if aside and path in (found or ()):
+        if aside and aside not in blanked and path in (found or ()):
             require_same(path, aside, found, wal=path not in targets)
+
+
+def blank_ledger(asides: list, blanked: dict) -> None:
+    """Blank the headers of a ledger that was set aside, and of its sidecars: SQLite then refuses
+    every connection from before the restore ("file is not a database"). One could otherwise commit
+    to the deleted ledger, or write its old pages into the restored one, whose ``-wal`` it finds by
+    name (#3833). ``blanked`` keeps the bytes, for ``roll_back``."""
+    for aside in filter(None, asides):
+        with contextlib.suppress(PermissionError), aside.open("r+b") as file:
+            blanked[aside] = file.read(136)        # the longest of them, the ``-shm``'s
+            file.seek(0)
+            file.write(bytes(len(blanked[aside])))
 
 
 def _take_out(tmp: pathlib.Path, target: pathlib.Path, made: tuple | None,
@@ -72,13 +85,17 @@ def _take_out(tmp: pathlib.Path, target: pathlib.Path, made: tuple | None,
 
 
 def roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]],
-              staged: list[tuple[pathlib.Path, pathlib.Path, bool]], made: dict) -> list[str]:
+              staged: list[tuple[pathlib.Path, pathlib.Path, bool]], made: dict,
+              blanked: dict | None = None) -> list[str]:
     """Undo ``backup._swap_in``'s journal, newest target first: each displaced file goes back,
     each target that did not exist before is removed. A target another program made, or wrote
     since it was put in place (``made``: each staged file's ``as_found`` before that), stays, and
     so do a ledger's sidecars. Returns what could not be put back, as text; a file that could go
     nowhere is named there with where it is kept, and taken off ``staged``, whose files the caller
     removes."""
+    for aside, header in (blanked or {}).items():
+        with aside.open("r+b") as file:
+            file.write(header)
     left, groups, at = [], [], 0
     for entry in staged[:]:
         size = 4 if entry[2] else 1            # a target, and a ledger's three sidecars
