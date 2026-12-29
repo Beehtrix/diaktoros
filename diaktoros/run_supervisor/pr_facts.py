@@ -127,27 +127,36 @@ def _clip(text: object, limit: int) -> str:
     return text if len(data) <= limit else data[:limit].decode(errors='ignore') + ' […truncated]'
 
 
+def _ledger_rows(row, query: str) -> list:
+    """What the run ledger answers to ``query`` for the PR of ``row`` (its repository and number).
+    One that cannot be read puts the turn off, as ``ruled_round.after`` does, and so does none at
+    all for a turn the ledger itself queued (a trial or a self-test has none: ``id``)."""
+    import sqlite3
+    from . import views
+    try:
+        con = views.read_only_connect(run_supervisor.production_ledger(), strict=True)
+        if con is None:
+            if dict(row).get('id'):
+                raise run_supervisor.RetryableError("the run ledger is gone")
+            return []
+        try:
+            return con.execute(query, (row['repo'], row['pr'])).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as exc:
+        raise run_supervisor.RetryableError(
+            f"the run ledger is unreadable: {type(exc).__name__}") from exc
+
+
 def _answering_runs(row, verdicts: list):
     """Whether a fixer run of this PR, whatever head it ran at, belongs beside ``verdicts`` (the
     reviews shown, as (submitted, id, state)), as a test of its answers' run and time: it answered
     one of them, a change request carried over a merge-only head included (#2743), or it was a
     bounce, whose head goes back before a review of its own (#2795), and no more change requests
-    had been made by then than are shown from before it. From the ledger; none belongs when it
-    cannot be read."""
-    import sqlite3
+    had been made by then than are shown from before it. From the ledger (``_ledger_rows``)."""
     from .. import bounce
-    from . import views
-    try:
-        con = views.read_only_connect(run_supervisor.production_ledger())
-        if con is None:
-            return lambda run, at: False
-        try:
-            runs = con.execute("SELECT id, turn_key, verdict_id FROM runs WHERE repo=? AND pr=? "
-                               "AND seat='fixer'", (row['repo'], row['pr'])).fetchall()
-        finally:
-            con.close()
-    except (sqlite3.Error, OSError):
-        return lambda run, at: False
+    runs = _ledger_rows(row, "SELECT id, turn_key, verdict_id FROM runs WHERE repo=? AND pr=? "
+                             "AND seat='fixer'")
     ids = {review_id for _, review_id, _ in verdicts}
     asked = [submitted for submitted, _, state in verdicts if state == 'CHANGES_REQUESTED']
     direct = {run for run, _, verdict in runs if verdict is not None and verdict in ids}
@@ -160,28 +169,12 @@ def _unposted_answers(row) -> list[dict]:
     """The answers a fix turn pushed with that the run ledger does not know to be a PR comment
     (#3629), oldest first, as ``fixer_answers.parse_answers_comment`` gives a posted one: GitHub
     refused them, the POST's outcome is unknown, or it could not be recorded. The review was asked
-    for all the same, since the push stands, and this may be their only copy: so a ledger that
-    cannot be read puts the turn off, as ``ruled_round.after`` does, and so does none at all for a
-    turn the ledger itself queued (a trial or a self-test has none: ``id``)."""
-    import sqlite3
+    for all the same, since the push stands, and this may be their only copy: so an unreadable
+    ledger puts the turn off (``_ledger_rows``)."""
     from .. import util
-    from . import views
-    try:
-        con = views.read_only_connect(run_supervisor.production_ledger(), strict=True)
-        if con is None:
-            if dict(row).get('id'):
-                raise run_supervisor.RetryableError("the run ledger is gone")
-            return []
-        try:
-            rows = con.execute(
-                "SELECT r.id, a.base, a.head, a.body, a.created, a.state, r.turn_key FROM fixer_answers a "
-                "JOIN runs r ON r.id=a.run_id WHERE a.repo=? AND a.pr=? AND a.head!=a.base "
-                "AND a.state!='posted' ORDER BY a.created", (row['repo'], row['pr'])).fetchall()
-        finally:
-            con.close()
-    except (sqlite3.Error, OSError) as exc:
-        raise run_supervisor.RetryableError(
-            f"the run ledger is unreadable: {type(exc).__name__}") from exc
+    rows = _ledger_rows(row, "SELECT r.id, a.base, a.head, a.body, a.created, a.state, r.turn_key "
+                             "FROM fixer_answers a JOIN runs r ON r.id=a.run_id WHERE a.repo=? AND a.pr=? "
+                             "AND a.head!=a.base AND a.state!='posted' ORDER BY a.created")
     return [{'run': run, 'base': base, 'head': head, 'body': body, 'created_at': util.iso_at(created),
              'merge': str(key or '').startswith(run_supervisor.CONFLICT_KEY),
              'how': ("which could not be posted as a PR comment" if state == 'denied' else

@@ -1,6 +1,7 @@
 """The PR record holds the fixer's answers written at a head no review was made at."""
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from diaktoros import fixer_answers, merge_only, run_supervisor  # noqa: E402
-from diaktoros.run_supervisor import pr_facts  # noqa: E402
+from diaktoros.run_supervisor import pr_facts, views  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 
 REPO = "acme/w"
@@ -80,6 +81,21 @@ class Record(unittest.TestCase):
                 self.assertIn("F1: fixed, unposted", self.record("reviewer", reviews, []))
                 self.assertNotIn("F1: fixed", self.record("reviewer", [], []) if verdict_id
                                  else self.record("fixer", [], []))
+
+    def test_a_ledger_lost_between_its_two_reads_puts_the_turn_off(self):
+        # Shown without them, the turn would take them for never given: the next attempt reads again.
+        comment, real = self.answers(MERGED, verdict_id=11), views.read_only_connect
+        for reads in ([sqlite3.OperationalError("database is locked")],
+                      [real, sqlite3.OperationalError("database is locked")]):
+            def read(*args, reads=reads, **kw):
+                step = reads.pop(0) if reads else real
+                if isinstance(step, Exception):
+                    raise step
+                return step(*args, **kw)
+            with self.subTest(left=len(reads)), mock.patch.object(views, "read_only_connect", read), \
+                    self.assertRaisesRegex(run_supervisor.RetryableError, "ledger is unreadable"):
+                self.record("reviewer", [verdict(11, H1)], [comment])
+        self.assertIn("F1: fixed", self.record("reviewer", [verdict(11, H1)], [comment]))
 
     def test_answers_to_a_verdict_that_no_longer_counts_stay_out(self):
         # A same-head retarget: its reviews are dropped, and so are the answers to them.
