@@ -45,7 +45,7 @@ The plugin itself only writes the new names.
 
 Use a regular, non-symlink `<id>.json` file whose `id` matches its filename. ID lookup rejects path components and `.`/`..`. One repository must have exactly one owning loop. Gates select ownership from the webhook's `repository.full_name`, not from a route's prompt or a sandbox request.
 
-A refused sibling file with a readable, different `repo` is skipped with a warning on the wake path. If an invalid file might own the event's repository—including unreadable JSON—or two files claim it, the gate fails closed. Read-only listings and the cron watchdog can report bad files while continuing with readable loops; operations acting on the entire set may instead refuse the set.
+A refused sibling file with a readable, different `repo` stops that repository only: the other loops' gates skip it with a warning, and their turns and GitHub writes go on. If an invalid file might own the event's repository—including unreadable JSON—or two files claim it, the gate, and any turn already queued, fails closed. Read-only listings and the cron watchdog can report bad files while continuing with readable loops; operations acting on the entire set may instead refuse the set.
 
 ## Example loop file
 

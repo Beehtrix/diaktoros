@@ -8,8 +8,8 @@ decorator it wears, here:
   file), so a marker with no config beside it marks nothing.
 * ``all_loops`` lists a marked loop all the same: it exists, it owns its routes and its
   repository, and one loop's install must not stop every other loop.
-* ``by_repo`` refuses when the loop it found for the repository is marked: that repository's
-  loop is not installed yet. Every other repository's is returned as before.
+* ``loop_for_repo`` refuses a marked loop's repository, through ``load_id``: that loop is not
+  installed yet. Every other repository's is returned as before.
 """
 from __future__ import annotations
 
@@ -42,17 +42,6 @@ def lists(listed):
         with install_marker.listing():
             return listed(*args, **kwargs)
     return every
-
-
-def guarded_repo(find):
-    """For ``config.by_repo``: the loop it finds, unless that loop is marked."""
-    @functools.wraps(find)
-    def found(*args, **kwargs):
-        loop = find(*args, **kwargs)
-        if loop:
-            _refuse(loop["id"])
-        return loop
-    return found
 
 
 def loops_to_run(loop_id: str | None = None) -> list[dict]:

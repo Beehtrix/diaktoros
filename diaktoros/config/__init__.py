@@ -1303,12 +1303,11 @@ def loop_ids_for_repo(full_name: str, exclude: str | None = None) -> list[str]:
 
 
 def loop_for_repo(full_name: str, warn=None) -> dict | None:
-    """The one loop that owns ``full_name``, loading each file on its own: the wake path.
+    """The one loop that owns ``full_name``, loading each file on its own.
 
-    Unlike ``by_repo`` (all-or-nothing), a sibling file the loader refuses doesn't stop a healthy
-    loop's events: it is skipped (``warn`` gets one line), unless it may be this repo's own (its
-    raw ``repo`` names this repo, or can't be read). Then this raises, as ``by_repo`` would, and
-    ``config_refused`` records and reports it (#3085).
+    A sibling file the loader refuses doesn't stop a healthy loop: it is skipped (``warn`` gets
+    one line), unless it may be this repo's own (its raw ``repo`` names this repo, or can't be
+    read). Then this raises, and ``config_refused`` records and reports it (#3085).
     """
     want = str(full_name or "").lower()
     directory = config_dir()
@@ -1336,13 +1335,10 @@ def loop_for_repo(full_name: str, warn=None) -> dict | None:
     return matches[0] if matches else None
 
 
-@marked_loops.guarded_repo
 def by_repo(full_name: str) -> dict | None:
-    want = str(full_name or "").lower()
-    matches = [loop for loop in all_loops() if loop['repo'] == want]
-    if len(matches) > 1:
-        raise ConfigError(f"duplicate loop configs for {want}: unattended writes denied")
-    return matches[0] if matches else None
+    """``loop_for_repo`` for what a gate admitted (the supervisor, the broker): the same answer,
+    so a run accepted past a refused sibling file can also be claimed and publish (#3627)."""
+    return loop_for_repo(full_name)
 
 
 def state_dir(loop: dict) -> pathlib.Path:
