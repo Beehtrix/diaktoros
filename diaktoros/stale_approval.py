@@ -65,8 +65,9 @@ def line(entry: dict) -> str:
     return f"approval at {str(entry.get('head') or '?')[:7]} is stale: {entry.get('why')}"
 
 
-def sweep(loop: dict, st, prs: list, watch: dict, log=lambda _msg: None) -> None:
-    """Flag approved loop PRs whose required CI went bad at the approved head. No model, no write."""
+def sweep(loop: dict, st, prs: list, watch: dict, log=lambda _msg: None, sound=None) -> None:
+    """Flag approved loop PRs whose required CI went bad at the approved head. No model, no write.
+    ``sound``: states ``ci_fix.sweep`` read a moment ago, by head, not read again (#3599)."""
     from . import gate, observer, transition
     kept: dict[str, dict] = {}
     previous = watch.get(KEY) if isinstance(watch.get(KEY), dict) else {}
@@ -87,7 +88,7 @@ def sweep(loop: dict, st, prs: list, watch: dict, log=lambda _msg: None) -> None
         latest = gate.latest_effective_review_at_head(reviews, loop, head)
         if latest is None or gh.review_state(latest) != "APPROVED":
             continue                          # not approved at this head: never flagged
-        state = ci.read(loop, head)
+        state = (sound or {}).get(head) or ci.read(loop, head)
         if state is None:
             if isinstance(old, dict) and old.get("head") == head:
                 kept[str(number)] = old       # unreadable CI neither flags nor clears
