@@ -49,12 +49,13 @@ class Fixture(unittest.TestCase):
         github_app.forget()
         self.addCleanup(github_app.forget)
         self.mints, self.expires, self.slow = 0, LATER, {}
+        self.slow_s = 10.0                        # how long a slow mint is asked to hang
 
         def as_app(loop, login, path, method="GET", body=None):
             if path == f"/repos/{REPO}/installation":
                 return gh.Response({"id": 9}, "", 200, {})
             if login in self.slow:                    # a mint that hangs until released
-                self.slow[login].wait(10)
+                self.slow[login].wait(self.slow_s)
             self.mints += 1
             return gh.Response({"token": f"ghs_{self.mints}_" + "x" * 380,
                                 "expires_at": self.expires}, "", 201, {})
@@ -341,41 +342,57 @@ with mock.patch.object(github_app, "_as_app", side_effect=as_app):
         self.assertEqual(marks, [app_tokens._mark(KEY, json.loads(
             app_tokens._file(KEY).read_text())["token"])])         # the stale one is gone
 
-    def test_threads_wait_for_a_token_within_their_own_bounds(self):
-        # Review of #1781, F6: the bounded flock wait ran under one process-wide lock, so a
-        # thread for another App, or with a shorter budget, waited behind a slow mint unbounded.
+    def ask_while_minting(self, others_mint_s: float) -> dict:
+        """What OTHER and BOT each get from ``gh.token``, and after how long, while another thread's
+        mint for BOT is under way and held until both have their answer. No time passing ends the
+        hold: how long the fixture asks it to hang is not looked at."""
         minting, release, said = threading.Event(), threading.Event(), {}
 
-        class Held:                                   # BOT's mint: under way, and not let go
-            def wait(self, seconds):
+        class Held:
+            def wait(self, _seconds):
                 minting.set()
-                release.wait(seconds)
-        self.slow[BOT] = Held()
-        # And the other App's mint is slow by itself, as on the runner that took 1.45 s: over the
-        # one second this test used to allow it.
-        self.slow[OTHER] = mock.Mock(wait=lambda _seconds: time.sleep(1.2))
+                release.wait()
         self.addCleanup(release.set)
+        self.slow = {BOT: Held(), OTHER: mock.Mock(wait=lambda _seconds: time.sleep(others_mint_s))}
         minter = threading.Thread(target=gh.token, args=(self.loop, BOT), daemon=True)
         minter.start()
-        self.assertTrue(minting.wait(5))              # it holds BOT's lock, mid-mint
+        self.assertTrue(minting.wait(30))             # it holds BOT's lock, mid-mint
 
         def ask(login, budget):
-            with gh.gate_scope(time.monotonic() + budget):
+            start = time.monotonic()
+            with gh.gate_scope(start + budget):
                 try:
-                    said[login] = gh.token(self.loop, login)[:4]
+                    got = gh.token(self.loop, login)[:4]
                 except gh.GateBudgetExceeded:
-                    said[login] = "budget"
+                    got = "budget"
+            said[login] = (got, time.monotonic() - start)
         threads = [threading.Thread(target=ask, args=asked, daemon=True)
-                   for asked in ((OTHER, 5), (BOT, 0.2))]
+                   for asked in ((OTHER, 20), (BOT, 0.2))]
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(9)
-        # Both have ended and BOT's mint is still held, so neither waited for it. That is the
-        # proof, and not how many seconds a slow machine took (#3615).
-        self.assertEqual((said, self.mints), ({OTHER: "ghs_", BOT: "budget"}, 1))
+            thread.join(30)
+        self.assertTrue(minter.is_alive())
+        self.assertEqual(self.mints, 1 if OTHER in said else 0)      # BOT's own is still not made
         release.set()
-        minter.join(5)
+        minter.join(30)
+        return said
+
+    def test_threads_wait_for_a_token_within_their_own_bounds(self):
+        # Review of #1781, F6: the bounded flock wait ran under one process-wide lock, so a
+        # thread for another App, or with a shorter budget, waited behind a slow mint unbounded.
+        # Both have an answer while that mint is still held: neither waited for it.
+        said = self.ask_while_minting(0)
+        self.assertEqual({who: got for who, (got, _took) in said.items()}, {OTHER: "ghs_", BOT: "budget"})
+
+    def test_a_slow_machine_is_not_a_thread_that_waited(self):
+        # #3615: this allowed the other App's mint one second, and a runner took 1.45. Here it takes
+        # longer than that, and the fixture asks the held mint to hang no time at all, as if the
+        # thread that lets it go had been away for longer than any limit on it.
+        self.slow_s = 0.0
+        said = self.ask_while_minting(1.2)
+        self.assertEqual({who: got for who, (got, _took) in said.items()}, {OTHER: "ghs_", BOT: "budget"})
+        self.assertGreater(said[OTHER][1], 1)
 
     def test_a_401_recorded_while_a_thread_reads_the_shared_token_is_never_undone(self):
         # Review of #1781, F8: a thread read the shared token and checked it against the

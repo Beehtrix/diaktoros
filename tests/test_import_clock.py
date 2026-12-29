@@ -3,8 +3,8 @@
 A suite can take over an hour, and unittest imports every module before it runs the first test. An
 item dated at import is then older than the test that reads it thinks: two tests that build "an hour
 old" issues at import failed in every such run, and passed alone. So the clock is read when a test
-runs. A module that still reads it at import is found here and run again with the clock moved
-ahead after its import.
+runs. A module that reads it at import is found here and fails, unless ``KEPT`` says why it may;
+then it is run again with the clock moved ahead after its import.
 """
 from __future__ import annotations
 
@@ -20,6 +20,8 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 AHEAD_S = 9000
+# The modules that may read the clock at import, and why. Each is run with the clock moved ahead.
+KEPT = {"test_fix_reply": "TURN is the one start its times count from; what they date is built in a test"}
 CLOCK = {"time.time", "datetime.now", "datetime.datetime.now", "datetime.utcnow", "datetime.datetime.utcnow"}
 LATER = f"""
 import io, sys, time, unittest
@@ -94,9 +96,14 @@ def later(directory: pathlib.Path, name: str) -> str:
 
 
 class ImportClock(unittest.TestCase):
-    def test_every_module_that_reads_the_clock_at_import_passes_hours_later(self):
-        for name, line in at_import(HERE).items():
-            with self.subTest(module=f"{name}.py:{line}"):
+    def test_no_module_reads_the_clock_at_import_but_the_ones_that_say_why(self):
+        self.assertEqual({f"{name}.py:{line}" for name, line in at_import(HERE).items() if name not in KEPT},
+                         set(), "read the clock when a test runs (#3518)")
+        self.assertEqual(set(KEPT) - set(at_import(HERE)), set(), "no longer needed in KEPT")
+
+    def test_those_pass_hours_later(self):
+        for name in KEPT:
+            with self.subTest(name):
                 self.assertRegex(later(HERE, name), r"^ran [1-9]\d* failed \[\]$")
 
     def test_the_listings_that_failed_are_built_when_a_test_runs(self):
