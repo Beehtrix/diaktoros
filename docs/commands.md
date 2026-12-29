@@ -3152,7 +3152,7 @@ fresh run as usual.
 - **Not started yet** (pending, blocked, waiting, claimed): cancelled at once, unless it already
   holds any write-ahead record: a review receipt, a push intent or confirmation, a ruling, a
   dispute, a CI-fix or conflict-resolution decline, a fixer's answers comment (not one refused
-  before its POST, #2320), a triage result, an issue fix, or a reviewer-filed issue whose
+  before its POST, #2320, or by GitHub), a triage result, an issue fix, or a reviewer-filed issue whose
   outcome is unknown. Then it ends `uncertain` instead and is never replayed, and the output
   says `after it may have written`. Inspect and reconcile it; don't `retry` it.
 - **Launching or running:** the worker that owns the turn stops it, within a few seconds. It

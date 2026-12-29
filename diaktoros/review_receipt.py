@@ -33,6 +33,14 @@ class ReviewPostUnconfirmed(ReceiptDenied):
         self.reason = reason
 
 
+class ReviewRefused(ReceiptDenied):
+    """GitHub refused the review POST (``gh.refused``): no review exists and the claim is released.
+    ``transient``: the same POST may go through later (a rate limit, ``gh.transient_failure``)."""
+    def __init__(self, error):
+        super().__init__(f'GitHub refused the review: {gh.failure_reason(error)}')
+        self.transient = gh.transient_failure(error)
+
+
 class ReviewedPrIneligible(ReviewPostUnconfirmed):
     """The review POST succeeded, then the PR read back closed, draft or retargeted.
 
@@ -163,6 +171,12 @@ class ReceiptLedger:
                 raise ReceiptDenied('receipt claim unavailable')
             con.execute('COMMIT')
 
+    def release(self):
+        """Take the claim back: GitHub refused its POST, so nothing was written."""
+        with self._connect() as con:
+            con.execute("DELETE FROM review_receipts WHERE run_id=? AND state='claimed'",
+                        (self.run_id,))
+
     def confirm(self, review_id, verdict, principal_id):
         if type(review_id) is not int or review_id <= 0:
             raise ReceiptDenied('invalid review ID')
@@ -211,6 +225,9 @@ def submit(loop, scope, ledger, verdict, body):
         review_id = review_readback.post_and_confirm(loop, scope, ledger, verdict, body,
                                                      expected[verdict], principal_id, login,
                                                      path, reader)
+    except ReviewRefused:
+        ledger.release()
+        raise
     except ReviewPostUnconfirmed:
         raise
     except Exception as exc:

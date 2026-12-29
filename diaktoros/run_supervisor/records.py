@@ -141,8 +141,9 @@ class LedgerRecords(ShadowIssueRecords):
 
     def answers_status(self, run_id: str, state: str, *, comment_id: int | None = None,
                        error: str | None = None) -> None:
-        """'posting' may only become 'posted' or 'uncertain' — never pending or posting again."""
-        if state not in ('posted', 'uncertain'):
+        """'posting' may only become 'posted', 'uncertain' or, when GitHub refused the POST,
+        'denied' — never pending or posting again."""
+        if state not in ('posted', 'uncertain', 'denied'):
             raise ValueError('invalid answers state')
         with self._connect() as con:
             con.execute('BEGIN IMMEDIATE')
@@ -360,6 +361,14 @@ class LedgerRecords(ShadowIssueRecords):
                         'MAX(numbered),0)+1 FROM filed_issues) END,'
                         'error=COALESCE(?,error),updated=? WHERE run_id=? AND seq=?',
                         (state, issue_number, issue_number, error, time.time(), run_id, seq))
+
+    def filed_issue_refused(self, run_id: str, seq: int, error: str) -> None:
+        """GitHub refused the POST (``denied``): nothing was filed, so the row's title and place
+        step aside and keep no later filing of the finding out."""
+        with self._connect() as con:
+            con.execute("UPDATE filed_issues SET state='denied',title_key=?,place=NULL,error=?,"
+                        "updated=? WHERE run_id=? AND seq=?",
+                        (f'#refused:{run_id}:{seq}', error, time.time(), run_id, seq))
 
     def filed_depth(self, repo: str, issue_number: int) -> int | None:
         """The lineage depth of an issue a seat filed, or None for one a person opened."""

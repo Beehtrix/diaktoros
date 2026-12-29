@@ -724,7 +724,7 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         from ..review_receipt import ReceiptLedger, submit
         ledger = ReceiptLedger(self.scope.ledger_db, self.scope.run_id,
                                self.scope.generation)
-        from ..review_receipt import ReviewedPrIneligible, ReviewPostUnconfirmed
+        from ..review_receipt import ReviewedPrIneligible, ReviewPostUnconfirmed, ReviewRefused
         try:
             result = submit(self._loop, self.scope, ledger, verdict, body)
         except broker.BrokerConflict as exc:
@@ -738,6 +738,11 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             except Exception as persistence_error:
                 raise ProtocolError(REVIEW_POSTED_UNRECORDED) from persistence_error
             raise
+        except ReviewRefused as exc:
+            # Run again when the same POST may go through later (#1655), else failed with why.
+            self.retry_reason, self.refusal = (str(exc), "") if exc.transient else ("", str(exc))
+            raise ProtocolError("GitHub refused the review, so nothing was posted: end the turn "
+                                "and say so") from exc
         except ReviewPostUnconfirmed as exc:
             # #1927: the run's error, and so its notice, names what the read-back found.
             self.refusal = f"review outcome uncertain: {exc.reason}"[:400]
@@ -994,12 +999,14 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
                     finding_status.with_line(text, self._statuses), head=head, base=self.scope.head,
                     run_id=self.scope.run_id, merge=self.scope.merge))
         except Exception as exc:
+            state, self._answers_error = broker.failed_write(exc, _why(exc))
             try:
-                supervisor.answers_status(self.scope.run_id, "uncertain",
-                                          error=f"POST outcome unknown: {_why(exc)}")
+                supervisor.answers_status(self.scope.run_id, state, error=self._answers_error)
             except Exception as failed:
-                lost("an answers comment of unknown outcome was not recorded", failed, self._loop)
-            return "uncertain"
+                what = ("a denied answers comment" if state == "denied"
+                        else "an answers comment of unknown outcome")
+                lost(f"{what} was not recorded", failed, self._loop)
+            return state
         self._answers_comment_id = comment_id
         try:
             supervisor.answers_status(self.scope.run_id, "posted", comment_id=comment_id)

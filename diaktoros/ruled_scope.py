@@ -135,7 +135,7 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
             own = con.execute("SELECT f.run_id,f.state FROM filed_issues f JOIN runs r ON "
                               "r.id=f.run_id WHERE f.repo=? AND f.pr=? AND f.head=? AND "
                               "r.seat='reviewer' AND r.state IN ('launching','running') AND "
-                              "r.launch_intent IS NOT NULL AND f.state IN ('posted','uncertain')",
+                              "r.launch_intent IS NOT NULL AND f.state IN ('posted','uncertain','denied')",
                               (loop["repo"], number, head)).fetchall()
             # An earlier filing from this PR whose outcome is unknown, never replayed, that the
             # duplicate guard holds the finding to (``filing_match.earlier`` names it by title).
@@ -146,9 +146,9 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
         finally:
             con.close()
         # No number to be had, for this review: one of its filings has an unknown outcome (never
-        # replayed), or it filed its limit. Another seat's or an earlier review's filing, or a
-        # POST still under way, gives no such leave (#2959 review F8).
-        unnumbered = any(r[1] == "uncertain" for r in own) or any(
+        # replayed) or was refused by GitHub, or it filed its limit. Another seat's or an earlier
+        # review's filing, or a POST still under way, gives no such leave (#2959 review F8).
+        unnumbered = any(r[1] != "posted" for r in own) or any(
             n >= FILED_ISSUES_MAX for n in Counter(r[0] for r in own).values())
     except (sqlite3.Error, OSError, RetryableError):
         return ("the host could not read the ruled round or the issues filed from this PR, so a "

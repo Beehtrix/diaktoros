@@ -52,15 +52,28 @@ failure_reason = gh.failure_reason    # moved to gh with #1655; callers keep thi
 
 
 def _write(loop: dict, path: str, method: str, body, login: str | None):
-    """``gh.api`` for a write: ``(payload, reason)``; reason says why it failed, if it did."""
+    """``gh.api`` for a write: ``(payload, reason)``; reason says why it failed, if it did.
+    Cleared first, so ``_denied`` judges this write, never an earlier call's answer."""
     gh._LAST.error = ""
+    gh._LAST.unsent = False
+    gh._LAST.status = None
     data = gh.api(loop, path, method=method, body=body, login=login)
     error = gh.last_error()
     return data, failure_reason(error) if error else ""
 
 
 def _denied(message: str, why: str) -> BrokerDenied:
-    return BrokerDenied(f"{message}: {why}" if why else message)
+    """The failure of the write just made (``_write``): ``BrokerNotSent`` when nothing was written."""
+    kind = BrokerNotSent if gh.last_unsent() or gh.refused(gh.last_status()) else BrokerDenied
+    return kind(f"{message}: {why}" if why else message)
+
+
+def failed_write(exc: Exception, why: str) -> tuple[str, str]:
+    """The state and error a write that raised ``exc`` is recorded with: ``denied`` when GitHub
+    refused it (nothing was written), else ``uncertain``, never replayed."""
+    if isinstance(exc, BrokerNotSent):
+        return "denied", f"GitHub refused it: {why}"
+    return "uncertain", f"POST outcome unknown: {why}"
 
 
 def _verify_identities(loop: dict, identities: tuple, names: str, *,
