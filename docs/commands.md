@@ -939,9 +939,9 @@ What it reads, and what it says:
   All but the pull requests and the code are counted by time, and the notes say between which: from the commit
   the range starts at to the target's own commit. GitHub closes an issue a moment after the merge
   that does it, so issues are counted one minute later at both ends. A figure that could not be
-  read is left out and is in the gaps, never a 0: no ledger, one that starts after the range does,
-  a review with no verdict on record, an issue listing cut short. A loop with no shadow or no
-  adjudicator just has no such line.
+  read is left out and is in the gaps, never a 0 or a part of the total: a range read in part, no
+  ledger, one that starts after the range does, a review with no verdict on record, an issue
+  listing cut short. A loop with no shadow or no adjudicator just has no such line.
 - **Gaps** lists everything that could not be read: a page that failed, a commit whose pull
   request could not be asked about, a release that could not be read, a missing or older
   ledger. A commit the closed list does not match is asked about on its own, whatever its

@@ -48,24 +48,25 @@ def add(db, data: dict, query, code=None) -> None:
     one GraphQL read as ``(payload, error)``, its error already redacted. ``code(old, new)`` is
     ``release_notes_code.changed`` for the loop's ``release_code``; None when it lists none."""
     start, end, gaps = data["since"].get("at"), data["to"].get("at"), []
-    ends = data["since"]["start"], data["to"]["sha"]
-    # Empty only when both ends are known to be one commit. A range that lists nothing but is not
-    # known to be empty was not read: its gaps say so.
-    empty = ends[0] != "" and ends[0] == ends[1]
-    read = empty or data["pulls"] or data["direct"]
-    out = {"window": None, "pulls": _pulls(data["pulls"]) if read else None, "code": None,
+    # ``whole``: every commit of the range was read, and whether each is a pull request's. Only then
+    # is what it lists a total, and only then is a range that lists nothing an empty one.
+    whole = data["whole"]
+    if not whole:
+        gaps.append("not every commit of the range could be read, or asked about: its pull requests are "
+                    "not counted, nor which issues they closed")
+    out = {"window": None, "pulls": _pulls(data["pulls"]) if whole else None, "code": None,
            "issues": None, "reviews": None, "shadow": None, "rulings": None}
     if start is None or end is None or end < start:
         gaps.append("when the range starts or ends could not be read: issues, reviews and "
                     "rulings are not counted")
     else:
         out["window"] = {"from": _stamp(start), "to": _stamp(end)}
-        out["issues"] = _issues(data["repo"], start, end, {e["number"] for e in data["pulls"]},
+        out["issues"] = _issues(data["repo"], start, end, {e["number"] for e in data["pulls"]} if whole else None,
                                 query, gaps)
         out.update(_challenges(db, data["repo"], start, end, gaps))
-    if code and not empty:
+    if code and not (whole and not data["pulls"] + data["direct"]):
         try:
-            out["code"] = code(*ends)
+            out["code"] = code(data["since"]["start"], data["to"]["sha"])
         except release_notes_code.Unread as exc:
             gaps.append(f"the lines of production code were not counted: {exc}")
     data["numbers"] = out
@@ -119,7 +120,7 @@ def lines(data: dict) -> list:
     if issues:
         rows.append(("Issues resolved", f"**{issues['completed']:,}**" + (
             f", {issues['by_pull']:,} of them by a pull request in this release"
-            if issues["completed"] else "")))
+            if issues["completed"] and issues["by_pull"] is not None else "")))
     if numbers["code"]:
         code = numbers["code"]
         rows.append(("Production code", f"**+{code['added']:,} / \u2212{code['removed']:,}** lines in "
@@ -174,7 +175,8 @@ def _pulls(entries: list) -> dict:
                        if set(names) - {None}}}
 
 
-def _issues(repo: str, start: float, end: float, pulls: set, query, gaps: list) -> dict | None:
+def _issues(repo: str, start: float, end: float, pulls: set | None, query, gaps: list) -> dict | None:
+    """``pulls``: the range's, or None when they are not all known: then ``by_pull`` is not either."""
     owner, _, name = repo.partition("/")
     asked = {"owner": owner, "name": name, "since": _stamp(start), "after": None}
     done = linked = 0
@@ -189,11 +191,11 @@ def _issues(repo: str, start: float, end: float, pulls: set, query, gaps: list) 
                 if issue["stateReason"] == "COMPLETED" and (
                         start < closed - CLOSE_LAG_S <= end):
                     done += 1
-                    linked += any(pr["merged"] and pr["number"] in pulls and
+                    linked += any(pr["merged"] and pr["number"] in (pulls or ()) and
                                   pr["repository"]["nameWithOwner"].lower() == repo.lower()
                                   for pr in issue["closedByPullRequestsReferences"]["nodes"])
             if not listed["pageInfo"]["hasNextPage"]:
-                return {"completed": done, "by_pull": linked}
+                return {"completed": done, "by_pull": None if pulls is None else linked}
             asked = {**asked, "after": listed["pageInfo"]["endCursor"]}
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             why = error or (str(exc) if type(exc) is ValueError else "an answer of another shape")

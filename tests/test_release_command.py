@@ -277,7 +277,7 @@ class Command(ts.Ledger):
         self.h.unlisted, self.h.unreadable = {1}, {1}
         text = self.run_cli("--since", TAG)[1]
         self.assertRegex(text, r"## Gaps\n- \w{7}: its pull request, if it has one, could not be "
-                               r"read \(HTTP 502\)\n\Z")
+                               r"read \(HTTP 502\)\n- not every commit of the range could be read")
         self.assertRegex(text, r"- `\w{7}` wizard: a step \(#1\) · @alice · part of or names #1, "
                                r"not its merge commit · not checked for a pull request\n")
         self.assertIn("- 4 pull requests, 2 more reverted within the range, 2 direct commits.", text)

@@ -198,6 +198,37 @@ Counted from 2026-11-24 00:00 UTC to 2026-12-01 00:00 UTC.
         self.h.issue(52, "2026-11-25T00:00:00Z", 1, repo=REPO.upper())
         self.assertEqual(self.facts(None)["numbers"]["issues"], {"completed": 3, "by_pull": 1})
 
+    def test_a_range_read_in_part_gives_no_total(self):                 # #3803 F3
+        """Neither its pull requests nor which issues they closed: the missing ones may be either."""
+        for number in (1, 2, 3):
+            self.h.pull(number, "a", author="boss")
+        self.h.issue(50, "2026-11-25T00:00:00Z", 1)
+        whole = self.facts(None)
+        self.assertEqual((whole["numbers"]["pulls"]["merged"], whole["numbers"]["issues"]),
+                         (3, {"completed": 1, "by_pull": 1}))
+        self.assertFalse([gap for gap in whole["gaps"] if "not every commit" in gap])
+        self.h.fail = {"/releases/tags/": "HTTP 502"}       # a gap, and not one of the range's
+        self.assertEqual(self.facts(None)["numbers"]["pulls"], whole["numbers"]["pulls"])
+
+        def cut():                              # GitHub says three commits and gives the last two
+            self.h.order, self.h.total = self.h.commits[2:], 3
+
+        def not_asked():                        # one's pull request could not be asked about
+            self.h.order, self.h.total, self.h.unlisted, self.h.unreadable = None, 3, {1}, {1}
+        for part, listed in ((cut, 2), (not_asked, 2)):
+            with self.subTest(part.__name__):
+                part()
+                data = self.facts(None)
+                self.assertEqual(len(data["pulls"]), listed)
+                self.assertEqual((data["numbers"]["pulls"], data["numbers"]["issues"]),
+                                 (None, {"completed": 1, "by_pull": None}))
+                self.assertIn("not every commit of the range could be read, or asked about: its pull "
+                              "requests are not counted, nor which issues they closed", data["gaps"])
+                text = "\n".join(rn.lines(data))
+                self.assertIn("\n| Issues resolved | **1** |\n", text)
+                self.assertNotIn("Pull requests merged", text)
+                self.assertNotIn("Who opened", text)
+
     def test_every_page_of_issues_is_read_and_a_listing_cut_short_is_a_gap(self):
         self.h.pull(1, "a")
         for n in range(201):

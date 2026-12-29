@@ -43,8 +43,10 @@ def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict
     repo, gaps = loop["repo"], []
     base = _tag(repo, since, get, gaps)
     ref = to or _default_branch(repo, get, gaps)
+    before = len(gaps)
     commits, whole, merge_base = _range(repo, since, ref, get, gaps)
     chain, tip = _first_parents(repo, ref, commits, whole, merge_base["sha"], get, gaps)
+    read = len(gaps) == before          # whatever these two could not read or follow is a gap
     by_sha = _listed(repo, get, gaps, merge_base["at"], {c["sha"] for c in chain}) if chain else {}
     entries, directs, asked, unasked = [], [], 0, 0
     for commit in chain:
@@ -80,7 +82,8 @@ def collect(loop: dict, db, since: str, to: str | None, get, redact=str) -> dict
     target = {"ref": ref, "sha": tip if tip is not None else "", "at": at,
               "release": _release(repo, to, get, gaps) if to else None}
     return redacted({"repo": repo, "since": base, "to": target, "pulls": entries,
-                     "direct": directs, "gaps": list(dict.fromkeys(gaps))}, redact)
+                     "direct": directs, "whole": read and all(c["checked"] for c in directs),
+                     "gaps": list(dict.fromkeys(gaps))}, redact)
 
 
 def redacted(value, redact):
