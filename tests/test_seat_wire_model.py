@@ -54,12 +54,14 @@ class WireModel(tsm.Base):
         self.deepseek("deepseek/deepseek-v4-pro")
         self.assertEqual(self.sent()[1], "deepseek-v4-pro")
 
-    def test_an_id_that_needs_no_repair_and_an_aggregators_are_sent_as_typed(self):
-        self.deepseek("deepseek-v4-pro")
-        self.assertEqual(self.sent()[1], "deepseek-v4-pro")
-        tsm.write_profile(self.home, "rev", {"default": "bare-name", "provider": "openrouter"},
+    def test_only_an_id_that_needs_it_is_repaired_and_never_an_aggregators(self):
+        tsm.write_profile(self.home, "rev", {"default": "deepseek-chat", "provider": "openrouter"},
                           {"OPENROUTER_API_KEY": tsm.KEYS["rev"]})
-        self.assertEqual(self.sent("reviewer")[1], "bare-name")     # Hermes's agent leaves it
+        sent = [self.sent("reviewer")[1]]                           # Hermes's agent leaves it
+        for model in ("deepseek-chat", "deepseek-v4-pro"):
+            self.deepseek(model)
+            sent.append(self.sent()[1])
+        self.assertEqual(sent, ["deepseek-chat", "deepseek-flash", "deepseek-v4-pro"])
 
     def test_a_repaired_id_picks_its_wire_on_opencode(self):
         """OpenCode serves each model on its own wire, which Hermes reads off the repaired id."""
@@ -82,6 +84,7 @@ class WireModel(tsm.Base):
 
     def test_a_hermes_without_the_repair_sends_what_is_configured(self):
         self.deepseek("deepseek-chat")
+        self.assertEqual(self.sent()[1], "deepseek-flash")          # this one has it
         self.module.write_text("_AGGREGATOR_PROVIDERS = ()\ndef normalize_model_for_provider(model, provider): raise KeyError")
         self.assertEqual(self.sent()[1], "deepseek-chat")
         self.module.unlink()
