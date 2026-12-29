@@ -332,10 +332,11 @@ def has_head(st, number: int, head: str) -> bool:
     return posted_state(st, number, head) is not None
 
 
-def mark_pending(loop: dict, st, number: int, head: str, why: str) -> bool:
+def mark_pending(loop: dict, st, number: int, head: str, why: str, over: str = "") -> bool:
     """Post ``pending`` for a head nothing has been posted for yet (#1242): a PR entering the loop
     shows the check at once, not after the first refresh. One write, no PR listing, so it is cheap
     enough for a gate; the next ``refresh`` decides the real state and updates the same run.
+    ``over``: a posted state that no longer holds at this head, and is replaced instead (#3630).
     Best effort: True only when it wrote."""
     import time
     from . import config, gh
@@ -346,13 +347,17 @@ def mark_pending(loop: dict, st, number: int, head: str, why: str) -> bool:
         with _writer(st, number, wait=False) as mine:
             if not mine:
                 return False     # a refresh is posting this PR now: it writes the real state
-            if has_head(st, number, head):
+            if posted_state(st, number, head) != (over or None):
                 return False                           # already posted for this head
+            run_id = None
+            if over:
+                with st.locked():
+                    run_id = st.kv_get(path, {})[str(number)].get("run_id")
             # Only what is known without reading the PR: the next refresh gives the real reasons.
             # A bullet, so a commit status reads "Waiting: review queued; …" (#1258), not twice.
             summary = (f"Waiting.\n\n- {why}; the full check follows once the loop reads this "
                        "head")
-            run_id, failed = post(loop, number, head, PENDING, summary)
+            run_id, failed = post(loop, number, head, PENDING, summary, run_id=run_id)
             if failed:
                 return False
             with st.locked():

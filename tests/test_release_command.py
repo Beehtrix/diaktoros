@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_stats as ts  # noqa: E402
 from release_fixture import REPO, TAG, History  # noqa: E402
-from diaktoros import gh, release_notes_text, run_supervisor, selftest  # noqa: E402
+from diaktoros import gh, release_notes_code, release_notes_text, run_supervisor, selftest  # noqa: E402
 from diaktoros.cli import release_command  # noqa: E402
 from diaktoros.release_notes_public import release as public  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
@@ -206,6 +206,20 @@ class Command(ts.Ledger):
                 self.assertEqual([list(body) for body in sent], [["query", "variables"]] * asks)
                 self.assertTrue(all(body["query"].startswith("query(") for body in sent))
         self.assertEqual(self.on_disk(), before)             # the ledger, and nothing beside it
+
+    def test_the_loops_globs_are_what_is_counted_and_only_for_the_section(self):
+        found = {"added": 2, "removed": 1, "paths": ["src/*"]}
+        with mock.patch.dict(LOOP, {"release_code": ["src/*"]}), \
+                mock.patch.object(release_notes_code, "changed", return_value=found) as changed:
+            self.assertIn("| Production code | **+2 / \u22121** lines in `src/*` |",
+                          self.run_cli("--since", TAG)[1])
+            loop, old, new, paths = changed.call_args.args
+            self.assertEqual((loop["repo"], old, new, paths),
+                             (REPO, self.h.commits[0]["sha"], self.h.commits[-1]["sha"], ["src/*"]))
+            for argv in (("--announce",), ("--format", "site")):
+                changed.reset_mock()
+                self.run_cli("--since", TAG, *argv)
+                changed.assert_not_called()
         self.assertEqual({login for _m, _b, login in self.methods}, {"reader-bot"})
 
     def test_the_announcement_and_the_json_are_the_same_facts(self):
@@ -263,7 +277,7 @@ class Command(ts.Ledger):
         self.h.unlisted, self.h.unreadable = {1}, {1}
         text = self.run_cli("--since", TAG)[1]
         self.assertRegex(text, r"## Gaps\n- \w{7}: its pull request, if it has one, could not be "
-                               r"read \(HTTP 502\)\n\Z")
+                               r"read \(HTTP 502\)\n- not every commit of the range could be read")
         self.assertRegex(text, r"- `\w{7}` wizard: a step \(#1\) · @alice · part of or names #1, "
                                r"not its merge commit · not checked for a pull request\n")
         self.assertIn("- 4 pull requests, 2 more reverted within the range, 2 direct commits.", text)

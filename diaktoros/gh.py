@@ -273,7 +273,7 @@ def _request(loop: dict, path: str, method: str, body, login: str | None,
     if envnames.get("GH_STUB"):
         # The login travels to the stub (as GH_LOGIN, never a token): a test plays a refused read token.
         return _stub(path, method, body, login or loop.get("read_token") or "", timeout)
-    from . import gh_cache, gh_calls
+    from . import gh_cache, gh_calls, gh_text
     who = str(login or loop.get("read_token") or "")
     try:
         tok = token(loop, login)
@@ -309,7 +309,7 @@ def _request(loop: dict, path: str, method: str, body, login: str | None,
             return Response(parsed, "", resp.status, headers)
     except urllib.error.HTTPError as exc:
         try:   # an HTTPError holds the response open: close it, not the collector
-            detail = one_line(exc.read().decode(errors="replace"), 120)
+            detail = gh_text.error_body(exc.read().decode(errors="replace"))
         finally:
             exc.close()
         # Safe after close(): HTTPError.headers is a property over .hdrs, which close() leaves.
@@ -375,11 +375,16 @@ def failure_reason(error: str) -> str:
     return f"HTTP {status}: {text}" if text else f"HTTP {status}"
 
 
+def refused(status: int | None) -> bool:
+    """A 4xx but for 408 (a timeout): the write did nothing."""
+    return 400 <= (status or 0) < 500 and status != 408
+
+
 def write_outcome(method: str, path: str, status: int | None) -> str:
     """What a failed write means for the operator. A 4xx is GitHub refusing it: nothing
     happened. No answer, or a 5xx, leaves the outcome unknown — GitHub may have applied it
     before failing to answer — so name what to look at before anyone retries it."""
-    if status is not None and 400 <= status < 500:
+    if refused(status):
         return "GitHub refused it, so it did not take effect"
     number = re.search(r"/(?:pulls|issues)/(\d+)", path or "")
     where = f"PR #{number.group(1)}" if number else "the repo"

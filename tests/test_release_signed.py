@@ -192,12 +192,12 @@ class Setting(unittest.TestCase):
     setup_cli = ts.Setup.setup_cli
     flags = ts.Setup.flags
 
-    def written(self, *extra, settings=None):
+    def written(self, *extra, settings=None, key="release_signers"):
         rc, out = self.setup_cli(*self.flags(*extra), **({"settings": settings} if settings else {}))
         self.assertEqual(rc, 0, out)
-        self.assertEqual(config.by_repo(t.REPO).get("release_signers"),
-                         json.loads(ts.LOOP_FILE.read_text())["release_signers"])
-        return config.by_repo(t.REPO)["release_signers"]
+        self.assertEqual(config.by_repo(t.REPO).get(key),
+                         json.loads(ts.LOOP_FILE.read_text())[key])
+        return config.by_repo(t.REPO)[key]
 
     def test_setup_writes_the_flags(self):
         self.assertEqual(self.written("--release-signer", "Robin", "--release-signer", "Night Heron"),
@@ -206,6 +206,10 @@ class Setting(unittest.TestCase):
     def test_setup_with_no_flag_takes_the_plugin_setting(self):
         self.assertEqual(self.written(settings={"release_signers": "Robin, Night Heron"}),
                          ["Robin", "Night Heron"])
+
+    def test_setup_writes_the_production_codes_globs_too(self):
+        self.assertEqual(self.written("--release-code", "src/*", "--release-code", "bin/*",
+                                      key="release_code"), ["src/*", "bin/*"])
 
     def test_what_is_refused(self):
         self.assertEqual(lists.check_release_signers(None, "loop"), [])

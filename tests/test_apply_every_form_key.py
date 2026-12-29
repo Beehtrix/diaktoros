@@ -104,6 +104,7 @@ PUSHES = {
     "pr_infra_rerun": False,
     "ci_setup_steps": "Install bubblewrap, Install ruff",
     "release_signers": "Robin, Wren",
+    "release_code": "src/*, bin/*",
     "update_behind": True,
     "change_proof_max": "7",
     "provider_breaker_failures": "0",

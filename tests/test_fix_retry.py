@@ -286,6 +286,8 @@ class Worker(tsm.Base):
     LATEST = {**fg.verdict(), "commit_id": tsm.HEAD}
 
     ANSWERED = {"tokens_in": 10, "tokens_out": 2, "nudged": 3, "answered": 4}
+    # A non-zero exit that is the provider's, not the step cap's (``fix_retry.settle_steps``).
+    PROVIDER = {**ANSWERED, "provider_error": "HTTP 503: overloaded"}
 
     def run_fix(self, turn, key="", latest=None, retries=None, again=None, observed=None,
                 unreadable=False):
@@ -340,7 +342,8 @@ class Worker(tsm.Base):
 
     def test_a_non_zero_exit_once_its_retries_are_spent_is_owed_the_retry(self):
         # F1: no refusal, so no TurnDenied: the worker's own "turn exited with status 1".
-        row, run_id = self.run_fix(lambda: 1, retries=run_supervisor.MAX_RETRIES - 1)
+        row, run_id = self.run_fix(lambda: 1, retries=run_supervisor.MAX_RETRIES - 1,
+                                   observed=self.PROVIDER)
         self.assertEqual(row, ("failed", EXITED, 3, 5))
         self.assertEqual(self.owed(), run_id)
         self.assertTrue(any("the sweep queues one retry" in o for o in self.notified),
@@ -392,8 +395,8 @@ class Worker(tsm.Base):
         # Review of #2867 round 2: no backed-off retry after a non-zero exit, and no wait for a
         # held account, where the gate's own turn gets both; the notice names unstick at once.
         held = {**self.ANSWERED, "rate_limited_until": time.time() + 600}
-        for observed in (None, held):
-            with self.subTest(held=observed is not None):
+        for observed in (self.PROVIDER, held):
+            with self.subTest(held=observed is held):
                 self.setUp()     # each from a fresh ledger: a held account holds the next launch
                 row, _ = self.run_fix(lambda: 1, observed=observed)
                 self.assertEqual(row[0], "waiting", "the gate's own fix turn")
@@ -417,7 +420,7 @@ class Worker(tsm.Base):
         row, _ = self.run_fix(lambda: 1, again=run_id, observed={"answered": 0})
         self.assertEqual(row[:2], ("waiting", "turn exited with status 1"))
         row, _ = self.run_fix(lambda: 1, again=run_id)
-        self.assertEqual(row[:2], ("failed", "turn exited with status 1"))
+        self.assertEqual(row[:2], ("failed", "ran out of steps (turn exited with status 1)"))
 
     def test_a_re_run_that_failed_before_its_launch_is_still_the_re_run(self):
         # The adjudicator's ruling at 9e271e5 (shadow F3): the re-run's launch read fails, which
@@ -430,7 +433,7 @@ class Worker(tsm.Base):
         self.assertFalse(self.launched)
         row, _ = self.run_fix(lambda: 1, again=run_id)
         self.assertIn(run_supervisor.PUBLISH_NUDGE.strip(), self.prompt)
-        self.assertEqual(row[:2], ("failed", "turn exited with status 1"))
+        self.assertEqual(row[:2], ("failed", "ran out of steps (turn exited with status 1)"))
         self.assertEqual(self.owed(), "")
         self.assertTrue(any("unstick --loop demo --pr 7" in o and "one retry" not in o
                             for o in self.notified), self.notified)
@@ -438,8 +441,8 @@ class Worker(tsm.Base):
     def test_a_wait_for_anything_else_grants_no_re_run(self):
         # Only an exit that never called the broker is #144's: the gate's own turn keeps its
         # provider retries (F1), unnudged, and is still owed the retry once they are spent.
-        _, run_id = self.run_fix(lambda: 1)
-        row, _ = self.run_fix(lambda: 1, again=run_id)
+        _, run_id = self.run_fix(lambda: 1, observed=self.PROVIDER)
+        row, _ = self.run_fix(lambda: 1, again=run_id, observed=self.PROVIDER)
         self.assertEqual(row[:2], ("waiting", "turn exited with status 1"))
         self.assertNotIn(run_supervisor.PUBLISH_NUDGE.strip(), self.prompt)
         row, _ = self.run_fix(lambda: 1, again=run_id, retries=run_supervisor.MAX_RETRIES - 1)
@@ -458,7 +461,7 @@ class Worker(tsm.Base):
                 self.assertEqual(row[0], "failed", "the re-run was the row's one")
                 with mock.patch.object(config, "by_repo", return_value=self.loop):
                     self.assertEqual(self.sup.retry(run_id), "pending")
-                row, _ = self.run_fix(lambda: 1, again=run_id)
+                row, _ = self.run_fix(lambda: 1, again=run_id, observed=self.PROVIDER)
                 self.assertEqual(row[:2], ("waiting", "turn exited with status 1"))
         # A redelivered event re-arms the row automatically: it keeps the record.
         self.setUp()
@@ -467,7 +470,7 @@ class Worker(tsm.Base):
         self.assertEqual(self.sup.submit("d-plain", "acme/widgets", 7, tsm.HEAD, "fixer"),
                          "rearmed")
         row, _ = self.run_fix(lambda: 1, again=run_id)
-        self.assertEqual(row[:2], ("failed", "turn exited with status 1"))
+        self.assertEqual(row[:2], ("failed", "ran out of steps (turn exited with status 1)"))
 
     def test_a_reply_with_no_usage_is_still_an_answer(self):
         # Review of #2867 round 3, F5: the provider reported no usage, so no output tokens.

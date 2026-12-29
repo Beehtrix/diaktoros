@@ -93,8 +93,8 @@ def section(seat: str, found: dict) -> str:
                  "number the broker returned, or of an issue already filed from this PR that it "
                  "names. One issue may carry several such findings: file one for all of them. The "
                  "broker accepts `deferred` only here, and only for an issue filed from this PR; "
-                 "only when filing gives no number (this review reached its issue limit, or a "
-                 "filing's outcome is unknown) write `Fn: deferred` with no number, and say why "
+                 "only when filing gives no number (this review reached its issue limit, GitHub "
+                 "refused a filing, or its outcome is unknown) write `Fn: deferred` with no number, and say why "
                  "under **Issues filed**. When the broker answers that the finding was already "
                  "filed with its number not known, write `Fn: deferred \"<the title it gave>\"`. "
                  "A requirement of the closing issue that is `not met`, and a failing required "
@@ -113,8 +113,8 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
     """Why the review's ``deferred`` states must be refused, or "": ``deferred`` maps each finding
     id to its state line. Each needs this head to be a ruled round's (``scope``) and to name an
     issue filed from this PR (the ledger's ``filed_issues``), or no issue when filing can give no
-    number: the live review's own filing whose outcome is unknown, or that review at its limit
-    (``FILED_ISSUES_MAX`` settled filings); never another seat's or an earlier review's filing,
+    number: the live review's own filing GitHub refused or whose outcome is unknown, or that review
+    at its limit (``FILED_ISSUES_MAX`` settled filings); never another seat's or an earlier review's filing,
     or one still under way. Or it names, in double quotes, the title of an earlier reviewer's
     filing from this PR whose outcome is unknown: the one the duplicate guard holds it to (F9). Unreadable: refused, to retry."""
     from .run_supervisor import RetryableError, production_ledger, views
@@ -135,7 +135,7 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
             own = con.execute("SELECT f.run_id,f.state FROM filed_issues f JOIN runs r ON "
                               "r.id=f.run_id WHERE f.repo=? AND f.pr=? AND f.head=? AND "
                               "r.seat='reviewer' AND r.state IN ('launching','running') AND "
-                              "r.launch_intent IS NOT NULL AND f.state IN ('posted','uncertain')",
+                              "r.launch_intent IS NOT NULL AND f.state IN ('posted','uncertain','denied')",
                               (loop["repo"], number, head)).fetchall()
             # An earlier filing from this PR whose outcome is unknown, never replayed, that the
             # duplicate guard holds the finding to (``filing_match.earlier`` names it by title).
@@ -146,9 +146,9 @@ def deferred_refusal(loop: dict, number: int, head: str, deferred: dict, db=None
         finally:
             con.close()
         # No number to be had, for this review: one of its filings has an unknown outcome (never
-        # replayed), or it filed its limit. Another seat's or an earlier review's filing, or a
-        # POST still under way, gives no such leave (#2959 review F8).
-        unnumbered = any(r[1] == "uncertain" for r in own) or any(
+        # replayed) or was refused by GitHub, or it filed its limit. Another seat's or an earlier
+        # review's filing, or a POST still under way, gives no such leave (#2959 review F8).
+        unnumbered = any(r[1] != "posted" for r in own) or any(
             n >= FILED_ISSUES_MAX for n in Counter(r[0] for r in own).values())
     except (sqlite3.Error, OSError, RetryableError):
         return ("the host could not read the ruled round or the issues filed from this PR, so a "
