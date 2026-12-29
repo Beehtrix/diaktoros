@@ -351,6 +351,9 @@ with mock.patch.object(github_app, "_as_app", side_effect=as_app):
                 minting.set()
                 release.wait(seconds)
         self.slow[BOT] = Held()
+        # And the other App's mint is slow by itself, as on the runner that took 1.45 s: over the
+        # one second this test used to allow it.
+        self.slow[OTHER] = mock.Mock(wait=lambda _seconds: time.sleep(1.2))
         self.addCleanup(release.set)
         minter = threading.Thread(target=gh.token, args=(self.loop, BOT), daemon=True)
         minter.start()

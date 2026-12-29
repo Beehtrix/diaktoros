@@ -33,6 +33,19 @@ class Timeouts(unittest.TestCase):
         self.assertGreaterEqual(len(jobs(text)), 6, sorted(jobs(text)))
         self.assertEqual(missing(text), [], "jobs without timeout-minutes")
 
+    def test_the_unit_job_has_room_for_a_slow_runner_and_for_two_passes(self):
+        # #3616: a pass takes 14 to 19 minutes, and one that had 20 was stopped on a slow runner
+        # with its tests still passing. A scheduled run does both passes in the one job.
+        lines = jobs(WORKFLOW.read_text())["unit"]
+        (whole,) = [int(line.split(":")[1]) for line in lines if line.startswith("    timeout-minutes:")]
+        steps = "\n".join(lines).split("\n      - ")[1:]
+        passes = [step for step in steps if "run: python tests/shard.py" in step]
+        limits = [int(line.split(":")[1]) for step in passes for line in step.splitlines()
+                  if line.startswith("        timeout-minutes:")]
+        self.assertEqual((len(passes), len(limits)), (2, 2))
+        self.assertTrue(all(30 <= limit <= 60 for limit in limits), limits)
+        self.assertGreaterEqual(whole, sum(limits) + 5)          # and the checkout and the installs
+
     def test_every_workflow_job_has_a_time_limit(self):
         # #1447: deploy-site.yml and prune-runs.yml had jobs with no limit, and only ci.yml was read.
         workflows = sorted(WORKFLOW.parent.glob("*.y*ml"))

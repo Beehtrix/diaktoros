@@ -23,12 +23,14 @@ import test_selftest as ts  # noqa: E402
 from diaktoros import broker, gate, review_receipt, state as state_mod  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 
-VEX_SAME_ROUND = {"findings": {"F1": {"state": "open", "text": "a.py:1: x", "at": time.time()}},
+VEX_SAME_ROUND = {"findings": {"F1": {"state": "open", "text": "a.py:1: x", "at": 0.0}},     # ``setUp``: now
                   "last_head": ts.HEAD}
 
 
 class Snapshot(unittest.TestCase):
-    setUp = ts.NoWriteBrokerTests.setUp
+    def setUp(self):
+        ts.NoWriteBrokerTests.setUp(self)
+        VEX_SAME_ROUND["findings"]["F1"]["at"] = time.time()
     serve = ts.NoWriteBrokerTests.serve
 
     def approve(self):
@@ -75,7 +77,9 @@ class Snapshot(unittest.TestCase):
 class Retention(unittest.TestCase):
     """A snapshot outlives its shadow run: the 300-entry cap never evicts one in use (#1013)."""
 
-    setUp = ts.NoWriteBrokerTests.setUp
+    def setUp(self):
+        ts.NoWriteBrokerTests.setUp(self)
+        VEX_SAME_ROUND["findings"]["F1"]["at"] = time.time()
     serve = ts.NoWriteBrokerTests.serve
 
     def fill(self, st, n):
