@@ -135,7 +135,7 @@ def _unposted_answers(row) -> list[dict]:
     cannot be read puts the turn off, as ``ruled_round.after`` does, and so does none at all for a
     turn the ledger itself queued (a trial or a self-test has none: ``id``)."""
     import sqlite3
-    from .. import util
+    from .. import finding_status, util
     from . import views
     try:
         con = views.read_only_connect(run_supervisor.production_ledger(), strict=True)
@@ -145,19 +145,21 @@ def _unposted_answers(row) -> list[dict]:
             return []
         try:
             rows = con.execute(
-                "SELECT a.base, a.head, a.body, a.created, a.state, r.turn_key FROM fixer_answers a "
-                "JOIN runs r ON r.id=a.run_id WHERE a.repo=? AND a.pr=? AND a.head!=a.base "
-                "AND a.state!='posted' ORDER BY a.created", (row['repo'], row['pr'])).fetchall()
+                "SELECT a.base, a.head, a.body, a.statuses, a.created, a.state, r.turn_key "
+                "FROM fixer_answers a JOIN runs r ON r.id=a.run_id WHERE a.repo=? AND a.pr=? "
+                "AND a.head!=a.base AND a.state!='posted' ORDER BY a.created", (row['repo'], row['pr'])).fetchall()
         finally:
             con.close()
     except (sqlite3.Error, OSError) as exc:
         raise run_supervisor.RetryableError(
             f"the run ledger is unreadable: {type(exc).__name__}") from exc
-    return [{'base': base, 'head': head, 'body': body, 'created_at': util.iso_at(created),
+    return [{'base': base, 'head': head,
+             'body': finding_status.with_line(body, finding_status.stored(statuses)),
+             'created_at': util.iso_at(created),
              'merge': str(key or '').startswith(run_supervisor.CONFLICT_KEY),
              'how': ("which could not be posted as a PR comment" if state == 'denied' else
                      "whose PR comment the host could not confirm") + ", read from the host's ledger"}
-            for base, head, body, created, state, key in rows]
+            for base, head, body, statuses, created, state, key in rows]
 
 
 def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None) -> str:

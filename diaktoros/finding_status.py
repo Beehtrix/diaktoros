@@ -52,6 +52,17 @@ def with_line(text: str, statuses: dict | None) -> str:
             "open findings): " + " · ".join(f"{key} {LABELS[statuses[key]]}" for key in ids))
 
 
+def stored(raw: object) -> dict | None:
+    """The statuses a ``fixer_answers`` row holds; None when it holds none that can be read."""
+    try:
+        statuses = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(statuses, dict) or (statuses and wire.finding_status_error(statuses)):
+        return None
+    return statuses
+
+
 def read(db, repo: str, number: int, *, strict: bool = False) -> tuple[str, dict]:
     """``(head, statuses)`` of the PR's last answers that state any (``{}`` when they gave
     none), from the run ledger ``db``; ``("", {})`` when there are none or it cannot be read
@@ -73,13 +84,8 @@ def read(db, repo: str, number: int, *, strict: bool = False) -> tuple[str, dict
         return "", {}
     if row is None:
         return "", {}
-    try:
-        statuses = json.loads(row[1])
-    except (TypeError, ValueError):
-        return "", {}
-    if not isinstance(statuses, dict) or (statuses and wire.finding_status_error(statuses)):
-        return "", {}
-    return str(row[0] or ""), statuses
+    statuses = stored(row[1])
+    return ("", {}) if statuses is None else (str(row[0] or ""), statuses)
 
 
 def not_fixed(db, repo: str, number: int, *, strict: bool = False) -> list[str]:
