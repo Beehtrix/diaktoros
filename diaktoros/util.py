@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import errno
 import fcntl
 import math
 import os
 import re
 from pathlib import Path
+import secrets
 import sys
 import time
 from typing import NoReturn
@@ -141,28 +143,54 @@ def atomic_write(path, data: str | bytes, *, mode: int = 0o600, before_replace=N
                 os.unlink(temp)
 
 
-def new_beside(path: Path, role: str) -> tuple[int, Path]:
-    """A new, empty 0600 file beside ``path``, open, and its name: ``.<name>.<role>-<8 chars>``,
-    unpredictable and created exclusively, so nothing that was there is followed or reused. Only
-    100 bytes of ``path``'s own name are in it: it fits wherever ``path`` itself does."""
-    import tempfile
-    short = os.fsencode(path.name)[:100].decode(errors="ignore")
-    fd, name = tempfile.mkstemp(prefix=f".{short}.{role}-", dir=path.parent)
-    os.fchmod(fd, 0o600)          # ``mkstemp`` leaves it to the umask
-    return fd, Path(name)
+def rename_new(src, dst) -> None:
+    """Rename ``src`` to ``dst`` only if nothing is there (``FileExistsError``), as one atomic step:
+    ``os.rename`` replaces a file. ``OSError`` with ``ENOSYS``, ``EINVAL`` or ``ENOTSUP`` where
+    the system or the filesystem has no such rename."""
+    import ctypes
+    libc, darwin = ctypes.CDLL(None, use_errno=True), sys.platform == "darwin"
+    rename = getattr(libc, "renamex_np" if darwin else "renameat2", None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+    names = os.fsencode(src), os.fsencode(dst)
+    path, at, flags = ctypes.c_char_p, ctypes.c_int, ctypes.c_uint
+    rename.argtypes, rename.restype = (path, path, flags) if darwin else (at, path, at, path, flags), at
+    # RENAME_EXCL, and RENAME_NOREPLACE from AT_FDCWD.
+    if rename(*names, 4) if darwin else rename(-100, names[0], -100, names[1], 1):
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), os.fspath(src), None, os.fspath(dst))
+
+
+def prefix_beside(path: Path, role: str) -> str:
+    """``.<name>.<role>-``, for a file made beside ``path``. Only 100 bytes of ``path``'s own name
+    are in it, so with a short random end it fits wherever ``path`` itself does."""
+    return f".{os.fsencode(path.name)[:100].decode(errors='ignore')}.{role}-"
+
+
+def _move_new(path: Path, aside: Path) -> None:
+    """``rename_new``; by a hard link, which refuses a taken name too, where there is none."""
+    try:
+        return rename_new(path, aside)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):
+            raise
+    os.link(path, aside, follow_symlinks=False)
+    try:
+        os.unlink(path)
+    except OSError:
+        os.unlink(aside)          # the same file by its other name: ``path`` is as it was
+        raise
 
 
 def set_aside(path: Path, role: str) -> Path:
-    """Rename ``path`` to a name of its own beside it (``new_beside``) and return that. The rename
-    replaces the empty file just made there, never another one."""
-    fd, aside = new_beside(path, role)
-    os.close(fd)
-    try:
-        os.rename(path, aside)
-    except OSError:               # not renamed: ``aside`` is still the empty file
-        aside.unlink(missing_ok=True)
-        raise
-    return aside
+    """Move ``path`` to an unpredictable name beside it (``prefix_beside``) and return that. It
+    never replaces a file, whenever one appears at the name: another name is taken instead."""
+    for _ in range(100):
+        aside = path.with_name(prefix_beside(path, role) + secrets.token_hex(4))
+        with contextlib.suppress(FileExistsError):
+            _move_new(path, aside)
+            return aside
+    raise FileExistsError(errno.EEXIST, "no free name to move it aside to", str(path))
 
 
 def append_keeping(path, line: str, keep: int, lock) -> None:

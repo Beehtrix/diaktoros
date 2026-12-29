@@ -651,13 +651,15 @@ def missing_tokens(manifest: dict) -> list[str]:
 
 def _stage(data, target: pathlib.Path) -> pathlib.Path:
     """Stream one archive member to a private temp file beside ``target`` and return its path.
-    The file is new (``util.new_beside``): nothing that was there, a planted symlink included, is
-    written through or reused (#3536). Nothing live is touched: ``put_files`` swaps the staged
+    The file is new, 0600 and of an unpredictable name (``mkstemp``): nothing that was there, a
+    planted symlink included, is written through or reused (#3536). Nothing live is touched: ``put_files`` swaps the staged
     files in only once every member has been read and written."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = util.new_beside(target, "restore")
+    fd, name = tempfile.mkstemp(prefix=util.prefix_beside(target, "restore"), dir=target.parent)
+    tmp = pathlib.Path(name)
     try:
         with os.fdopen(fd, "wb") as stream:
+            os.fchmod(fd, 0o600)          # ``mkstemp`` leaves it to the umask
             while chunk := data.read(1 << 20):
                 stream.write(chunk)
     except BaseException:

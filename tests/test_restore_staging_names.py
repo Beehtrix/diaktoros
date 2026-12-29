@@ -3,12 +3,14 @@
 It staged each member at ``.<name>.restore-<pid>`` and moved each live file aside to
 ``.<name>.pre-restore-<pid>``. A symlink planted at the first was written through, a file left
 there lent its permissions to the restored one, and a file at the second was replaced. Both names
-are now unpredictable, and each is created exclusively.
+are now unpredictable, and neither ever replaces a file.
 Uses the ``test_backup`` fixture: a real temporary home, ledger, state files and route registry.
 """
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
+import errno
 import io
 import os
 import stat
@@ -20,7 +22,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
-from diaktoros import cli  # noqa: E402
+from diaktoros import cli, util  # noqa: E402
 from diaktoros.state import backup  # noqa: E402
 
 SAVED, LIVE = '{"owner/one#7": {"head": "abc"}}', '{"newer": true}'
@@ -98,25 +100,76 @@ class Staging(tb.Base):
         self.assertEqual(self.aside.read_text(), "an earlier original")
         self.assertEqual(self.litter(), [])
 
-    def test_an_aside_name_that_is_taken_is_left_alone_through_a_rollback(self):
-        """Whatever the name: the first one it picks is taken, so it picks another."""
-        taken = self.state / ".queue.json.pre-restore-first"
-        taken.write_text("precious")
-        undo: list = []
-        staged = [(backup._stage(io.BytesIO(b"restored"), self.queue), self.queue, False)]
-        with mock.patch.object(tempfile, "_get_candidate_names",
-                               return_value=iter(("first", "second"))):
-            backup._swap_in(staged, undo)
-        self.assertEqual(undo, [(self.queue, self.state / ".queue.json.pre-restore-second")])
-        self.assertEqual((self.queue.read_text(), taken.read_text()), ("restored", "precious"))
-        self.assertEqual(backup._roll_back(undo), [])
-        self.assertEqual((self.queue.read_text(), taken.read_text()), (LIVE, "precious"))
+    def no_such_rename(self, code=errno.EINVAL):
+        """A system or filesystem without the rename that refuses a taken name."""
+        return mock.patch.object(util, "rename_new", side_effect=OSError(code, os.strerror(code)))
 
-    def test_a_live_file_that_cannot_be_moved_aside_stays_and_leaves_nothing_behind(self):
-        with mock.patch.object(os, "rename", side_effect=OSError(5, "Input/output error")):
-            code, text = self.restore()
-        self.assertEqual(code, 2, text)
-        self.assertEqual(self.queue.read_text(), LIVE)
+    def test_a_file_that_takes_the_aside_name_is_never_replaced(self):
+        """Review of #3807, F1: one there before, and one that appears as the move begins. The move
+        is one step that refuses a taken name, so there is no moment in between."""
+        first, second = (self.state / f".queue.json.pre-restore-{end}" for end in ("aa", "bb"))
+        real = {"rename_new": util.rename_new, "link": os.link}
+
+        def planted_first(name):
+            def move(src, dst, **kw):
+                if Path(dst) == first:
+                    first.write_text("precious")          # after every look at the name
+                return real[name](src, dst, **kw)
+            return move
+        for how, patches in (
+                ("rename", [mock.patch.object(util, "rename_new", planted_first("rename_new"))]),
+                ("link", [self.no_such_rename(),
+                          mock.patch.object(os, "link", planted_first("link"))])):
+            with self.subTest(how), contextlib.ExitStack() as stack:
+                for patch in [*patches, mock.patch.object(util.secrets, "token_hex",
+                                                          side_effect=["aa", "bb"])]:
+                    stack.enter_context(patch)
+                undo: list = []
+                staged = backup._stage(io.BytesIO(b"restored"), self.queue)
+                backup._swap_in([(staged, self.queue, False)], undo)
+                self.assertEqual(undo, [(self.queue, second)])
+                self.assertEqual((self.queue.read_text(), first.read_text()),
+                                 ("restored", "precious"))
+                self.assertEqual(backup._roll_back(undo), [])
+                self.assertEqual((self.queue.read_text(), first.read_text()), (LIVE, "precious"))
+                self.assertFalse(second.exists())
+                first.unlink()
+
+    def test_a_restore_works_where_there_is_no_such_rename(self):
+        for code in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
+            with self.subTest(errno.errorcode[code]), self.no_such_rename(code):
+                self.queue.write_text(LIVE)
+                with self.swap_fails_on_the_queue():
+                    self.assertEqual(self.restore()[0], 2)
+                self.assertEqual(self.queue.read_text(), LIVE)
+                self.assert_restored(*self.restore())
+                self.assertEqual(self.litter(), [])
+
+    def test_a_link_whose_original_cannot_be_removed_is_taken_back(self):
+        real, refused = os.unlink, []
+
+        def unlink(path, *a, **kw):
+            if Path(path) == self.queue:
+                refused.append(path)
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path, *a, **kw)
+        with self.no_such_rename(), mock.patch.object(os, "unlink", unlink), \
+                self.assertRaises(OSError):
+            util.set_aside(self.queue, "pre-restore")
+        self.assertEqual(len(refused), 1)
+        self.assertEqual((self.queue.read_text(), self.queue.stat().st_nlink), (LIVE, 1))
+        self.assertEqual(self.litter(), [])
+
+    def test_a_staged_file_whose_mode_cannot_be_set_is_closed_and_removed(self):
+        given = []
+
+        def fchmod(fd, _mode):
+            given.append(fd)
+            raise OSError(errno.EIO, "Input/output error")
+        with mock.patch.object(os, "fchmod", fchmod), self.assertRaises(OSError):
+            backup._stage(io.BytesIO(b"restored"), self.queue)
+        with self.assertRaises(OSError):
+            os.fstat(given[0])
         self.assertEqual(self.litter(), [])
 
     def test_a_name_as_long_as_the_filesystem_takes_is_restored_and_rolled_back(self):

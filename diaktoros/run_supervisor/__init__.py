@@ -514,8 +514,7 @@ def retryable(exc: BaseException) -> bool:
         return True
     if isinstance(exc, trusted_fetch.FetchDenied):
         text = str(exc)
-        return text in ('GitHub response unavailable', 'exclusive sandbox publish unavailable') \
-            or text.startswith('sandbox publish failed')
+        return text == 'GitHub response unavailable' or text.startswith('sandbox publish failed')
     if isinstance(exc, seat_model.SeatModelError):
         return 'did not resolve within' in str(exc)
     return isinstance(exc, OSError) and not isinstance(
