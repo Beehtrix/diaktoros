@@ -36,7 +36,8 @@ def check_watchdog_last_run(loop: dict) -> doctor.Check:
         return doctor.Check("watchdog:run", doctor.UNKNOWN,
                             "no last_run recorded in watchdog.json — the watchdog may not have "
                             "run yet (or its state is unreadable)",
-                            f"run `hermes dk watchdog --loop {loop['id']}` once, or wait "
+                            f"run `python3 {doctor.scripts_dir() / 'watchdog.py'} --loop "
+                            f"{loop['id']}` once, or wait "
                             "for the next scheduled run; if it never stamps last_run, the shim or "
                             "the scheduler is broken (see cron:shim / cron:job)")
     last = epoch(raw)
