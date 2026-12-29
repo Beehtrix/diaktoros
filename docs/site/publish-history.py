@@ -12,9 +12,11 @@ publishes its output with this script:
 It writes ``docs/site/history/<pr>.json`` and lists it in ``docs/site/history/index.json``.
 It refuses rather than guesses: an unknown ``schema``, or any string that looks like a
 credential, stops it with nothing written. A local path in any text (a review that quotes
-``~/.hermes/...``) is replaced with ``[path]``. What only the loop's host saw (a failed
-turn's output tail, a shadow review's text, a dispute or decline body) is withheld; the event
-stays, so the timeline never loses a step. GitHub links are kept; any other link is dropped.
+``~/.hermes/...``) is replaced with ``[path]``. An event's text is published when it is known to
+be public: GitHub's own, the host's fixed words, or a text whose posted copy the event links to.
+Of any other (a failed turn's output tail, why a turn waited, a fixer's note to its next turn, an
+answer that was never posted, a shadow review, a dispute) only the headline is, and a kind not
+listed here shows no text at all. The event stays, so the timeline never loses a step. GitHub links are kept; any other link is dropped.
 The Markdown export is the command's own renderer, run on the published data. A value of the
 wrong type (a ``merged`` that is not ``{at, by}``, a time that is not a number) is refused, never
 passed to the renderer (#2158), and both files are written whole or not at all, the cycle before
@@ -30,8 +32,13 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = HERE / "history"
 SCHEMAS = {1}                     # the history JSON schemas this viewer was built against
-# Kinds whose text past the headline came from the host alone, never from a public GitHub page.
-HOST_ONLY = {"turn", "shadow", "dispute", "decline"}
+# The kinds whose whole text anyone may read: it is GitHub's, or words the host's code fixes.
+PUBLIC = {"write", "commit", "comment", "github-review", "issue-fix", "ruled-approval", "override",
+          "operator"}
+# The kinds whose text is public once posted: the link is to the review, comment or issue it is in.
+POSTED = {"review", "answers", "ruling", "filed", "shadow-filed"}
+# The kinds whose text past the headline only the loop's host has.
+HOST_ONLY = {"turn", "wait", "note", "shadow", "dispute", "decline"}
 _HEADLINE = re.compile(r" — |: ")
 _PATH = re.compile(r"(?<![\w/.:])(?:~|/(?:home|root|Users|var|tmp|etc|opt|srv|mnt))/[^\s`'\")\]]*"
                    r"|(?<![\w])[A-Za-z]:\\[^\s`'\")\]]*")
@@ -113,11 +120,13 @@ def _event(raw: dict) -> dict:
     event["at"] = _number(raw.get("at") or 0)
     event.setdefault("text", "")
     event["link"] = _link(raw.get("link"))
-    if event.get("kind") in HOST_ONLY and not event["link"]:
-        head = _HEADLINE.split(event["text"], 1)
-        if len(head) > 1:
-            event["text"] = head[0]
-            event["withheld"] = True
+    kind = event.get("kind", "")
+    if kind in PUBLIC or (kind in POSTED and event["link"]):
+        return event
+    # A kind nobody has listed yet may hold anything, in its headline too.
+    head = _HEADLINE.split(event["text"], 1)[0] if kind in POSTED | HOST_ONLY else kind
+    if head != event["text"]:
+        event.update(text=head, withheld=True)
     return event
 
 

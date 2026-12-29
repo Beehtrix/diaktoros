@@ -115,7 +115,8 @@ class Numbers(unittest.TestCase):
         self.assertEqual(data["numbers"], {
             "window": {"from": START, "to": END},
             "pulls": {"merged": 4, "reverted": 0, "by": {
-                "agent": {"fix-bot": 1}, "maintainer": {"maint": 2}, "outside": {"zoe": 1}}},
+                "agent": {"fix-bot": 1}, "maintainer": {"maint": 2}, "outside": {"zoe": 1}},
+                "signed": {}},
             "issues": {"completed": 4, "by_pull": 2},
             "reviews": {"total": 4, "pulls": 2, "approved": 2, "changes": 2},
             "shadow": {"total": 4, "disagreed": 2},
@@ -169,6 +170,17 @@ Counted from 2026-11-24 00:00 UTC to 2026-12-01 00:00 UTC.
         text = release_notes_text.markdown(data)
         self.assertNotIn("challenged", text)
         self.assertIn("| Issues resolved | **0** |", text)     # read, and there were none
+
+    def test_a_review_after_the_range_does_not_change_what_was_a_disagreement_in_it(self):
+        # #3617: drafted again later, the same range must say the same thing.
+        self.h.pull(1, "a", author="maint")
+        led = Ledger(self.db)
+        led.review(1, "a", "APPROVED", T0 + 5)
+        led.shadow(1, "a", "REQUEST_CHANGES", T0 + 6)
+        before = self.facts()["numbers"]
+        self.assertEqual(before["shadow"], {"total": 1, "disagreed": 1})
+        led.review(1, "a", "CHANGES_REQUESTED", T1 + 5)
+        self.assertEqual(self.facts()["numbers"], before)
 
     def test_an_issue_the_last_merge_closed_is_this_releases_and_the_first_ones_is_not(self):
         self.h.pull(1, "a")
@@ -227,12 +239,18 @@ Counted from 2026-11-24 00:00 UTC to 2026-12-01 00:00 UTC.
         led.review(1, "a", "APPROVED", T0 + 5)
         with led.open() as con:
             con.execute("DROP TABLE rulings")
+        column = self.db.with_name("column")            # a table without a column read (#3618)
+        led = Ledger(column)
+        led.review(1, "a", "APPROVED", T0 + 5)
+        with led.open() as con:
+            con.execute("ALTER TABLE shadow_reviews DROP COLUMN verdict")
         torn = self.db.with_name("torn")
         torn.write_bytes(b"not a database" * 100)
         for db, why in ((None, "no run ledger"), (self.db, "no run ledger"),
                         (late, "the run ledger starts at 2026-11-24T00:00:01Z, after the range does"),
                         (empty, "the run ledger has no run of this repository"),
-                        (older, "the run ledger could not be read (LookupError)"),
+                        (older, "the run ledger could not be read (OperationalError)"),
+                        (column, "the run ledger could not be read (OperationalError)"),
                         (torn, "the run ledger could not be read (DatabaseError)")):
             with self.subTest(why):
                 data = release_notes.collect(LOOP, None, TAG, None, self.h.get)
@@ -240,6 +258,15 @@ Counted from 2026-11-24 00:00 UTC to 2026-12-01 00:00 UTC.
                 self.assertIn(f"{why}: {missing}", data["gaps"])
                 self.assertIsNone(data["numbers"]["reviews"])
                 self.assertEqual(data["numbers"]["issues"], {"completed": 0, "by_pull": 0})
+
+    def test_a_table_these_figures_do_not_use_may_be_missing(self):
+        # Review of #3622, F1: an older ledger without one of them lost all three figures.
+        self.full()
+        whole = self.facts()
+        for table in ("change_proofs", "filed_issues", "shadow_issues"):
+            with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+                con.execute(f"DROP TABLE {table}")
+            self.assertEqual(self.facts(), whole, table)
 
     def test_a_review_with_no_verdict_on_record_is_a_gap_and_not_in_the_count(self):
         self.h.pull(1, "a")

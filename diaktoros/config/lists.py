@@ -54,17 +54,30 @@ def check_ci_setup_steps(value, where: str) -> list[str]:
     count as setup besides GitHub's own and the checkout, setup-* and cache actions. A step's
     name is never guessed from: one not listed is a test step. Unique, printable, one-line
     names, as GitHub shows them; [] (the default) lists none."""
+    return _check_names(value, "ci_setup_steps", "step names", where)
+
+
+def _check_names(value, key: str, what: str, where: str, same=str, most: int = 100) -> list[str]:
+    """A list setting of names: at most ``CI_SETUP_STEPS_MAX``, unique by ``same``, each one
+    printable line of at most ``most`` characters."""
     if value is None:
         return []
     if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
-        raise config.ConfigError(f"{where}: 'ci_setup_steps' must be a list of step names")
+        raise config.ConfigError(f"{where}: '{key}' must be a list of {what}")
     names = [name.strip() for name in value]
-    if (len(names) > CI_SETUP_STEPS_MAX or len(set(names)) != len(names)
-            or not all(0 < len(name) <= REQUIRED_CHECK_NAME_MAX and name.isprintable()
-                       for name in names)):
-        raise config.ConfigError(f"{where}: 'ci_setup_steps' must be at most {CI_SETUP_STEPS_MAX} "
-                                 f"unique step names, each one printable line of "
-                                 f"1-{REQUIRED_CHECK_NAME_MAX} characters")
+    if (len(names) > CI_SETUP_STEPS_MAX or len({same(name) for name in names}) != len(names)
+            or not all(0 < len(name) <= most and name.isprintable() for name in names)):
+        raise config.ConfigError(f"{where}: '{key}' must be at most {CI_SETUP_STEPS_MAX} "
+                                 f"unique {what}, each one printable line of 1-{most} characters")
+    return names
+
+
+def check_release_signers(value, where: str) -> list[str]:
+    """``release_signers`` (#3488): the names agents sign their pull requests with, unique
+    whatever their case; [] (the default) reads no signature. No comma: the form splits on it."""
+    names = _check_names(value, "release_signers", "names", where, str.casefold, 40)
+    if any("," in name for name in names):
+        raise config.ConfigError(f"{where}: 'release_signers' names cannot hold a comma")
     return names
 
 
@@ -232,7 +245,7 @@ def generated(loop: dict) -> list[dict]:
 
 
 def split_human_paths(text) -> list[str]:
-    """A one-line list of glob patterns, comma-separated."""
+    """A one-line list of glob patterns, or of names (``release_signers``), comma-separated."""
     return [name.strip() for name in str(text or "").split(",") if name.strip()]
 
 

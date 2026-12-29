@@ -335,7 +335,9 @@ class RunsInFlightUnreadable(fg.Base):
 
     def test_restore_refuses_and_replaces_nothing(self):
         path = self._ledger(b"garbage" * 100)
-        args = argparse.Namespace(file="x.tgz", dry_run=False, force=True)
+        archive = path.with_name("x.tgz")      # restore copies it before it reads the ledger (#3534)
+        archive.write_bytes(b"")
+        args = argparse.Namespace(file=str(archive), dry_run=False, force=True)
         with mock.patch.object(config, "host_path", return_value=path), \
              mock.patch("diaktoros.state.backup.read_manifest", return_value={}), \
              mock.patch.object(cli_lifecycle, "_restore") as restore, \

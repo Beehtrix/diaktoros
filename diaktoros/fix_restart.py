@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import re
 
-from . import config, gh
+from . import config, gh, pr_refs
 
 PREFIX = "from-pr:"
 RULING_BODY_MAX = 6000
@@ -96,7 +96,7 @@ def _closed_head(loop: dict, issue: int, pr: int, live: dict | None) -> str:
     if live.get("state") != "closed" or live.get("merged") or live.get("merged_at"):
         raise Refused(f"PR #{pr} is {'merged' if live.get('state') == 'closed' else 'open'}: "
                       "close it first; only a closed, unmerged PR is restarted from")
-    if (head.get("ref") != branch or (head.get("repo") or {}).get("full_name") != loop["repo"]
+    if (head.get("ref") != branch or not pr_refs.in_repo(head, loop["repo"])
             or (live.get("base") or {}).get("ref") != loop["base"]):
         raise Refused(f"PR #{pr} is not issue #{issue}'s fix: its branch is not {branch} in "
                       f"{loop['repo']} against {loop['base']}")

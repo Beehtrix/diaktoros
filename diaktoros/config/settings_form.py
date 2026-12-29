@@ -502,6 +502,9 @@ SETTINGS_SCHEMA: dict = {
     "ci_setup_steps": {"label": "Setup steps (exact names, comma-separated)", "type": "str",
                        "default": "",
                        "description": "The workflow steps, named exactly as GitHub shows them, that count as setup for the infrastructure rerun (pr_infra_rerun), besides GitHub's own (Set up job, Initialize containers) and the checkout, setup-* and cache actions, e.g. 'Install bubblewrap'. A failure in any other step, whatever its name, is a test failure and goes to the fixer (#670). Blank = not set here: the loop keeps its own list (default: none)"},
+    "release_signers": {"label": "Agents that sign pull requests (comma-separated)", "type": "str",
+                        "default": "",
+                        "description": "The agents that open pull requests from one shared account and sign the description with a line of its own, `— Name` or `--Name`, e.g. 'Robin, Wren'. `hermes dk release` counts that account's pull requests by who signed them (#3488). Only a signature on a pull request of the loop's own or its maintainers' accounts counts; one with none is counted as unsigned. Blank = not set here: the loop keeps its own list (default: none, and no signature is read)"},
     "update_behind": {"label": "Bring a behind loop PR up to date", "type": "bool", "default": False,
                       "description": "On: when a loop PR falls behind its base (GitHub reports it once the base requires branches to be up to date), the host merges the base into it as the fixer seat, if no turn of the PR is queued or running and the merge is clean (#1785). When the head before was approved and ready to merge but for being behind, and the base's new commits touch nothing the PR changed, the approval carries over to the merged head, which still needs green CI; otherwise the new head is reviewed as usual. Needs unattended fixer pushes. Off: a behind loop PR waits for a person or the fixer."},
     "change_proof": {"label": "Prove the changed tests", "type": "bool", "default": False,
@@ -793,6 +796,9 @@ def _apply_checks(overlaid, d, settings) -> None:  # noqa: ANN001
     if _form_value(settings, "ci_setup_steps") is not None:          # #670
         overlaid["ci_setup_steps"] = lists.check_ci_setup_steps(
             lists.split_check_names(d["ci_setup_steps"]), "settings")
+    if _form_value(settings, "release_signers") is not None:         # #3488
+        overlaid["release_signers"] = lists.check_release_signers(
+            lists.split_human_paths(d["release_signers"]), "settings")
     if _form_value(settings, "human_paths") is not None:
         overlaid["human_paths"] = lists.check_human_paths(
             lists.split_human_paths(d["human_paths"]), "settings")
