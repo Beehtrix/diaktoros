@@ -130,7 +130,8 @@ def _clip(text: object, limit: int) -> str:
 def _refused_answers(row) -> list[dict]:
     """The answers a fix turn pushed with and GitHub refused as a comment (#3629), oldest first, as
     ``fixer_answers.parse_answers_comment`` gives a posted one. The review was asked for all the
-    same, since the push stands, and only the run ledger holds them. An unreadable ledger: none."""
+    same, since the push stands, and only the run ledger holds them. An unreadable ledger puts
+    the turn off, as ``ruled_round.after`` does: these are the only copy."""
     import sqlite3
     from .. import broker, util
     from . import views
@@ -146,8 +147,9 @@ def _refused_answers(row) -> list[dict]:
                 (row['repo'], row['pr'], broker.REFUSED + ':%')).fetchall()
         finally:
             con.close()
-    except (sqlite3.Error, OSError):
-        return []
+    except (sqlite3.Error, OSError) as exc:
+        raise run_supervisor.RetryableError(
+            f"the run ledger is unreadable: {type(exc).__name__}") from exc
     return [{'base': base, 'head': head, 'body': body, 'created_at': util.iso_at(created),
              'merge': str(key or '').startswith(run_supervisor.CONFLICT_KEY), 'refused': True}
             for base, head, body, created, key in rows]
@@ -161,7 +163,8 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
     own login *and* the host's marker), and only those answering a verdict in ``reviews`` — so a
     retargeted PR's fresh record does not inherit answers to verdicts it no longer counts, and a
     human's comment is never presented as the fixer's side. Answers GitHub refused as a comment
-    are read from the ledger instead (``_refused_answers``), wherever comments are shown.
+    are read from the ledger instead (``_refused_answers``), whether or not GitHub's comments
+    could be read; not for the fixer, whose record shows no answers.
     """
     from .. import attribution, fixer_answers, gate, gh, review_readback
     items = []
@@ -177,10 +180,9 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
                               f"{str(review.get('commit_id') or '?')[:12]} "
                               f"({review.get('submitted_at') or 'undated'})",
                               review_readback.unmark(attribution.unsign(review.get('body')))))
-    answers = [] if not isinstance(comments, list) else [
-        *(fixer_answers.parse_answers_comment(comment, loop) for comment in comments),
-        *(_refused_answers(row) if row else [])]
-    for found in answers:
+    refused = _refused_answers(row) if row and dict(row).get('seat') != 'fixer' else []
+    for found in [*(fixer_answers.parse_answers_comment(comment, loop) for comment in
+                    (comments if isinstance(comments, list) else [])), *refused]:
         if found and found['base'] in answered:
             what = (f"fixer's merge of the base into {found['base'][:12]} (a merge only: it "
                     "answers no finding)" if found['merge'] else

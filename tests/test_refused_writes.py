@@ -143,12 +143,15 @@ class RefusedAnswers(answers.Base):
         said, completed = self.dispute(*BROKEN)
         self.assertEqual((said["result"]["answers"], completed), ("uncertain", True))
 
-    def handed_off(self, *refusal):
-        """A push whose answers comment GitHub refuses, then the next reviewer's PR record."""
+    def handed_off(self, *refusal, comments=None):
+        """A push whose answers comment GitHub refuses, then the next reviewer's PR record.
+        ``comments``: how that turn's own read of the PR's comments ends, when it fails."""
         with refusing("/issues/7/comments", *refusal), self.serving() as server:
             self.send(server, {"operation": "push", "manifest": answers.manifest()})
             said = self.send(server, {"operation": "request_review", "body": answers.ANSWERS})
-        with mock.patch.object(run_supervisor, "production_ledger", return_value=self.db):
+        read = {"return_value": comments} if comments else {"wraps": gh.issue_comments_read}
+        with mock.patch.object(run_supervisor, "production_ledger", return_value=self.db), \
+                mock.patch.object(gh, "issue_comments_read", **read):
             prompt = turn_prompts.isolated_prompt(
                 self.loop, {"seat": "reviewer", "repo": answers.REPO, "pr": 7,
                             "head": answers.NEW_HEAD},
@@ -163,6 +166,22 @@ class RefusedAnswers(answers.Base):
         self.assertEqual(self.ledger()[0]["state"], "denied")
         self.assertIn("src/fix.py:3 — fixed", record)
         self.assertIn("which GitHub refused as a PR comment", record)
+
+    def test_the_refused_answers_reach_the_reviewer_when_the_comments_cannot_be_read(self):
+        _said, record = self.handed_off(*FORBIDDEN, comments=(None, "HTTP 502"))
+        self.assertIn("answers could not be read for this turn", record)
+        self.assertIn("src/fix.py:3 — fixed", record)
+        with mock.patch.object(run_supervisor, "production_ledger", return_value=self.db):
+            own = pr_facts.pr_record(self.loop, {"seat": "fixer", "repo": answers.REPO, "pr": 7},
+                                     self.fake.reviews)
+        self.assertNotIn("src/fix.py:3 — fixed", own)       # the fixer's record shows no answers
+
+    def test_a_ledger_that_cannot_be_read_puts_the_review_off(self):
+        broken = sqlite3.DatabaseError("file is not a database")
+        with mock.patch.object(run_supervisor.views, "read_only_connect", side_effect=broken), \
+                self.assertRaises(run_supervisor.RetryableError):
+            pr_facts.pr_record(self.loop, {"seat": "reviewer", "repo": answers.REPO, "pr": 7},
+                               self.fake.reviews, None)
 
     def test_answers_of_unknown_outcome_are_not_said_to_be_refused(self):
         said, record = self.handed_off(*BROKEN)
