@@ -51,6 +51,7 @@ import hashlib
 import http.client
 import http.server
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -276,6 +277,7 @@ def _cap_field(payload: dict, name: str, contract: Contract) -> None:
 
 
 ACTIVITY_LIMIT = 1200
+LEFT_OUT_MAX = 20       # things cut from a turn's requests that its log names
 REPLY_COPY = 64 * 1024
 
 
@@ -500,23 +502,37 @@ def last_activity(body: bytes) -> str:
         return ""
 
 
+def _finite(number: str) -> float:
+    """``NaN``, or a number too large to be one, Python reads and JSON does not have."""
+    if not math.isfinite(value := float(number)):
+        raise ProxyError('a number that is not finite')
+    return value
+
+
 # A turn gets one answer, now. A profile that asks for more is not sent that, or no request would pass.
 _ONE_ANSWER = ('n', 'best_of', 'background')
 
 
 def bounded_request(body: bytes, model: str, contract: Contract,
                     codex_backend: bool = False, deepseek: bool = False,
-                    fields: dict | None = None) -> bytes:
-    """Validate one sandbox body for ``contract``; force the model, the output cap and the
-    profile's own request ``fields`` (#3635), which pass the same checks."""
+                    fields: dict | None = None, note=None) -> bytes:
+    """Validate one sandbox body for ``contract``. What would have the provider do more than answer is
+    left out of it (``inference_fields``), saying so to ``note``; then the model, the output cap and
+    the profile's own request ``fields`` (#3635), which are the operator's to choose, are forced."""
+    from . import inference_fields      # the host's alone: the sandbox's copy has this file only
     try:
-        payload = json.loads(body)
+        payload = json.loads(body, parse_constant=_finite, parse_float=_finite)
     except (ValueError, UnicodeDecodeError) as exc:
         raise ProxyError('invalid JSON request') from exc
     if not isinstance(payload, dict):
         raise ProxyError('request must be a JSON object')
+    left_out = inference_fields.clean(payload, contract.mode)
+    if left_out and note:
+        note(left_out)
     payload.update({k: v for k, v in (fields or {}).items()
                     if k not in contract.token_fields and k not in _ONE_ANSWER})
+    if contract.mode == 'codex_responses':
+        payload['store'] = False            # whoever asks: the API's own default is to keep the response
     present = [name for name in contract.token_fields if name in payload]
     if len(present) > 1:
         raise ProxyError('ambiguous output token limits')
@@ -548,7 +564,6 @@ def bounded_request(body: bytes, model: str, contract: Contract,
         # as Hermes's own codex client omits them; its cap is validated above, then dropped.
         for name in ('max_output_tokens', 'temperature', 'top_p', 'prompt_cache_retention'):
             payload.pop(name, None)
-        payload['store'] = False
     fmt = payload.get('response_format')
     if deepseek and isinstance(fmt, dict) and fmt.get('type') == 'json_schema':
         # Hermes drops this for DeepSeek itself (its provider profile's unsupported_response_formats)
@@ -694,11 +709,6 @@ def thinking_level(body: bytes, contract: Contract) -> str | None:
     if isinstance(effort, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,32}', effort):
         return f'effort:{effort}'
     return None
-
-
-def _bounded_request(body: bytes, model: str) -> bytes:
-    """Chat-completions policy (kept for callers of the pre-``api_mode`` API)."""
-    return bounded_request(body, model, CONTRACTS['chat_completions'])
 
 
 def forwarded_headers(headers, contract: Contract) -> dict:
@@ -877,6 +887,7 @@ class InferenceCapability:
         # redacted body), host-side: the agent sees only a generic error, and an operator needs
         # to know whether it was a context-length limit, a bad parameter or an outage.
         self.last_error = ''
+        self.left_out: list[str] = []       # what was cut from its requests (``inference_fields``)
         # The thinking level of the turn's first model request, after the clamp (#513). None
         # until a request is seen (or when its level cannot be told): unknown, never "off".
         self.thinking: str | None = None
@@ -993,7 +1004,8 @@ class InferenceCapability:
     def bounded(self, body: bytes) -> bytes:
         """One sandbox body, policy-checked for this turn's seat (``bounded_request``)."""
         return bounded_request(body, self.model, self.contract, self.codex_backend, self.deepseek,
-                               getattr(self.credential, 'provider_settings', {}).get('body'))
+                               getattr(self.credential, 'provider_settings', {}).get('body'),
+                               self.note_left_out)
 
     def saw(self, body: bytes) -> None:
         """Note one validated request, as the agent sent it: its last step and the turn's
@@ -1003,6 +1015,16 @@ class InferenceCapability:
             if not self._thinking_seen:
                 self._thinking_seen = True
                 self.thinking = thinking_level(body, self.contract)
+
+    def note_left_out(self, what: list[str]) -> None:
+        """Say in the worker's log what was cut from the turn's requests, each once. Hermes sends
+        none of it, so it is a new Hermes, or an agent doing what the text it read asked."""
+        with self.lock:
+            new = [name for name in what if name not in self.left_out][:LEFT_OUT_MAX - len(self.left_out)]
+            self.left_out += new
+        if new:
+            from . import util
+            util.log(f'left out of a model request: {", ".join(new)} (a turn has no network)')
 
     def maybe_nudge(self, body: bytes) -> bytes:
         """``body`` with the submit-now nudge appended when this request is at or past the
