@@ -351,11 +351,10 @@ class Refuses(FetchCase):
         self.registry.serve("/pkg/-/pkg-1.0.0.tgz", BODY + b"!")
         release, patch = self.held("unlink")
         threading.Timer(0.3, release.set).start()
-        started = time.monotonic()
         with patch:
             with self.assertRaises(fetch.FetchRefused):
                 self.get(seconds=10)
-        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        self.assertTrue(release.is_set(), "it came back while the cleanup was still held")
         self.assertEqual(os.listdir(self.dir), [])
 
     def test_short_writes_are_finished(self):

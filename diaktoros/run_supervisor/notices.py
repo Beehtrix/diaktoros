@@ -513,7 +513,7 @@ class OperatorNotices:
                 when = (time.strftime("%H:%M", time.localtime(row["retry_at"]))
                         if row["retry_at"] else "soon")
                 outcome = (f"{row['seat']} attempt 1 failed: {row['error']} — retrying at "
-                           f"{when}, up to {provider_refusal.attempts(row['error'])} attempts")
+                           f"{when}, up to {provider_refusal.attempts(row['error'], 1)} attempts")
                 kind = "first"
             else:
                 outcome = f"{row['seat']} {state}: {row['error']}"

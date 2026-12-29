@@ -355,7 +355,22 @@ def _diff_header(row, number: int, base_ref, base_sha, diff_cut: int, files_erro
     return header
 
 
-def pr_change(loop: dict, row, *, final: bool = False) -> PRChange:
+def _when_partial(fixer: bool, verdict: bool) -> str:
+    """What a seat that cannot see the whole change may still do: the reviewer requests changes,
+    the fixer answers instead of pushing (the broker enforces both). A turn that answers no
+    ``verdict`` (a CI fix, a bounce) has no such rule."""
+    if not verdict:
+        return ("the host could not read all of it or could not fit it here, so say what you could "
+                "not see, and check it in `/work`")
+    if fixer:
+        return ("the broker refuses a push from this turn; publish your answers instead "
+                "(`request_review --answers-file <file>`, no push), saying what was unavailable "
+                "and what you could check in `/work`")
+    return ("do not approve it (the broker refuses an approval from this turn); request "
+            "changes")
+
+
+def pr_change(loop: dict, row, *, final: bool = False, verdict: bool = True) -> PRChange:
     """The PR's title, description, base and changed files as the host read them, fail-closed.
 
     A reviewer told to verify a change must be able to see it. An unreadable PR raises. An
@@ -452,14 +467,8 @@ def pr_change(loop: dict, row, *, final: bool = False) -> PRChange:
     # The broker enforces the "do not approve" below (broker_ipc.PARTIAL_VIEW_REFUSAL): an
     # approval from this run is refused, so the seat is told which verdict it can give.
     partial = ''
-    # What a seat that cannot see the whole change may still do: the reviewer requests changes,
-    # the fixer answers instead of pushing (the broker enforces both).
     fixer = row['seat'] == 'fixer'
-    instead = ("the broker refuses a push from this turn; publish your answers instead "
-               "(`request_review --answers-file <file>`, no push), saying what was unavailable "
-               "and what you could check in `/work`" if fixer else
-               "do not approve it (the broker refuses an approval from this turn); request "
-               "changes")
+    instead = _when_partial(fixer, verdict)
     if files_error:
         partial = f"the PR's file list could not be read ({files_error})"
         listed = [f"The host could not read the PR's file list ({files_error}). You cannot see "
@@ -529,3 +538,16 @@ def pr_change(loop: dict, row, *, final: bool = False) -> PRChange:
     author = (pr.get('user') or {}).get('login') if isinstance(pr.get('user'), dict) else ''
     return PRChange(record, header + ''.join(diff_parts), partial,
                     author.lower() if isinstance(author, str) else '', description_section(body))
+
+
+def launch_change(loop: dict, row) -> PRChange:
+    """``pr_change`` for a turn that answers no verdict (a CI fix, a bounce), whose push the broker
+    does not refuse over a partial view. It never holds the turn: what could not be read is said.
+    A moved head still ends it."""
+    try:
+        return pr_change(loop, row, final=True, verdict=False)
+    except ValueError as exc:
+        if str(exc) != 'PR unreadable':
+            raise
+        return PRChange("## The PR's change\n\nThe host could not read this pull request from "
+                        "GitHub, so its change is not shown.", '# The PR could not be read.\n', str(exc))

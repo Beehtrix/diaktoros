@@ -180,7 +180,8 @@ def _bare_model(provider: str, family: str, model: str) -> str:
     for prefix in (f"{provider}/", f"{family}/"):
         if model.startswith(prefix):
             return model[len(prefix):]
-    return model
+    # OpenCode's own providers take no vendor prefix, so Hermes drops whichever is there (#3636).
+    return model.split("/", 1)[-1] if provider in HERMES_EXTRAS["anthropic"]["builtin_models"] else model
 
 
 def _matches(facts: dict, wanted: dict) -> bool:
@@ -347,6 +348,11 @@ _SECRETISH = re.compile(r"(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20
                         r"|sk-[A-Za-z0-9_-]{12,}|Bearer\s+\S+|[A-Za-z0-9_-]{40,})")
 
 
+# "claude_code": a Claude subscription token. "reasoning_echo": the endpoint refuses a tool call
+# sent back with no ``reasoning_content`` (#3637, Hermes's ``model.reasoning_echo``).
+CLIENTS = frozenset({"claude_code", "reasoning_echo"})
+
+
 class SeatModelError(Exception):
     """The seat's model cannot be resolved; the message says why and what to change."""
 
@@ -373,7 +379,7 @@ class SeatInference:
     headers: tuple = field(default=(), repr=False)   # host-chosen, non-credential
     expires_at: float | None = field(default=None, repr=False, compare=False)
     wire_model: str = ""                  # the model id on the wire, when Hermes normalizes it
-    client_identity: str = ""             # "claude_code" for a Claude subscription token
+    client_identity: str = ""             # what the sandbox's Hermes must be told: CLIENTS
     refreshable: bool = False
     settings: dict | None = field(default=None, repr=False, compare=False)
     # The profile's agent.reasoning_effort (#874), carried into the sandbox's Hermes config: the
@@ -900,7 +906,7 @@ def resolve_profile(profile: str, seat: str, settings: dict | None, *,
                          headers=_seat_headers(answer, f"{where} ({requested})"),
                          expires_at=_expiry(answer.get("expires_at")),
                          wire_model=wire if wire and wire != model else "",
-                         client_identity="claude_code" if answer.get("identity") == "claude_code" else "",
+                         client_identity=answer["identity"] if answer.get("identity") in CLIENTS else "",
                          refreshable=bool(answer.get("refreshable")), settings=settings,
                          reasoning_effort=effort,
                          provider_settings=answer.get("provider_settings") or {})

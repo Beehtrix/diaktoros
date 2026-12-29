@@ -554,7 +554,7 @@ def turn_note(db: str | Path, repo: str, pr: int, head: str, seat: str, held=lam
             return f"{turn} waiting for GitHub's rate limit to reset (no attempt spent{at})"
         # A refused turn gets ``provider_refusal.attempts``, as its notice says (#3095).
         return (f"{turn} waiting to retry (attempt {(retries or 0) + 1} of "
-                f"{provider_refusal.attempts(error)}{at})" + (f": {error}" if error else ''))
+                f"{provider_refusal.attempts(error, retries)}{at})" + (f": {error}" if error else ''))
     if state in ('failed', 'cancelled'):
         return f"{turn} {state}: {error or 'no reason recorded'}"
     if state == 'uncertain':
@@ -858,7 +858,8 @@ def _retry_step(row: dict, due: int) -> str:
     """``next_step`` of a run waiting to retry: its attempt of the attempts it gets, a refused
     turn's own limit included (``provider_refusal.attempts``, #3095)."""
     from .. import provider_refusal
-    return (f"attempt {(row['retries'] or 0) + 1} of {provider_refusal.attempts(row.get('error'))}"
+    return (f"attempt {(row['retries'] or 0) + 1} of "
+            f"{provider_refusal.attempts(row.get('error'), row['retries'])}"
             f" due in {due}s (recorded earliest recheck on the next event or armed watchdog "
             "sweep; a start still depends on host eligibility)")
 
