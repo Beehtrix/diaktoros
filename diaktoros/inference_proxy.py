@@ -85,6 +85,8 @@ CLIENT_TIMEOUT = 3
 UPSTREAM_TIMEOUT = 120
 # Each resolved upstream address gets this long to connect (#1993); UPSTREAM_TIMEOUT is for reads.
 CONNECT_TIMEOUT = 10
+# The longest ``Retry-After`` the agent is told: a per-minute bucket's reset, not a usage window's.
+RETRY_AFTER_MAX = 180
 BRIDGE_TIMEOUT = UPSTREAM_TIMEOUT + 15
 BRIDGE_PORT = 18761
 REFRESH_SKEW = 60
@@ -1063,6 +1065,16 @@ class InferenceCapability:
             self.cost_known = self.cost_known or meter.cost_known
         self.trace.usage(meter.entry, meter.tokens_in, meter.cache_read)
 
+    def retry_after(self, status: int, headers: dict) -> str | None:
+        """A failed reply's ``Retry-After``, when it is a wait of at most ``RETRY_AFTER_MAX``
+        seconds: the agent then sits out a per-minute limit within its turn, where its own guess
+        gives up in under ten seconds. A longer one (a closed usage window) is not passed on: the
+        turn ends and the host holds the account until then (#219)."""
+        value = str(headers.get('retry-after') or '').strip()
+        closed = (self.rate_limited_until or 0) > time.time() + RETRY_AFTER_MAX
+        short = value in map(str, range(1, RETRY_AFTER_MAX + 1))
+        return value if status >= 400 and short and not closed else None
+
     def note_rate_limit(self, headers: dict, body: bytes) -> None:
         """Record when a 429'd window reopens — only when the provider *says* when. A bare 429
         (often a per-minute limit) stays an ordinary failure with the ordinary backoff: the
@@ -1128,6 +1140,7 @@ class InferenceCapability:
                 entry = capability.trace.see(body)    # as sent: past the quota, nudge included
                 try:
                     status, content_type, data = capability.forward(body, self.headers)
+                    told = getattr(capability.endpoint, 'last_headers', {})
                 except (OSError, ProxyError, http.client.HTTPException) as exc:
                     capability.last_error = f'upstream unreachable: {type(exc).__name__}: {exc}'[:300]
                     self.send_error(502)
@@ -1138,18 +1151,19 @@ class InferenceCapability:
                     return
                 if status == 429:
                     # The provider's own 429 (the quota refusal above never reaches here): note
-                    # when its window reopens, then relay the answer unchanged.
+                    # when its window reopens, then relay the answer.
                     try:
                         data = b''.join(_chunks(data))[:MAX_RESPONSE]
                     except (OSError, ProxyError, http.client.HTTPException):
                         data = b''
-                    capability.note_rate_limit(getattr(capability.endpoint, 'last_headers', {}), data)
+                    capability.note_rate_limit(told, data)
                 if hasattr(data, "set_peer"):
                     data.set_peer(self.connection)
                 seen = bytearray()
                 meter = UsageMeter(entry)
                 try:
-                    _relay(self, status, content_type, data, seen, meter)
+                    _relay(self, status, content_type, data, seen, meter,
+                           capability.retry_after(status, told))
                 finally:
                     meter.finish()
                     capability.add_usage(meter, status, seen)
@@ -1183,7 +1197,7 @@ class InferenceCapability:
 
 
 def _relay(handler, status: int, content_type: str, data, seen: bytearray | None = None,
-           meter: 'UsageMeter | None' = None) -> None:
+           meter: 'UsageMeter | None' = None, retry_after: str | None = None) -> None:
     """Answer ``handler`` with an upstream reply: buffered JSON, or SSE streamed as it arrives.
 
     A stream is sent without ``Content-Length`` and ends when the connection closes (HTTP/1.0
@@ -1208,6 +1222,8 @@ def _relay(handler, status: int, content_type: str, data, seen: bytearray | None
             handler.send_response(status)
             handler.send_header('Content-Type', content_type)
             handler.send_header('Content-Length', str(len(body)))
+            if retry_after is not None:
+                handler.send_header('Retry-After', retry_after)
             handler.end_headers()
             handler.wfile.write(body)
             return
@@ -1316,7 +1332,8 @@ def bridge(entry: list[str], socket_path: str = '/opt/inference/model.sock') -> 
                         if total > MAX_RESPONSE:
                             raise ProxyError('response too large')
                         yield data
-                _relay(self, response.status, content_type, chunks())
+                _relay(self, response.status, content_type, chunks(),
+                       retry_after=response.getheader('Retry-After'))
             except (OSError, ProxyError, http.client.HTTPException):
                 self.send_error(502)
             finally:
