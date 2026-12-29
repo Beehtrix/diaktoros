@@ -236,7 +236,7 @@ The watchdog does not call the head a stall. With an adjudicator route it hands 
 ruling (`escalated: the fixer disputed the review …`, `by: dispute`); without one, the notice
 names the operator's choices: dismiss the review and ask for a fresh one, `escalate`, or merge on
 the evidence. A maintainer's review request after a dispute still gets one fresh review at that
-head. A dispute alone is not a false positive; only a ruling decides.
+head, and if that review requests changes, the fixer gets a turn to answer it. A dispute alone is not a false positive; only a ruling decides.
 
 ### Findings across rounds
 

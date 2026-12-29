@@ -154,7 +154,7 @@ class SweepQueuesIt(Ledger):
         self.kicks, self.moved, self.queued = [], None, []
 
     def sweep_fix(self, reviews, grace_s=None):
-        def queue(loop, number, head):
+        def queue(loop, number, head, turn_key=""):
             self.queued.append((number, head))
             self.turn("pending", head=head)       # the gate's key: the next sweep sees it
             return "enqueued"
@@ -209,7 +209,7 @@ class Unstick(Ledger):
                 kick=None):
         self.queued, self.kicked = [], []
 
-        def queue(loop, number, head):
+        def queue(loop, number, head, turn_key=""):
             self.queued.append((number, head))
             return "enqueued"
 
