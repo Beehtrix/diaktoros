@@ -1027,12 +1027,13 @@ def _notify_stalls(c: _Sweep) -> None:
 
 def _best_effort_sweeps(c: _Sweep) -> None:
     loop, st, prs, watch = c.loop, c.st, c.prs, c.watch
+    sound: dict = {}                          # #3599: CI read by the first, for the second
     try:
-        ci_fix.sweep(loop, st, prs, log)      # #306: a red required check, said once per head
+        ci_fix.sweep(loop, st, prs, log, sound)   # #306: a red required check, said once per head
     except Exception as exc:
         log(f"ci sweep failed: {type(exc).__name__}: {exc}")
     try:
-        stale_approval.sweep(loop, st, prs, watch, log)   # #473: approved, then CI went bad
+        stale_approval.sweep(loop, st, prs, watch, log, sound)   # #473: approved, then CI went bad
     except Exception as exc:
         log(f"stale approval sweep failed: {type(exc).__name__}: {exc}")
     # #1063: ``stale_approval.sweep`` changed the in-memory ``watch``; the ready queue and the merge

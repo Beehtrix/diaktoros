@@ -51,6 +51,10 @@ class Signature(unittest.TestCase):
                            ("Mentions `<pre>` and `<!--`.\n\n\u2014 Robin", "Robin"),
                            ("<details><summary>s</summary>\n\ntext\n\n</details>\n\n\u2014 Robin", "Robin"),
                            ("An <IMG src=x> and\n<br/>\n\n\u2014 Robin\n\n<sub>a tool</sub>", "Robin"),
+                           # Named beside a tag that is real (review of #3622, F3).
+                           ("Use <br> and `<pre>`.\n\n\u2014 Robin", "Robin"),
+                           ("<!-- <pre> --> <br>\n\n\u2014 Robin", "Robin"),
+                           ("An <img alt='<pre>'> and <sub>`</pre>`</sub>.\n\n\u2014 Robin", "Robin"),
                            ("Said by <login> at <time>.\n\n<seat>\n\n\u2014 Robin", "Robin")):
             with self.subTest(body):
                 self.assertEqual(signer(body, NAMES), name)
@@ -79,7 +83,10 @@ class Signature(unittest.TestCase):
         for above in ("<pre>", "<script>\n", "a <PRE>\n\nb\n", "<pre>\n</code>\n", "<pre>\n</pre-foo>\n",
                       "<pre>\n<!-- </pre> -->\n", "<pre>\n<code>x</code>\n", "<Script>\n</style></pre>\n",
                       "</pre>\n<pre>\n", "<blockquote>\n", "a <code>b", "a <q>b\n", "<plaintext>\n", "<svg>\n",
-                      "<![CDATA[\n", "<?php\n", "<!DOCTYPE\n", "<pre>\ntext\n</pre>\n", "<div>", "<details>"):
+                      "<![CDATA[\n",
+                      # Beside one that is only named, or where a backtick opens no code span.
+                      "`<br>` and <pre>\n", "`a\nb` <code> `c`\n", "<div> `<pre>`\n", "<div>\n<pre>\n",
+                      "<!-- a --><pre><!-- b -->\n", "Use <br> and `x` <samp>.\n", "a <code\nid=x>b\n", "<?php\n", "<!DOCTYPE\n", "<pre>\ntext\n</pre>\n", "<div>", "<details>"):
             with self.subTest(above):
                 self.assertIsNone(signer(f"{above}\n\u2014 Robin", NAMES))
                 self.assertIsNone(signer(f"{above}\n\u2014 Robin\n</pre></code>", NAMES))

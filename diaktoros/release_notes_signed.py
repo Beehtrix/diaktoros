@@ -23,10 +23,11 @@ from .release_notes_bare import _LINE_END, _QUOTE, _closes
 _SIGNED = re.compile(r" {0,3}(?:\u2014|--)[ \t]*(\S(?:.*\S)?)[ \t]*")
 # HTML's elements, old ones too, whose text is a quote, code or input, struck out, or not shown as
 # text.
-_HOLDS = set("""blockquote q cite code pre samp kbd tt var xmp listing plaintext del s strike ins script
-style template noscript noembed noframes title head textarea button select option optgroup datalist
-output iframe object embed applet audio video canvas map svg math""".split())
-_TAG = re.compile(r"</?([\w-]+)")
+_HOLDS = re.compile("<(/?(?:" + "|".join("""blockquote q cite code pre samp kbd tt var xmp listing
+plaintext del s strike ins script style template noscript noembed noframes title head textarea button
+select option optgroup datalist output iframe object embed applet audio video canvas map svg
+math""".split()) + r")(?![\w-]))", re.I)
+_COMMENT = re.compile(r"<!--.*?-->")
 
 
 def signer(body: str, names) -> str | None:
@@ -45,9 +46,13 @@ def signer(body: str, names) -> str | None:
 def _held(raw: list, shown: list) -> bool:
     """Whether what is above a line may still hold it: a tag of ``_HOLDS``, or, in the paragraph it
     goes on from, a block quote or a code span that crosses lines."""
-    if any(RAW in line and _HOLDS & {tag.lower() for tag in _TAG.findall(source)}
-           for source, line in zip(raw, shown, strict=True)):
-        return True
+    # A tag may only be named, in a code span or a comment. So the description is read once more with
+    # these tags written as text: a line of prose that then has fewer tags had one. A line of a raw
+    # HTML block is all one mark, and there a backtick is no code span.
+    unmarked = unfenced([_HOLDS.sub(r"(\1", line) for line in raw])
+    for source, line, other in zip(raw, shown, unmarked, strict=True):
+        if _HOLDS.search(_COMMENT.sub("", source)) if line == RAW else line.count(RAW) > other.count(RAW):
+            return True
     start = len(shown)
     while start and shown[start - 1].strip():
         start -= 1

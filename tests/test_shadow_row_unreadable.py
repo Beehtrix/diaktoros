@@ -23,12 +23,14 @@ import test_selftest as ts  # noqa: E402
 from diaktoros import gate, state as state_mod  # noqa: E402
 from diaktoros.run_supervisor import Supervisor  # noqa: E402
 
-LIVE = {"findings": {"F1": {"state": "open", "text": "a.py:1: x", "at": time.time()}},
+LIVE = {"findings": {"F1": {"state": "open", "text": "a.py:1: x", "at": 0.0}},     # ``setUp``: now
         "last_head": ts.HEAD}
 
 
 class UnreadableLedger(unittest.TestCase):
-    setUp = ts.NoWriteBrokerTests.setUp
+    def setUp(self):
+        ts.NoWriteBrokerTests.setUp(self)
+        LIVE["findings"]["F1"]["at"] = time.time()
 
     def queued_shadow(self) -> Path:
         """A real ledger holding a queued shadow row of #7 at the head, in its own directory."""
