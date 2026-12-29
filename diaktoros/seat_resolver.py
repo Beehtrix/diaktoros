@@ -551,10 +551,10 @@ def context_length(entries):
     """The model's window when the profile states it, else 0. One below Hermes's floor is left out:
     Hermes would refuse to start on it, and the turn runs today."""
     length = cfg.get("context_length")
-    if not str(length or "").isdigit() and any(e.get("context_length") or e.get("models") for e in entries):
+    if not str(length or "").isdecimal() and any(e.get("context_length") or e.get("models") for e in entries):
         from hermes_cli.config import get_custom_provider_context_length
         length = get_custom_provider_context_length(model, base_url, entries)
-    if not str(length or "").isdigit():
+    if not str(length or "").isdecimal():
         return 0
     from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
     return int(length) if int(length) >= MINIMUM_CONTEXT_LENGTH else 0
@@ -567,6 +567,7 @@ try:
         entries = get_compatible_custom_providers(config)
     settings = {"body": request_fields(config, entries) if api_mode != "anthropic_messages" else {},
                 "context_length": context_length(entries)}
+    json.dumps(settings, allow_nan=False)       # a YAML date or .nan, which no request can hold
     own = own_headers(entries)
 except Exception as exc:       # never a turn without them: one can say who may read the prompt
     done(kind="settings", model=model, requested=requested,

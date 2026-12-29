@@ -863,7 +863,7 @@ def resolve_profile(profile: str, seat: str, settings: dict | None, *,
                             "($HERMES_HOME/diaktoros-runtime.json): the interpreter the host "
                             "picked cannot read YAML, so no profile's model can be resolved",
              "unavailable": "point source/venv in the runtime file at the Hermes install",
-             "settings": "point source/venv in the runtime file at the Hermes release this plugin pins"}
+             "settings": "correct them, or point the runtime file's source/venv at the pinned Hermes"}
     if answer.get("error"):
         raise _refused(answer, f"{where}{' (' + requested + ')' if requested else ''}", fixes, key)
     from .inference_proxy import SUPPORTED_MODES

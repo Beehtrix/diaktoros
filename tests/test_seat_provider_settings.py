@@ -71,7 +71,12 @@ class Endpoint:
     last_headers = {}
 
     def post(self, body, headers):
+        wire = http.client.HTTPConnection("provider")           # what the real one would refuse
+        wire.putrequest("POST", "/")
+        for name, value in headers.items():
+            wire.putheader(name, value)
         self.body, self.headers = json.loads(body), {k.lower(): v for k, v in headers.items()}
+        assert len(self.headers) == len(headers), f"a header sent twice: {list(headers)}"
         return 200, "application/json", iter([b'{"choices": []}'])
 
 
@@ -157,11 +162,13 @@ class ProviderSettings(tsm.Base):
 
     def test_a_custom_providers_extra_body_is_sent(self):
         seat = self.acme(extra_body={"chat_template_kwargs": {"enable_thinking": False},
-                                     "model": "other", "max_tokens": 10 ** 9})
+                                     "model": "other", "max_tokens": 10 ** 9, "n": 2})
         body = self.sent(seat).body
         self.assertEqual(body.get("chat_template_kwargs"), {"enable_thinking": False})
-        self.assertEqual((body["model"], body["max_tokens"]), ("m", 50),
-                         "the seat's model and the turn's output cap stay the proxy's")
+        self.assertEqual((body["model"], body["max_tokens"], body.get("n")), ("m", 50, None),
+                         "the seat's model, the output cap and the one answer stay the proxy's")
+        with self.assertRaisesRegex(seat_model.ProviderSettingsError, "provider settings"):   # no request can hold it
+            self.acme(extra_body={"top_p": float("nan")})
 
     def test_the_operators_headers_are_sent_and_the_entrys_win(self):
         seat = self.acme({"default_headers": {"X-Org": "one", "X-Plain": "yes"}},
@@ -173,11 +180,14 @@ class ProviderSettings(tsm.Base):
         self.assertEqual(seat_model._seat_headers(
             {"headers": {"User-Agent": "hermes"}, "own_headers": {"user-agent": "gw/1"}}, "p"),
             (("user-agent", "gw/1"),))                     # one the gateway's firewall lets through
+        messages = dataclasses.replace(seat, api_mode="anthropic_messages", upstream="https://acme.test/v1/messages",
+                                       headers=(("Anthropic-Version", "2024-01-01"),))
+        self.assertEqual(self.sent(messages).headers["anthropic-version"], "2024-01-01")
 
     def test_a_header_the_proxy_owns_or_cannot_send_is_left_out(self):
         got = self.sent(self.acme(extra_headers={
             "Authorization": "Bearer other", "Host": "elsewhere", "X-Long": "v" * 5000, "X Bad": "1",
-            "X-Two": "a\nb", "X-Sign": "\u2713", "X-Jwt": "j" * 1500})).headers
+            "X-Two": "a\nb", "X-End\n": "1", "X-Sign": "\u2713", "X-Jwt": "j" * 1500})).headers
         self.assertEqual(got.pop("authorization"), "Bearer " + tsm.KEYS["fix"])
         self.assertEqual((set(got), got.get("x-jwt")), ({"content-type", "accept", "x-jwt"}, "j" * 1500))
 

@@ -90,8 +90,8 @@ REFRESH_SKEW = 60
 PATH = '/v1/chat/completions'          # the chat-completions local path (historical name)
 UPSTREAM_SUFFIX = '/chat/completions'  # the chat-completions upstream suffix (historical name)
 
-_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$")
-# ``\Z``, not ``$``: ``$`` also matches before a final newline, and a kept value goes into an
+_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}\Z")
+# ``\Z``, not ``$``: ``$`` also matches before a final newline, and a kept name or value goes into an
 # outbound header, where a newline is a ValueError that drops the agent's connection (#2280).
 _SAFE_VALUE = re.compile(r'^[A-Za-z0-9._:/=+-]{1,128}\Z')
 # Never taken from the sandbox, and never accepted as a host "extra" header either: the proxy
@@ -500,6 +500,10 @@ def last_activity(body: bytes) -> str:
         return ""
 
 
+# A turn gets one answer, now. A profile that asks for more is not sent that, or no request would pass.
+_ONE_ANSWER = ('n', 'best_of', 'background')
+
+
 def bounded_request(body: bytes, model: str, contract: Contract,
                     codex_backend: bool = False, deepseek: bool = False,
                     fields: dict | None = None) -> bytes:
@@ -511,7 +515,8 @@ def bounded_request(body: bytes, model: str, contract: Contract,
         raise ProxyError('invalid JSON request') from exc
     if not isinstance(payload, dict):
         raise ProxyError('request must be a JSON object')
-    payload.update({k: v for k, v in (fields or {}).items() if k not in contract.token_fields})
+    payload.update({k: v for k, v in (fields or {}).items()
+                    if k not in contract.token_fields and k not in _ONE_ANSWER})
     present = [name for name in contract.token_fields if name in payload]
     if len(present) > 1:
         raise ProxyError('ambiguous output token limits')
@@ -947,6 +952,8 @@ class InferenceCapability:
             headers.setdefault('session_id', self.session)
             headers.setdefault('x-client-request-id', cache_key or self.session)
         headers.update(self.contract.fixed)
+        taken = {name.lower() for name, _ in credential.headers}      # however the profile spells it
+        headers = {name: value for name, value in headers.items() if name.lower() not in taken}
         headers.update(credential.headers)
         headers['Content-Type'] = 'application/json'
         headers['Accept'] = 'text/event-stream, application/json'
