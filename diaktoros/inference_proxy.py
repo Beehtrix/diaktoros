@@ -70,7 +70,11 @@ from urllib.parse import urlsplit
 # host, which refuses it *with its reason recorded* (``last_error``).
 MAX_REQUEST = 8_000_000
 BRIDGE_MAX_REQUEST = 2 * MAX_REQUEST
+# A buffered reply, held whole. A streamed one is passed on as it arrives and never held, and each
+# token comes in its own event of up to about 450 bytes: at 4 MB, replies of 9,000 to 14,000 tokens
+# were cut off below the output caps this module sets, their usage (in the last event) lost.
 MAX_RESPONSE = 4_000_000
+MAX_STREAM = 64_000_000
 # One reply's output ceiling on Chat Completions; the other modes' caps are set below. A request
 # for more is *clamped* to the cap in every mode, never refused: the cap bounds output either
 # way, and a refusal killed the turn (live: Hermes raised max_tokens on a long review and got
@@ -767,7 +771,7 @@ class _NoRedirectConnection:
     def post(self, body: bytes, headers: dict):
         """POST once; return ``(status, content_type, chunks)``.
 
-        ``chunks`` yields the body as it arrives (bounded by ``MAX_RESPONSE``) and closes the
+        ``chunks`` yields the body as it arrives (bounded by ``byte_limit``) and closes the
         connection when exhausted or closed. Redirects are never followed.
         """
         from .config.host_guards import guard_network
@@ -800,10 +804,12 @@ class _NoRedirectConnection:
             elif content_type is None:
                 content_type = 'application/json'
 
+        limit = byte_limit(response.status, content_type)
+
         def chunks():
             total = len(first)
             try:
-                if total > MAX_RESPONSE:
+                if total > limit:
                     raise ProxyError('upstream response too large')
                 if first:
                     yield first
@@ -812,7 +818,7 @@ class _NoRedirectConnection:
                     if not data:
                         return
                     total += len(data)
-                    if total > MAX_RESPONSE:
+                    if total > limit:
                         raise ProxyError('upstream response too large')
                     yield data
             finally:
@@ -849,6 +855,11 @@ def _close(data) -> None:
 
 def _is_stream(content_type: str) -> bool:
     return content_type.startswith('text/event-stream')
+
+
+def byte_limit(status: int, content_type: str) -> int:
+    """``MAX_STREAM`` for a streamed answer. An error is held to be read, so it stays small."""
+    return MAX_STREAM if status < 400 and _is_stream(content_type) else MAX_RESPONSE
 
 
 class InferenceCapability:
@@ -1313,7 +1324,7 @@ def bridge(entry: list[str], socket_path: str = '/opt/inference/model.sock') -> 
                         if not data:
                             return
                         total += len(data)
-                        if total > MAX_RESPONSE:
+                        if total > byte_limit(response.status, content_type):
                             raise ProxyError('response too large')
                         yield data
                 _relay(self, response.status, content_type, chunks())

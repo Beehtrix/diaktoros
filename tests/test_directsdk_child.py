@@ -170,10 +170,20 @@ class NativeHostTests(unittest.TestCase):
                     self.addCleanup(a.close)
                     b.close()
                     reply.set_peer(a)
-                with mock.patch.object(inference_proxy, 'MAX_RESPONSE', 32), self.assertRaises(inference_proxy.ProxyError):
+                if mode == 'response-bound':
+                    reply.limit = 32
+                with self.assertRaises(inference_proxy.ProxyError):
                     b''.join(reply)
                 self.assertIsNotNone(reply.process.poll())
                 self.assertEqual(self.endpoint.active, set())
+
+    def test_only_a_buffered_reply_has_the_small_limit(self):
+        with mock.patch.object(inference_proxy, 'MAX_RESPONSE', 32):
+            _, _, reply = self.endpoint.post(json.dumps({**self.payload, 'stream': True}).encode(), {})
+            self.assertTrue(b''.join(reply).endswith(b'data: [DONE]\n\n'))
+            _, _, reply = self.endpoint.post(json.dumps(self.payload).encode(), {})
+            with self.assertRaises(inference_proxy.ProxyError):
+                b''.join(reply)
 
     def test_real_resolver_accepts_only_named_external_backend(self):
         package = self.source / 'hermes_cli'
