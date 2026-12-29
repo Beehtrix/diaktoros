@@ -127,7 +127,8 @@ def _lines(path: str, data: bytes) -> list[str]:
         raise ManifestError(f'{path}: a binary file can only be published whole, at most '
                             f'{MAX_FILE} bytes')
     try:
-        return data.decode('utf-8').splitlines(keepends=True)
+        # Git's lines, not splitlines(): a form feed, a lone CR or U+2028 does not end one.
+        return re.findall(r'[^\n]*\n|[^\n]+', data.decode('utf-8'))
     except UnicodeDecodeError:
         raise ManifestError(f'{path}: not UTF-8 text — it can only be published whole, at most '
                             f'{MAX_FILE} bytes') from None

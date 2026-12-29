@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from urllib.parse import quote
 
 from .gh import status_of
 from .release_notes import _release
@@ -30,7 +31,7 @@ def _version(repo: str, to: dict, get, gaps: list) -> str | None:
     ref = to["ref"]
     if not _VERSION.match(ref):
         return None
-    found, error = get(f"/repos/{repo}/commits/tags/{ref}")      # an annotated tag's commit too
+    found, error = get(f"/repos/{repo}/commits/tags/{quote(ref)}")      # an annotated tag's commit too
     tagged = str(found.get("sha") or "") if isinstance(found, dict) else ""
     if tagged and tagged == to["sha"]:
         return ref
@@ -58,7 +59,7 @@ def site(data: dict, get, cards: int = CARDS) -> dict:
                         if version and release.get("kind") == "published" else None),
            "url": f"{repo}/releases/tag/{version}" if version else None,
            "notes_url": (f"{repo}/releases/tag/{version}" if version else
-                         f"{repo}/compare/{data['since']['tag']}...{to['sha'] or to['ref']}"),
+                         f"{repo}/compare/{quote(data['since']['tag'])}...{to['sha'] or quote(to['ref'])}"),
            "cards": cards, "counts": {kind: kinds[kind] for kind in KINDS if kinds[kind]},
            "highlights": [{"number": e["number"], "url": e["url"], "title": e["title"],
                            "note": e["note"], "by": {"login": e["author"], "who": e["who"],

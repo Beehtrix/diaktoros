@@ -36,7 +36,9 @@ def cmd_release(args) -> int:
     except release_notes.UnknownTag as exc:
         print(redact(str(exc)))
         return 2
-    if args.format != "site" and not args.announce:      # neither has the section (#3488)
+    # The site's data and the announcement have no such section (#3488). JSON is JSON with
+    # ``--announce`` too, so it has the figures with it (#3619).
+    if args.format == "json" or (args.format != "site" and not args.announce):
         release_notes_numbers.add(db, data, query)
     if args.format == "json":
         print(json.dumps(data, indent=2, sort_keys=True))

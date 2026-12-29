@@ -18,7 +18,7 @@ from .. import (
 from . import common as cli_common
 from . import apply_command, host_lock
 from . import identity_command, merge_check_off
-from . import set_adjudication, set_routes, setup_steps
+from . import list_settings, set_adjudication, set_routes
 from . import shown_loop
 from . import triage_command
 from ..config import credentials
@@ -145,7 +145,7 @@ def _list_changes(args, loop: dict, changes: dict) -> None:
         if names != (loop.get("required_checks") or []):
             changes["required_checks"] = names
     try:
-        setup_steps.set_change(args, loop, changes)       # #670
+        list_settings.set_changes(args, loop, changes)    # #670, #3488
     except config.ConfigError as exc:
         print(f"refused: {exc}")
         raise _Refused from exc
