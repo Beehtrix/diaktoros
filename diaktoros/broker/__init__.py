@@ -68,11 +68,14 @@ def _denied(message: str, why: str) -> BrokerDenied:
     return kind(f"{message}: {why}" if why else message)
 
 
+REFUSED = "GitHub refused it"       # how the error of a write recorded ``denied`` by it starts
+
+
 def failed_write(exc: Exception, why: str) -> tuple[str, str]:
     """The state and error a write that raised ``exc`` is recorded with: ``denied`` when GitHub
     refused it (nothing was written), else ``uncertain``, never replayed."""
     if isinstance(exc, BrokerNotSent):
-        return "denied", f"GitHub refused it: {why}"
+        return "denied", f"{REFUSED}: {why}"
     return "uncertain", f"POST outcome unknown: {why}"
 
 

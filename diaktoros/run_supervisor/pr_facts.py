@@ -127,6 +127,32 @@ def _clip(text: object, limit: int) -> str:
     return text if len(data) <= limit else data[:limit].decode(errors='ignore') + ' […truncated]'
 
 
+def _refused_answers(row) -> list[dict]:
+    """The answers a fix turn pushed with and GitHub refused as a comment (#3629), oldest first, as
+    ``fixer_answers.parse_answers_comment`` gives a posted one. The review was asked for all the
+    same, since the push stands, and only the run ledger holds them. An unreadable ledger: none."""
+    import sqlite3
+    from .. import broker, util
+    from . import views
+    try:
+        con = views.read_only_connect(run_supervisor.production_ledger())
+        if con is None:
+            return []
+        try:
+            rows = con.execute(
+                "SELECT a.base, a.head, a.body, a.created, r.turn_key FROM fixer_answers a JOIN runs r "
+                "ON r.id=a.run_id WHERE a.repo=? AND a.pr=? AND a.head!=a.base AND a.state='denied' "
+                "AND a.error LIKE ? ORDER BY a.created",
+                (row['repo'], row['pr'], broker.REFUSED + ':%')).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError):
+        return []
+    return [{'base': base, 'head': head, 'body': body, 'created_at': util.iso_at(created),
+             'merge': str(key or '').startswith(run_supervisor.CONFLICT_KEY), 'refused': True}
+            for base, head, body, created, key in rows]
+
+
 def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None) -> str:
     """The reviewer verdicts and the fixer's published answers, as the host read them. ``seen``
     receives the ids of the reviewer reviews the record shows, after both caps (#2402).
@@ -134,7 +160,8 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
     Answers are only the comments ``fixer_answers.parse_answers_comment`` recognizes (the fixer seat's
     own login *and* the host's marker), and only those answering a verdict in ``reviews`` — so a
     retargeted PR's fresh record does not inherit answers to verdicts it no longer counts, and a
-    human's comment is never presented as the fixer's side.
+    human's comment is never presented as the fixer's side. Answers GitHub refused as a comment
+    are read from the ledger instead (``_refused_answers``), wherever comments are shown.
     """
     from .. import attribution, fixer_answers, gate, gh, review_readback
     items = []
@@ -150,16 +177,20 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
                               f"{str(review.get('commit_id') or '?')[:12]} "
                               f"({review.get('submitted_at') or 'undated'})",
                               review_readback.unmark(attribution.unsign(review.get('body')))))
-    for comment in comments if isinstance(comments, list) else []:
-        found = fixer_answers.parse_answers_comment(comment, loop)
+    answers = [] if not isinstance(comments, list) else [
+        *(fixer_answers.parse_answers_comment(comment, loop) for comment in comments),
+        *(_refused_answers(row) if row else [])]
+    for found in answers:
         if found and found['base'] in answered:
             what = (f"fixer's merge of the base into {found['base'][:12]} (a merge only: it "
                     "answers no finding)" if found['merge'] else
                     f"fixer's answers to the verdict at {found['base'][:12]}")     # #1907
+            how = ("which GitHub refused as a PR comment, so only this record shows them"
+                   if found.get('refused') else "published through the broker")
             items.append((found['created_at'], None,
                           f"{what}, pushed as {found['head'][:12]} "
                           f"({found['created_at'] or 'undated'}; the fixer "
-                          "model's own words, published through the broker)",
+                          f"model's own words, {how})",
                           attribution.unsign(found['body'])))
     items.sort(key=lambda item: item[0])
     dropped, items = max(len(items) - RECORD_ITEMS, 0), items[-RECORD_ITEMS:]

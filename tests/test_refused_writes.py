@@ -6,6 +6,9 @@ its pull request ``uncertain``; a refused answers comment, issue or issue commen
 posted", never sent again. A 5xx or no answer stays unknown, as before.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
+import json
+import sqlite3
 import sys
 import unittest
 from pathlib import Path
@@ -14,7 +17,12 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_filed_issues as filed  # noqa: E402
 import test_fixer_answers as answers  # noqa: E402
+import test_fixer_gating as gating  # noqa: E402
+import test_issue_fix as issue_fix  # noqa: E402
+import test_ruled_round_scope as ruled_scope  # noqa: E402
 from diaktoros import gh, run_supervisor  # noqa: E402
+from diaktoros.broker import ipc  # noqa: E402
+from diaktoros.run_supervisor import pr_facts, turn_prompts  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 from review_receipt_fixture import ReceiptFixture  # noqa: E402
 
@@ -22,6 +30,7 @@ FORBIDDEN = (403, "Resource not accessible by personal access token")
 LIMITED = (403, "API rate limit exceeded for user ID 1")
 INVALID = (422, "Validation Failed")
 BROKEN = (502, "Server Error")
+TIMED_OUT = (408, "Request Timeout")
 
 
 def answer(status, message):
@@ -133,6 +142,114 @@ class RefusedAnswers(answers.Base):
     def test_an_unanswered_dispute_may_be_posted(self):
         said, completed = self.dispute(*BROKEN)
         self.assertEqual((said["result"]["answers"], completed), ("uncertain", True))
+
+    def handed_off(self, *refusal):
+        """A push whose answers comment GitHub refuses, then the next reviewer's PR record."""
+        with refusing("/issues/7/comments", *refusal), self.serving() as server:
+            self.send(server, {"operation": "push", "manifest": answers.manifest()})
+            said = self.send(server, {"operation": "request_review", "body": answers.ANSWERS})
+        with mock.patch.object(run_supervisor, "production_ledger", return_value=self.db):
+            prompt = turn_prompts.isolated_prompt(
+                self.loop, {"seat": "reviewer", "repo": answers.REPO, "pr": 7,
+                            "head": answers.NEW_HEAD},
+                self.fake.reviews, change=pr_facts.PRChange("## The change", ""))
+        return said, prompt.split("## PR record", 1)[1]
+
+    def test_a_pushed_fix_is_still_reviewed_and_its_refused_answers_reach_the_reviewer(self):
+        said, record = self.handed_off(*FORBIDDEN)
+        self.assertEqual(said["result"]["answers"], "denied")            # the seat is told
+        self.assertEqual([p.rsplit("/", 1)[1] for p, _, _ in self.fake.posts()],
+                         ["requested_reviewers"])                        # the push gets its review
+        self.assertEqual(self.ledger()[0]["state"], "denied")
+        self.assertIn("src/fix.py:3 — fixed", record)
+        self.assertIn("which GitHub refused as a PR comment", record)
+
+    def test_answers_of_unknown_outcome_are_not_said_to_be_refused(self):
+        said, record = self.handed_off(*BROKEN)
+        self.assertEqual(said["result"]["answers"], "uncertain")
+        self.assertNotIn("GitHub refused", record)
+
+
+def fixture(case, kind):
+    """Another module's fixture, set up for ``case`` without running that module's tests here."""
+    made = kind()
+    case.addCleanup(made.doCleanups)
+    made.setUp()
+    return made
+
+
+class RefusedIssueComment(unittest.TestCase):
+    """The issue fixer's one comment: its question, its plan, or why it could not fix."""
+
+    def comment(self, *refusal):
+        fix = fixture(self, issue_fix.BrokerWrite)
+        with refusing("/issues/12/comments", *refusal), \
+                self.assertRaises(ipc.ProtocolError) as caught:
+            fix.server._dispatch(json.dumps({"operation": "issue_comment",
+                                             "body": "Needs a decision."}).encode())
+        return str(caught.exception), fix.sup.issue_fix_result(fix.run_id)
+
+    def test_a_refused_comment_is_denied_and_says_why(self):
+        said, result = self.comment(*FORBIDDEN)
+        self.assertIn("nothing was posted", said)
+        self.assertEqual(result["state"], "denied")
+        self.assertIn(FORBIDDEN[1], result["error"])
+
+    def test_an_unanswered_comment_is_still_unknown(self):
+        for refusal in (BROKEN, TIMED_OUT):
+            with self.subTest(refusal=refusal):
+                said, result = self.comment(*refusal)
+                self.assertIn("outcome is unknown", said)
+                self.assertEqual(result["state"], "uncertain")
+
+
+class RefusedFilingInARuledRound(unittest.TestCase):
+    """#2959: a ruled round's finding may be ``deferred`` with no number when this review's own
+    filing could give none, which a refusal is."""
+    def setUp(self):
+        self.round = fixture(self, ruled_scope.Deferred)
+        self.db = self.round.db
+        self.round.grant(key=self.round.key(self.round.rejected()))
+
+    def bare(self):
+        """The broker's answer to a ``deferred`` that names no issue."""
+        return self.round.check("F1: fixed\nF2: deferred")
+
+    def filing(self, run, state, head=ruled_scope.NEXT, seat="reviewer"):
+        """``run``, the only running turn, whose one filing at ``head`` ended ``state``."""
+        with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+            con.execute("UPDATE runs SET state='succeeded' WHERE state='running'")
+            con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,turn_key,"
+                        "created,updated,launch_intent) VALUES(?,?,?,7,?,?,'running',0,?,0,0,1)",
+                        (run, run, gating.REPO, ruled_scope.NEXT, seat, run))
+            if state:
+                con.execute("INSERT INTO filed_issues(run_id,seq,repo,pr,head,title,title_key,"
+                            "depth,state,created,updated) VALUES(?,1,?,7,?,?,?,1,'recorded',0,0)",
+                            (run, gating.REPO, head, run, run))
+        if state == "denied":
+            run_supervisor.Supervisor(self.db).filed_issue_refused(run, 1, "HTTP 403")
+
+    def test_only_this_reviews_own_refused_filing_gives_leave(self):
+        self.filing("own", "denied")
+        self.assertEqual(self.bare(), "")
+        self.filing("later", None)                       # an earlier review's refusal
+        self.assertIn("needs the number", self.bare())
+        self.filing("under-way", "recorded")             # its POST has not ended
+        self.assertIn("needs the number", self.bare())
+        self.filing("old-head", "denied", head=gating.HEAD)
+        self.assertIn("needs the number", self.bare())
+        self.filing("ruling", "denied", seat="adjudicator")
+        self.assertIn("needs the number", self.bare())
+
+
+class Rule(unittest.TestCase):
+    def test_a_408_is_an_unknown_outcome_and_every_other_4xx_a_refusal(self):
+        for status in (400, 401, 403, 404, 410, 422, 429, 499):
+            self.assertTrue(gh.refused(status), status)
+            self.assertIn("did not take effect", gh.write_outcome("POST", "/x", status))
+        for status in (None, 200, 408, 500, 502):
+            self.assertFalse(gh.refused(status), status)
+            self.assertIn("outcome is unknown", gh.write_outcome("POST", "/x", status))
 
 
 if __name__ == "__main__":

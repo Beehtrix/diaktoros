@@ -754,7 +754,8 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
         if answers:
             # Before the request: the request is what wakes the reviewer, whose record is
             # read from GitHub, so the answers must already be there. Whatever the comment's
-            # outcome, the loop still continues with the request.
+            # outcome, the push stands and needs its review, so the request still goes; answers
+            # GitHub refused reach the reviewer from the ledger (``pr_facts.pr_record``, #3629).
             self.answers_outcome = self._publish_answers(head, body)
             body = ''
         pending = self._pending_request(operation, after_push)
