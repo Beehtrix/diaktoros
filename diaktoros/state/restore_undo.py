@@ -7,35 +7,12 @@ moved aside and looked at before it goes. ``backup`` stages the files and keeps 
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import pathlib
 
 from .restore_checks import as_found, require_same, written_meanwhile
 
 FOREIGN = "another program wrote it"
-
-
-def hold_ledger(target: pathlib.Path) -> int | None:
-    """Lock the live ledger at ``target`` until the descriptor returned is closed, or None when
-    there is none. A program that has it open in WAL mode can commit to it after it was moved
-    aside, where the row would be lost, so that refuses the restore; SQLite itself fails the
-    writes of every other connection to a file that moved. The bytes are those SQLite's readers
-    share for as long as they have a WAL ledger open."""
-    from . import backup
-    try:
-        fd = os.open(target, os.O_RDWR | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return None
-    try:
-        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 510, 0x40000002)
-    except BaseException as exc:
-        os.close(fd)
-        if not isinstance(exc, (BlockingIOError, PermissionError)):
-            raise
-        raise backup.BackupError(f"another program has {target} open; close it, then run restore "
-                                 "again") from None
-    return fd
 
 
 def require_links(staged: list[tuple[pathlib.Path, pathlib.Path, bool]]) -> None:

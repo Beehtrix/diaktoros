@@ -256,6 +256,21 @@ def require_covered(writes, manifest: dict) -> None:
             + (" ..." if len(left) > 5 else ""))
 
 
+def one_each(manifest: dict) -> list[dict]:
+    """The entries of ``manifest`` a restore puts back, one for each file. A backup lists a file
+    once for every loop whose ``state_dir`` holds it, and the ledger with its sidecars again where
+    one holds that. The last entry of a file is the one that counts, as when each was put back in
+    turn, and a ledger's snapshot has what its sidecars held. The empty lock file this restore
+    holds is not one: a new file in its place would let a second restore in."""
+    from . import backup, migrate
+    last = {backup._path_key(entry["path"]): entry for entry in manifest["files"]}
+    for key in [key for key, entry in last.items() if entry.get("kind") == "ledger"]:
+        for suffix in ("-wal", "-shm", "-journal"):
+            last.pop(key + suffix, None)
+    last.pop(backup._path_key(migrate.lock_path()), None)
+    return list(last.values())
+
+
 def as_found(path, *, wal: bool = False) -> tuple | None:
     """What is at ``path`` now, as an identity that a write or a replacement changes and a rename
     does not; ``None`` when nothing is there, or a ledger's ``wal`` that is empty: reading the

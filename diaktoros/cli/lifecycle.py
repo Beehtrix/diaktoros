@@ -779,6 +779,7 @@ def _restore_from(args, archive: pathlib.Path) -> int:
     from ..state import restore_checks
     try:
         manifest = backup.read_manifest(archive)
+        manifest["files"] = restore_checks.one_each(manifest)
         if args.dry_run:
             return _restore(args, manifest, archive)
         with migrate.hold() as left:

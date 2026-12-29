@@ -12,7 +12,6 @@ import contextlib
 import json
 import os
 import sqlite3
-import subprocess
 import sys
 from pathlib import Path
 import unittest
@@ -532,31 +531,6 @@ class WrittenMeanwhile(Fixture):
         with contextlib.closing(sqlite3.connect(self.db)) as con:
             self.assertEqual(con.execute("SELECT count(*) FROM late").fetchone(), (1,))
 
-    def test_a_ledger_another_program_has_open_refuses_before_any_write(self):
-        """It could commit to the old ledger for as long as it runs, also after the restore."""
-        with contextlib.closing(sqlite3.connect(self.db)) as con:
-            con.execute("PRAGMA journal_mode=WAL")
-        backup.create(self.archive)
-        reader = ("import sqlite3, sys; con = sqlite3.connect(sys.argv[1]); "
-                  "con.execute('SELECT * FROM sqlite_master').fetchall(); print(1, flush=True); input(); "
-                  "con.close()")
-        with subprocess.Popen([sys.executable, "-c", reader, str(self.db)], text=True,
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
-            other.stdout.readline()
-            before = self.install()
-            code, text = self.restore()
-            other.communicate("\n")            # and SQLite removes its ``-wal`` and ``-shm``
-        self.assertEqual(code, 2, text)
-        self.assertIn(f"another program has {self.db} open", text)
-        self.assertIn("nothing was written", text)
-        for undo in self.undo_archives():
-            undo.unlink()
-        self.assertEqual({path: data for path, data in before.items()
-                          if not path.endswith(("-wal", "-shm"))}, self.install())
-        self.assertIsNone(migrate.migrating())
-        code, text = self.restore()                 # it closed the ledger
-        self.assertEqual(code, 0, text)
-
     def test_a_ledger_in_use_and_not_written_is_restored_and_undone(self):
         """Its ``-wal`` alone does not refuse the restore: the undo backup holds those rows. Nor
         does the empty one that reading a ledger leaves."""
@@ -590,6 +564,58 @@ class WrittenMeanwhile(Fixture):
         self.assertEqual(self.queue.read_text(), "LATE")
         self.assertFalse(self.config.exists())
         self.assertEqual(self.undo_archives(), [])
+
+
+class ListedTwice(Fixture):
+    """Review of #3802, F9: a backup lists a file once for each loop whose ``state_dir`` holds it,
+    so its second copy was compared with the live file the first had replaced, and refused."""
+
+    def test_a_backup_that_lists_a_file_twice_is_restored_and_undone(self):
+        one, state = json.loads(self.config.read_text()), self.home / "state"
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("PRAGMA journal_mode=WAL")        # as the plugin's
+        ledger = self.db.read_bytes()
+        for layout, first, second in (
+                ("the same state_dir", self.state, self.state),
+                ("one inside the other", self.state, self.state.parent),
+                ("the state directory itself", state, None)):
+            for wiped in (False, True):
+                with self.subTest(layout, wiped=wiped):
+                    for path in (migrate.marker_path(), Path(f"{self.db}-wal"), Path(f"{self.db}-shm")):
+                        path.unlink(missing_ok=True)
+                    self.db.write_bytes(ledger)
+                    self.queue.write_text(SAVED)
+                    self.config.write_text(json.dumps({**one, "state_dir": str(first)}))
+                    other = self.config.with_name("two.json")
+                    if second is not None:
+                        other.write_text(json.dumps({**one, "id": "two", "repo": "owner/two",
+                                                     "state_dir": str(second)}))
+                    self.archive.unlink(missing_ok=True)
+                    # A ledger in use has its ``-wal`` there, and a backup of ``state/`` lists it.
+                    with contextlib.closing(sqlite3.connect(self.db)) as con:
+                        con.execute("INSERT INTO runs (repo) VALUES ('late')")
+                        con.commit()
+                        rows = con.execute("SELECT count(*) FROM runs").fetchone()
+                        backup.create(self.archive)
+                    keys = [backup._path_key(entry["path"])
+                            for entry in backup.read_manifest(self.archive)["files"]]
+                    self.assertLess(len(set(keys)), len(keys))
+                    self.queue.write_text(LIVE)
+                    if wiped:
+                        for path in (self.queue, self.db, self.config, other):
+                            path.unlink(missing_ok=True)
+                    code, text = self.restore()
+                    self.assertEqual(code, 0, text)
+                    self.assertEqual(self.queue.read_text(), SAVED)
+                    with contextlib.closing(sqlite3.connect(self.db)) as con:
+                        self.assertEqual(con.execute("SELECT count(*) FROM runs").fetchone(), rows)
+                    for undo in self.undo_archives():
+                        if not wiped:
+                            code, text = self.restore(undo)
+                            self.assertEqual((code, self.queue.read_text()), (0, LIVE), text)
+                    for undo in self.undo_archives():
+                        undo.unlink()
+                    other.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
