@@ -8,12 +8,13 @@ import json
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 import test_setup as ts  # noqa: E402  (its Setup fixture, borrowed below, not re-run)
 from release_fixture import REPO, TAG, History  # noqa: E402
-from diaktoros import config, release_notes, release_notes_numbers, release_notes_text  # noqa: E402
+from diaktoros import config, release_notes, release_notes_numbers, release_notes_signed, release_notes_text  # noqa: E402
 from diaktoros.config import lists  # noqa: E402
 from diaktoros.release_notes_signed import signer  # noqa: E402
 
@@ -138,6 +139,15 @@ class Signature(unittest.TestCase):
             for above in ("", "\u2014 Wren\n\n"):
                 with self.subTest(quote, above=above):
                     self.assertEqual(signer(f"{above}{quote}\n\u2014 Robin", NAMES), name)
+        # Nor does a code block above it close the one that a signature may be in.
+        self.assertIsNone(signer(f"- {FENCE}\n<b>\n  <!-- a -->\n- {FENCE}\n\u2014 Robin", NAMES))
+        # Read once, however many signatures the quote holds (review of #3830, F1).
+        counts = []
+        with mock.patch.object(release_notes_signed, "unfenced", wraps=release_notes_signed.unfenced) as parse:
+            for many in (1, 300):
+                self.assertIsNone(signer("> q\n" + "\u2014 Robin\n" * many, NAMES))
+                counts.append(parse.call_count)
+        self.assertEqual(counts[1], 2 * counts[0])
 
     def test_an_earlier_signature_stands_in_for_one_in_doubt_only_if_it_is_the_same(self):
         # #3788: GitHub shows both names of the first, so the first of them did not sign last.
