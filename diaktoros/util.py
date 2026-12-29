@@ -167,29 +167,22 @@ def prefix_beside(path: Path, role: str) -> str:
     return f".{os.fsencode(path.name)[:100].decode(errors='ignore')}.{role}-"
 
 
-def _move_new(path: Path, aside: Path) -> None:
-    """``rename_new``; by a hard link, which refuses a taken name too, where there is none."""
-    try:
-        return rename_new(path, aside)
-    except OSError as exc:
-        if exc.errno not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):
-            raise
-    os.link(path, aside, follow_symlinks=False)
-    try:
-        os.unlink(path)
-    except OSError:
-        os.unlink(aside)          # the same file by its other name: ``path`` is as it was
-        raise
-
-
 def set_aside(path: Path, role: str) -> Path:
     """Move ``path`` to an unpredictable name beside it (``prefix_beside``) and return that. It
-    never replaces a file, whenever one appears at the name: another name is taken instead."""
+    never replaces a file, whenever one appears at the name: another name is taken instead. Where
+    there is no such rename it refuses: any other way has a moment in which a file can be lost."""
     for _ in range(100):
         aside = path.with_name(prefix_beside(path, role) + secrets.token_hex(4))
-        with contextlib.suppress(FileExistsError):
-            _move_new(path, aside)
-            return aside
+        try:
+            rename_new(path, aside)
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):
+                raise
+            raise OSError(exc.errno, "this filesystem cannot rename a file without the risk of "
+                          "replacing another; move it aside yourself and try again", str(path)) from exc
+        return aside
     raise FileExistsError(errno.EEXIST, "no free name to move it aside to", str(path))
 
 

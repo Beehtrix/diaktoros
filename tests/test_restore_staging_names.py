@@ -9,7 +9,6 @@ Uses the ``test_backup`` fixture: a real temporary home, ledger, state files and
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
-import contextlib
 import errno
 import io
 import os
@@ -100,65 +99,41 @@ class Staging(tb.Base):
         self.assertEqual(self.aside.read_text(), "an earlier original")
         self.assertEqual(self.litter(), [])
 
-    def no_such_rename(self, code=errno.EINVAL):
-        """A system or filesystem without the rename that refuses a taken name."""
-        return mock.patch.object(util, "rename_new", side_effect=OSError(code, os.strerror(code)))
-
     def test_a_file_that_takes_the_aside_name_is_never_replaced(self):
         """Review of #3807, F1: one there before, and one that appears as the move begins. The move
         is one step that refuses a taken name, so there is no moment in between."""
         first, second = (self.state / f".queue.json.pre-restore-{end}" for end in ("aa", "bb"))
-        real = {"rename_new": util.rename_new, "link": os.link}
+        real = util.rename_new
 
-        def planted_first(name):
-            def move(src, dst, **kw):
-                if Path(dst) == first:
-                    first.write_text("precious")          # after every look at the name
-                return real[name](src, dst, **kw)
-            return move
-        for how, patches in (
-                ("rename", [mock.patch.object(util, "rename_new", planted_first("rename_new"))]),
-                ("link", [self.no_such_rename(),
-                          mock.patch.object(os, "link", planted_first("link"))])):
-            with self.subTest(how), contextlib.ExitStack() as stack:
-                for patch in [*patches, mock.patch.object(util.secrets, "token_hex",
-                                                          side_effect=["aa", "bb"])]:
-                    stack.enter_context(patch)
-                undo: list = []
-                staged = backup._stage(io.BytesIO(b"restored"), self.queue)
-                backup._swap_in([(staged, self.queue, False)], undo)
-                self.assertEqual(undo, [(self.queue, second)])
-                self.assertEqual((self.queue.read_text(), first.read_text()),
-                                 ("restored", "precious"))
-                self.assertEqual(backup._roll_back(undo), [])
-                self.assertEqual((self.queue.read_text(), first.read_text()), (LIVE, "precious"))
-                self.assertFalse(second.exists())
-                first.unlink()
+        def planted_first(src, dst):
+            if Path(dst) == first:
+                first.write_text("precious")          # after every look at the name
+            return real(src, dst)
+        undo: list = []
+        staged = backup._stage(io.BytesIO(b"restored"), self.queue)
+        with mock.patch.object(util, "rename_new", planted_first), \
+                mock.patch.object(util.secrets, "token_hex", side_effect=["aa", "bb"]):
+            backup._swap_in([(staged, self.queue, False)], undo)
+        self.assertEqual(undo, [(self.queue, second)])
+        self.assertEqual((self.queue.read_text(), first.read_text()), ("restored", "precious"))
+        self.assertEqual(backup._roll_back(undo), [])
+        self.assertEqual((self.queue.read_text(), first.read_text()), (LIVE, "precious"))
+        self.assertFalse(second.exists())
 
-    def test_a_restore_works_where_there_is_no_such_rename(self):
+    def test_where_there_is_no_such_rename_a_restore_overwrites_nothing_and_says_what_to_do(self):
+        """Review of #3807, F6: a link and an unlink instead can delete a file written between."""
+        live = [path for path in (self.root / "home").rglob("*") if path.is_file()
+                and str(path) in {f["path"] for f in backup.read_manifest(self.archive)["files"]}]
+        before = {path: path.read_bytes() for path in live}
+        self.assertIn(self.queue, before)
         for code in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
-            with self.subTest(errno.errorcode[code]), self.no_such_rename(code):
-                self.queue.write_text(LIVE)
-                with self.swap_fails_on_the_queue():
-                    self.assertEqual(self.restore()[0], 2)
-                self.assertEqual(self.queue.read_text(), LIVE)
-                self.assert_restored(*self.restore())
+            with self.subTest(errno.errorcode[code]), mock.patch.object(
+                    util, "rename_new", side_effect=OSError(code, os.strerror(code))):
+                result, text = self.restore()
+                self.assertEqual(result, 2, text)
+                self.assertIn("move it aside yourself and try again", text)
+                self.assertEqual({path: path.read_bytes() for path in live}, before)
                 self.assertEqual(self.litter(), [])
-
-    def test_a_link_whose_original_cannot_be_removed_is_taken_back(self):
-        real, refused = os.unlink, []
-
-        def unlink(path, *a, **kw):
-            if Path(path) == self.queue:
-                refused.append(path)
-                raise OSError(errno.EIO, "Input/output error")
-            return real(path, *a, **kw)
-        with self.no_such_rename(), mock.patch.object(os, "unlink", unlink), \
-                self.assertRaises(OSError):
-            util.set_aside(self.queue, "pre-restore")
-        self.assertEqual(len(refused), 1)
-        self.assertEqual((self.queue.read_text(), self.queue.stat().st_nlink), (LIVE, 1))
-        self.assertEqual(self.litter(), [])
 
     def test_a_staged_file_whose_mode_cannot_be_set_is_closed_and_removed(self):
         given = []
