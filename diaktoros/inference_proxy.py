@@ -272,6 +272,7 @@ def _cap_field(payload: dict, name: str, contract: Contract) -> None:
 
 
 ACTIVITY_LIMIT = 1200
+LEFT_OUT_MAX = 20       # things cut from a turn's requests that its log names
 REPLY_COPY = 64 * 1024
 
 
@@ -497,8 +498,10 @@ def last_activity(body: bytes) -> str:
 
 
 def bounded_request(body: bytes, model: str, contract: Contract,
-                    codex_backend: bool = False, deepseek: bool = False) -> bytes:
-    """Validate one sandbox body for ``contract``; force the model and the output cap."""
+                    codex_backend: bool = False, deepseek: bool = False, note=None) -> bytes:
+    """Validate one sandbox body for ``contract``; force the model and the output cap, and leave out
+    what would have the provider do more than answer (``inference_fields``), saying so to ``note``."""
+    from . import inference_fields      # the host's alone: the sandbox's copy has this file only
     try:
         payload = json.loads(body)
     except (ValueError, UnicodeDecodeError) as exc:
@@ -528,6 +531,9 @@ def bounded_request(body: bytes, model: str, contract: Contract,
                 if limit <= 1024:
                     raise ProxyError('thinking budget does not fit the output cap')
                 thinking['budget_tokens'] = limit - 1
+    left_out = inference_fields.clean(payload, contract.mode)
+    if left_out and note:
+        note(left_out)
     payload['model'] = model
     if not present and contract.default_field:
         payload[contract.default_field] = contract.cap
@@ -536,7 +542,6 @@ def bounded_request(body: bytes, model: str, contract: Contract,
         # as Hermes's own codex client omits them; its cap is validated above, then dropped.
         for name in ('max_output_tokens', 'temperature', 'top_p', 'prompt_cache_retention'):
             payload.pop(name, None)
-        payload['store'] = False
     fmt = payload.get('response_format')
     if deepseek and isinstance(fmt, dict) and fmt.get('type') == 'json_schema':
         # Hermes drops this for DeepSeek itself (its provider profile's unsupported_response_formats)
@@ -682,11 +687,6 @@ def thinking_level(body: bytes, contract: Contract) -> str | None:
     if isinstance(effort, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,32}', effort):
         return f'effort:{effort}'
     return None
-
-
-def _bounded_request(body: bytes, model: str) -> bytes:
-    """Chat-completions policy (kept for callers of the pre-``api_mode`` API)."""
-    return bounded_request(body, model, CONTRACTS['chat_completions'])
 
 
 def forwarded_headers(headers, contract: Contract) -> dict:
@@ -865,6 +865,7 @@ class InferenceCapability:
         # redacted body), host-side: the agent sees only a generic error, and an operator needs
         # to know whether it was a context-length limit, a bad parameter or an outage.
         self.last_error = ''
+        self.left_out: list[str] = []       # what was cut from its requests (``inference_fields``)
         # The thinking level of the turn's first model request, after the clamp (#513). None
         # until a request is seen (or when its level cannot be told): unknown, never "off".
         self.thinking: str | None = None
@@ -985,6 +986,20 @@ class InferenceCapability:
                 self._thinking_seen = True
                 self.thinking = thinking_level(body, self.contract)
 
+    def bounded(self, body: bytes) -> bytes:
+        return bounded_request(body, self.model, self.contract, self.codex_backend, self.deepseek,
+                               self.note_left_out)
+
+    def note_left_out(self, what: list[str]) -> None:
+        """Say in the worker's log what was cut from the turn's requests, each once. Hermes sends
+        none of it, so it is a new Hermes, or an agent doing what the text it read asked."""
+        with self.lock:
+            new = [name for name in what if name not in self.left_out][:LEFT_OUT_MAX - len(self.left_out)]
+            self.left_out += new
+        if new:
+            from . import util
+            util.log(f'left out of a model request: {", ".join(new)} (a turn has no network)')
+
     def maybe_nudge(self, body: bytes) -> bytes:
         """``body`` with the submit-now nudge appended when this request is at or past the
         turn's nudge request, else unchanged (#554).
@@ -1069,8 +1084,7 @@ class InferenceCapability:
                     self.refuse('request body shorter than its Content-Length')
                     return
                 try:
-                    body = bounded_request(body, capability.model, capability.contract,
-                                           capability.codex_backend, capability.deepseek)
+                    body = capability.bounded(body)
                 except ProxyError as exc:
                     self.refuse(str(exc))
                     return
