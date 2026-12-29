@@ -547,7 +547,10 @@ def bounded_request(body: bytes, model: str, contract: Contract,
         # Hermes drops this for DeepSeek itself (its provider profile's unsupported_response_formats)
         # when it can see the provider; behind this proxy it can't, and the 400 ends the turn (#1789).
         del payload['response_format']
-    return json.dumps(payload).encode('utf-8')
+    try:
+        return json.dumps(payload, allow_nan=False).encode('utf-8')
+    except ValueError:      # NaN, or a number too large to be one: Python reads it, JSON has none
+        raise ProxyError('a number that is not finite') from None
 
 
 # -- the submit-now nudge (#554) ---------------------------------------------------------------

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import copy
+import http.client
 import pathlib
+import socket
 import sys
 import unittest
 from unittest import mock
@@ -182,6 +184,22 @@ class Through(unittest.TestCase):
         held = {"type": "function_call_output", "call_id": "c", "output": [{"type": "input_image", "image_url": AWAY}]}
         got, _left, _logged = self.sent(RESPONSES, {"model": "m", "input": [held]})
         self.assertEqual(got[0]["input"][0]["output"], [{"type": "input_text", "text": fields.NOTE}])
+
+    def test_only_numbers_that_json_has_are_passed_on(self):
+        # #3639: Python reads these and wrote them back as they were, which no provider can read.
+        with Upstream(lambda h, r: send_json(h)) as up, InferenceCapability(
+                self.socket_dir(), up.url("/v1/chat/completions"), model="m", quota=9,
+                credential=StaticCredential(Credential("KEY"))) as cap:
+            for number, status in (("NaN", 400), ("-Infinity", 400), ("1e400", 400), ("0.5", 200)):
+                conn = http.client.HTTPConnection("localhost")
+                conn.sock = socket.socket(socket.AF_UNIX)
+                conn.sock.connect(str(cap.socket_path))
+                conn.request("POST", "/v1/chat/completions", '{"messages": [], "temperature": %s}' % number)
+                self.assertEqual(conn.getresponse().status, status, number)
+                conn.close()
+                if status == 400:
+                    self.assertEqual(cap.last_error, "proxy refused: a number that is not finite")
+            self.assertEqual((cap.used, len(up.requests)), (1, 1))
 
     def test_the_log_names_each_thing_once_and_no_more_than_twenty(self):
         body = HERMES[CHAT][0]
