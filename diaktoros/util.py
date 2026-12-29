@@ -141,6 +141,30 @@ def atomic_write(path, data: str | bytes, *, mode: int = 0o600, before_replace=N
                 os.unlink(temp)
 
 
+def new_beside(path: Path, role: str) -> tuple[int, Path]:
+    """A new, empty 0600 file beside ``path``, open, and its name: ``.<name>.<role>-<8 chars>``,
+    unpredictable and created exclusively, so nothing that was there is followed or reused. Only
+    100 bytes of ``path``'s own name are in it: it fits wherever ``path`` itself does."""
+    import tempfile
+    short = os.fsencode(path.name)[:100].decode(errors="ignore")
+    fd, name = tempfile.mkstemp(prefix=f".{short}.{role}-", dir=path.parent)
+    os.fchmod(fd, 0o600)          # ``mkstemp`` leaves it to the umask
+    return fd, Path(name)
+
+
+def set_aside(path: Path, role: str) -> Path:
+    """Rename ``path`` to a name of its own beside it (``new_beside``) and return that. The rename
+    replaces the empty file just made there, never another one."""
+    fd, aside = new_beside(path, role)
+    os.close(fd)
+    try:
+        os.rename(path, aside)
+    except OSError:               # not renamed: ``aside`` is still the empty file
+        aside.unlink(missing_ok=True)
+        raise
+    return aside
+
+
 def append_keeping(path, line: str, keep: int, lock) -> None:
     """Append ``line`` to ``path``, then cut the file back to its last ``keep`` lines (#2302).
 
