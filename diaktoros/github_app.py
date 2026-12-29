@@ -220,7 +220,7 @@ def _as_app(loop: dict, login: str, path: str, method: str = "GET", body=None) -
                                 "Authorization": f"Bearer {jwt(loop, login)}",
                                 "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "diaktoros"})
     guard_network(req.full_url)
-    from . import gh_calls
+    from . import gh_calls, gh_text
     who = gh_calls.app_login(login)     # counted like every gh call (#1765), in its own bucket
     # Charged to a gate's budget like every gh call (#1187): its timeout is what is left, and a
     # failure past the deadline is an overrun, not an answer.
@@ -235,7 +235,7 @@ def _as_app(loop: dict, login: str, path: str, method: str = "GET", body=None) -
                                headers)
     except urllib.error.HTTPError as exc:
         try:
-            detail = gh.one_line(exc.read().decode(errors="replace"), 120)
+            detail = gh_text.error_body(exc.read().decode(errors="replace"))
         finally:
             exc.close()
         headers = {k.lower(): v for k, v in (exc.headers or {}).items()}

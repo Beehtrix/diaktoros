@@ -1,5 +1,6 @@
 """A plain-text GitHub read: an Actions job log, followed through GitHub's redirect without the
-token (split out of ``gh``, which sits at its size ceiling).
+token (split out of ``gh``, which sits at its size ceiling). And the text of an error answer
+(``error_body``), for the same reason.
 
 GitHub answers a log request with a redirect to its log storage. ``read_text`` follows it with
 ``_TokenlessRedirect``, keeps only the log's tail, and counts the call once whatever the storage
@@ -8,6 +9,7 @@ read through the module at call time, so a patch on ``gh`` reaches this read too
 """
 from __future__ import annotations
 
+import json
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -95,6 +97,19 @@ def read_text(loop: dict, path: str, login: str | None = None, limit: int = 2621
                 gh.refusal(loop, who, tok, exc.code)
         log(f"gh GET {path} (text) failed: {type(exc).__name__}: {gh.one_line(exc, 120)}")
         return None
+
+
+def error_body(raw: str) -> str:
+    """The body of GitHub's error answer as one short line, its ``message`` first. A secondary rate
+    limit's body starts with a documentation link that alone fills the line, and the words a caller
+    looks for ("rate limit") are in the message after it (#3643)."""
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        body = None
+    if isinstance(body, dict) and "message" in body and next(iter(body)) != "message":
+        raw = json.dumps({"message": body["message"], **body}, ensure_ascii=False)
+    return gh.one_line(raw, 120)
 
 
 def _count_failed_text(who: str, path: str, exc: Exception, answered: dict | None) -> None:

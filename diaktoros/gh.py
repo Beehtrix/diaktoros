@@ -273,7 +273,7 @@ def _request(loop: dict, path: str, method: str, body, login: str | None,
     if envnames.get("GH_STUB"):
         # The login travels to the stub (as GH_LOGIN, never a token): a test plays a refused read token.
         return _stub(path, method, body, login or loop.get("read_token") or "", timeout)
-    from . import gh_cache, gh_calls
+    from . import gh_cache, gh_calls, gh_text
     who = str(login or loop.get("read_token") or "")
     try:
         tok = token(loop, login)
@@ -309,7 +309,7 @@ def _request(loop: dict, path: str, method: str, body, login: str | None,
             return Response(parsed, "", resp.status, headers)
     except urllib.error.HTTPError as exc:
         try:   # an HTTPError holds the response open: close it, not the collector
-            detail = one_line(exc.read().decode(errors="replace"), 120)
+            detail = gh_text.error_body(exc.read().decode(errors="replace"))
         finally:
             exc.close()
         # Safe after close(): HTTPError.headers is a property over .hdrs, which close() leaves.
