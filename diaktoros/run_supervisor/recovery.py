@@ -6,26 +6,35 @@ import time
 from .. import util
 
 
+# A gate answers within about 20 seconds in all (``gate.failures``), so its sweep of each pool is
+# short: enough for an idle image, while a busy one waits for the watchdog's full sweep.
+GATE_SWEEP_SECONDS = 4
+
+
 def sweep_native(worker):
     from . import workers
+    # Gates build a supervisor that can launch turns; the watchdog's ledger sweep has no runtime.
+    # A gate's stdout is its answer to the gateway: a notice printed there would start an agent.
+    options = ({'seconds': GATE_SWEEP_SECONDS, 'deliver': False}
+               if worker.production_config is not None else {})
     if sys.platform == 'darwin' and not worker.fixture_mode and not workers.in_worker():
         # Each attribute by name, not a computed setattr (main's audit-vocabulary scan).
         base = worker.db.parent.resolve()
         worker.native_cleanup_parent = base / 'native-cleanup'
-        if (result := _sweep(worker.native_cleanup_parent)) is not None:
+        if (result := _sweep(worker.native_cleanup_parent, options)) is not None:
             worker.native_cleanup_results = result
         worker.native_proof_cleanup_parent = base / 'native-proof-cleanup'
-        if (result := _sweep(worker.native_proof_cleanup_parent)) is not None:
+        if (result := _sweep(worker.native_proof_cleanup_parent, options)) is not None:
             worker.native_proof_cleanup_results = result
 
 
-def _sweep(root):
+def _sweep(root, options):
     """One cleanup pool's bounded sweep, or None when the pool is absent."""
     from .. import native_cleanup
     if not (root.exists() or root.is_symlink()):
         return None
     try:
-        return native_cleanup.bounded_sweep(root)
+        return native_cleanup.bounded_sweep(root, **options)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         util.log(f'{root.name} sweep unverified; receipts retained: {exc}')
         return {'status': 'unverified', 'results': [], 'reason': str(exc)}
