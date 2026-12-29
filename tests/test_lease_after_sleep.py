@@ -41,13 +41,17 @@ class LeaseAfterSleep(unittest.TestCase):
         self.assertEqual(self.sup.get('delivery')['state'], 'running')
         review_receipt.ReceiptLedger(self.sup.db, self.run_id, 'g').claim(7, 'APPROVE')
 
-    def test_a_quarantined_or_foreign_run_is_never_revived(self):
-        for state, owner in (('uncertain', 'owner'), ('failed', 'owner'), ('running', 'another worker')):
-            with self.subTest(state=state, owner=owner):
-                before = time.time() - 60
-                self.update(state=state, owner=owner, lease=before)
-                self.sup._heartbeat(self.run_id, 'owner', OneBeat())
-                self.assertEqual(self.sup.get('delivery')['lease'], before)
+    def test_only_the_owners_live_run_is_renewed_whatever_its_lease(self):
+        for state, owner, renewed in (('running', 'owner', True), ('launching', 'owner', True),
+                                      ('uncertain', 'owner', False), ('failed', 'owner', False),
+                                      ('running', 'another worker', False)):
+            for left in (-60, 5):       # expired, and still good: the lease decides nothing
+                with self.subTest(state=state, owner=owner, left=left):
+                    before = time.time() + left
+                    self.update(state=state, owner=owner, lease=before)
+                    self.sup._heartbeat(self.run_id, 'owner', OneBeat())
+                    after = self.sup.get('delivery')['lease']
+                    self.assertEqual(after > before, renewed, (before, after))
 
 
 if __name__ == '__main__':
