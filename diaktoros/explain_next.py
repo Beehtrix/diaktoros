@@ -331,11 +331,11 @@ def turn_name(key: str) -> str:
 def retry_effect(c, when: str = "") -> str:
     """What ``retry`` does, as the clause after the retry command (#2410 review F2), with ``when``
     after its verb: "re-arms it" when the turn ``explain`` shows is among the rows the retry plan
-    re-arms (``fixer_retry``), else those rows by name and that the turn shown is not one of
-    them — the same shape as ``redelivery_effect``, one wording for the blocker and the step.
-    The shown turn may be the verdict turn itself (no key) while retry re-arms only another."""
+    re-arms, else those rows by name and that the turn shown is not one of
+    them: one wording for the blocker and the step, as ``redelivery_effect``.
+    The shown turn may be the verdict turn itself while retry re-arms only another."""
     rows = c.fixer_rearm[3] if len(c.fixer_rearm) > 3 else ()
-    key = str(c.fixer_key or "")
+    key = "" if fix_rescue.of_gate(c.fixer_key) else c.fixer_key
     if not rows or any(k == key for k, _ in rows):
         return f"re-arms it{when}"
     names = " and ".join(f"{turn_name(k)} ({state})" for k, state in rows)

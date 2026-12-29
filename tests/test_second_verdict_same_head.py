@@ -191,6 +191,16 @@ class TheRenewedTurnIsAVerdictsTurn(retried.Ledger):
         self.assertEqual(explain_next.redelivery_outcome(seen), ("rearmed", "failed", ""))
         self.assertEqual(explain_next.turn_name("verdict:6"), "the verdict turn")
 
+    def test_explain_never_says_retry_re_arms_a_renewed_turn_and_does_not(self):
+        # #3816: verdict 7 is the latest, and the turn shown is the failed one that answered 6.
+        self.ran_out(verdict=6, key="verdict:6")
+        seen = types.SimpleNamespace(loop=self.loop, repo=fg.REPO, number=7, head=fg.HEAD,
+                                     latest={**self.RENEWED, "id": 7})
+        seen.fixer_key = explain_next.redelivery_outcome(seen)[2]
+        seen.fixer_rearm = explain_next.fixer_retry(seen)
+        self.assertEqual((seen.fixer_key, seen.fixer_rearm[3]), ("verdict:6", (("", "failed"),)))
+        self.assertEqual(explain_next.retry_effect(seen), "re-arms it")
+
 
 if __name__ == "__main__":
     unittest.main()
