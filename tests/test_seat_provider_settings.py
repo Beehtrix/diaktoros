@@ -146,6 +146,15 @@ class ProviderSettings(tsm.Base):
             self.openrouter(provider_routing={"data_collection": "deny"})
         self.assertEqual(self.sent(self.openrouter()).body["model"], "vendor/m")   # nothing to ask it
 
+    def test_no_legacy_model_stands_in_for_settings_that_cannot_be_read(self):
+        """The same account may be behind both, and the legacy one knows no ``data_collection``."""
+        self.settings.update(model="legacy/m", upstream="https://openrouter.ai/api/v1/chat/completions",
+                             key_file=self.key_file("legacy.key", "LEGACY-KEY-5555"))
+        (self.source / "agent/chat_completion_helpers.py").write_text("")
+        with self.assertRaisesRegex(seat_model.SeatModelError, "provider settings.*ImportError"):
+            self.openrouter(provider_routing={"data_collection": "deny"})
+        self.assertEqual(self.openrouter().origin, "profile")
+
     def test_a_custom_providers_extra_body_is_sent(self):
         seat = self.acme(extra_body={"chat_template_kwargs": {"enable_thinking": False},
                                      "model": "other", "max_tokens": 10 ** 9})

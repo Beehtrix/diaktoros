@@ -351,6 +351,11 @@ class SeatModelError(Exception):
     """The seat's model cannot be resolved; the message says why and what to change."""
 
 
+class ProviderSettingsError(SeatModelError):
+    """The profile's model resolves, but not what the profile sets for its provider (#3635). One of
+    those can say who may read the prompt, so the seat is held: no legacy model stands in."""
+
+
 @dataclass(frozen=True)
 class SeatInference:
     """Everything the host needs to start one seat's inference proxy. ``key`` never prints."""
@@ -826,6 +831,13 @@ def _expiry(raw: object) -> float | None:
     return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
 
 
+def _refused(answer: dict, where: str, fixes: dict, key: str) -> SeatModelError:
+    """The resolver's own refusal, with what to change."""
+    kind = str(answer.get("kind") or "")
+    error = ProviderSettingsError if kind == "settings" else SeatModelError
+    return error(f"{where}: {_redact(answer['error'], key)} — {fixes.get(kind, 'see above')}")
+
+
 def resolve_profile(profile: str, seat: str, settings: dict | None, *,
                     stale: str = "") -> SeatInference:
     """The seat's model from its profile, via Hermes; ``SeatModelError`` with a fix otherwise.
@@ -850,11 +862,10 @@ def resolve_profile(profile: str, seat: str, settings: dict | None, *,
              "interpreter": "name a venv with Hermes's own dependencies in the runtime file "
                             "($HERMES_HOME/diaktoros-runtime.json): the interpreter the host "
                             "picked cannot read YAML, so no profile's model can be resolved",
-             "unavailable": "point source/venv in the runtime file at the Hermes install"}
+             "unavailable": "point source/venv in the runtime file at the Hermes install",
+             "settings": "point source/venv in the runtime file at the Hermes release this plugin pins"}
     if answer.get("error"):
-        kind = str(answer.get("kind") or "")
-        raise SeatModelError(f"{where}{' (' + requested + ')' if requested else ''}: "
-                             f"{_redact(answer['error'], key)} — {fixes.get(kind, 'see above')}")
+        raise _refused(answer, f"{where}{' (' + requested + ')' if requested else ''}", fixes, key)
     from .inference_proxy import SUPPORTED_MODES
     model = str(answer.get("model") or "").strip()
     provider = str(answer.get("provider") or requested)
@@ -906,6 +917,8 @@ def resolve_seat(loop: dict, seat: str, settings: dict, *, resolver=None) -> Sea
         return _from_override(override, seat, profile, "override", f"runtime seats.{seat}")
     try:
         return resolver(profile, seat, settings)
+    except ProviderSettingsError:
+        raise
     except SeatModelError as exc:
         legacy = legacy_override(settings)
         if legacy is None:

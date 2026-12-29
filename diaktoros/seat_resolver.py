@@ -569,7 +569,7 @@ try:
                 "context_length": context_length(entries)}
     own = own_headers(entries)
 except Exception as exc:       # never a turn without them: one can say who may read the prompt
-    done(kind="unavailable", model=model, requested=requested,
+    done(kind="settings", model=model, requested=requested,
          error="cannot read this profile's provider settings with this Hermes (" + text(exc) + ")")
 done(model=model, requested=requested, provider=provider, api_mode=api_mode, base_url=base_url,
      key=key, auth="oauth" if oauth else "api_key", scheme=scheme,
