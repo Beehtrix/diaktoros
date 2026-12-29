@@ -579,7 +579,8 @@ def fetch_document(url: str, *, allowed: frozenset, max_bytes: int, deadline: fl
 
 
 def _watched(url: str, allowed: frozenset, deadline: float, deliver):
-    """``_hops`` under the deadline's watchdog; a refusal after it fires reads as time."""
+    """``_hops`` under the deadline's watchdog; a refusal once the deadline has passed reads as
+    time. The socket's own timeout is the same deadline and may end the read first (#3524)."""
     watch = _Watch(deadline)
     try:
         delivered = _hops(url, allowed, deadline, watch, deliver)
@@ -587,7 +588,8 @@ def _watched(url: str, allowed: frozenset, deadline: float, deliver):
             raise FetchRefused("the fetch timed out")
         return delivered
     except FetchRefused as refused:
-        if watch.fired:     # whatever the cut-off connection looked like, the cause was time
+        # Whatever the cut-off connection looked like, the cause was time.
+        if watch.fired or time.monotonic() >= deadline:
             raise FetchRefused("the fetch timed out", writer=refused._writer) from None
         raise
     finally:

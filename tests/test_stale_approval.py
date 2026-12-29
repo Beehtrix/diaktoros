@@ -15,7 +15,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from diaktoros import ci, explain, stale_approval, state as state_mod  # noqa: E402
+from diaktoros import ci, ci_infra, explain, stale_approval, state as state_mod  # noqa: E402
 from diaktoros.gate import failures as gate_failures  # noqa: E402
 from diaktoros import watch_mode  # noqa: E402
 from scripts import watchdog  # noqa: E402
@@ -118,6 +118,44 @@ class Stale(unittest.TestCase):
         got = self.sweep(red, self.approved())
         self.assertEqual({n[1]["identity"] for n in got}, {"stale_approval"})
         self.assertEqual({n[0][4] for n in got}, {H1})
+
+    def in_turn(self, *states):
+        """``ci_fix.sweep`` and then this one, as the watchdog runs them, with CI reading as
+        ``states`` in order: this one's notices, and how many reads the two made."""
+        notify = mock.Mock()
+        with mock.patch.object(ci, "read", side_effect=list(states)) as read, \
+                mock.patch.object(ci_infra, "classify", return_value={}), \
+                mock.patch.object(watchdog.gh, "reviews", return_value=self.approved()), \
+                mock.patch.object(watchdog.observer, "notify", notify):
+            sound: dict = {}
+            watchdog.ci_fix.sweep(self.loop, self.st, [self.pr()], lambda _m: None, sound)
+            stale_approval.sweep(self.loop, self.st, [self.pr()], {}, lambda _m: None, sound)
+        return [c.kwargs["outcome"] for c in notify.call_args_list if c.args[2] == "stale_approval"], \
+            read.call_count
+
+    def test_a_head_the_ci_sweep_just_read_is_not_read_again(self):
+        # #3599: two requests per approved PR, every full sweep. The verdict is the same one.
+        self.assertEqual(self.in_turn(ci.CIState(passed=["tests"])), ([], 1))
+        flagged, reads = self.in_turn(ci.CIState(cancelled=["tests"]))
+        self.assertEqual((len(flagged), reads), (1, 1))
+
+    def test_a_red_or_unread_head_is_read_again(self):
+        # The first pass may have had a red head's jobs re-run: what it read is no longer so.
+        green, red = ci.CIState(passed=["tests"]), ci.CIState(failed=["tests"])
+        self.assertEqual(self.in_turn(red, ci.CIState(pending=["tests"])), ([], 2))
+        flagged, reads = self.in_turn(red, red)
+        self.assertEqual((len(flagged), reads), (1, 2))
+        self.assertEqual(self.in_turn(None, green), ([], 2))
+        flagged, reads = self.in_turn(None, red)
+        self.assertEqual((len(flagged), reads), (1, 2))
+
+    def test_the_watchdog_hands_the_first_ones_reads_to_the_second(self):
+        state = ci.CIState(passed=["tests"])
+        with mock.patch.object(watchdog.ci_fix, "sweep",
+                               side_effect=lambda *a: a[4].update({H1: state})), \
+                mock.patch.object(stale_approval, "sweep") as second:
+            watchdog._best_effort_sweeps(mock.Mock(loop=self.loop, st=self.st, prs=[], watch={}))
+        self.assertEqual(second.call_args.args[5], {H1: state})
 
     def test_cancelled_flags(self):
         got = self.sweep(ci.CIState(cancelled=["tests"]), self.approved())

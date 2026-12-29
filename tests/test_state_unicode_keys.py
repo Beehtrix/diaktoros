@@ -17,12 +17,11 @@ import unittest
 from diaktoros import desktop_api, escalate_pending, findings, fix_declined, state, stats
 import _state_walk as walk
 
-NOW = time.time()
 BAD = ("²", "9" * 4301)
 
 
 def finding(text: str) -> dict:
-    return {"state": "open", "text": text, "at": NOW}
+    return {"state": "open", "text": text, "at": time.time()}
 
 
 class NumberKeys(unittest.TestCase):
@@ -49,13 +48,13 @@ class NumberKeys(unittest.TestCase):
     def test_finding_outcomes_skip_an_unreadable_pr_key(self):
         tracked = {**{bad: {"findings": {"F1": finding("x")}} for bad in BAD},
                    "7": {"findings": {"F1": finding("a.py:1: kept")}}}
-        got = stats.finding_outcomes(self.db, self.repo, 0, NOW + 10, tracked)
+        got = stats.finding_outcomes(self.db, self.repo, 0, time.time() + 10, tracked)
         self.assertEqual(got["raised"], 1)
 
     def test_escalations_skip_an_unreadable_marker_key(self):
         marker = {"head": "h", "at": "2026-01-01T00:00:00Z"}
         breaches = {**{f"{self.repo}#{bad}": marker for bad in BAD}, f"{self.repo}#7": marker}
-        got = stats.escalations(self.db, self.repo, 0, NOW + 10, breaches)
+        got = stats.escalations(self.db, self.repo, 0, time.time() + 10, breaches)
         self.assertEqual((got["total"], got["awaiting"]), (1, 1))
 
     def test_finding_ids_past_reading_sort_by_length_and_are_kept(self):
@@ -89,7 +88,7 @@ class NumberKeys(unittest.TestCase):
                 self.assertEqual(read(), kept)
 
     def test_a_dropped_escalation_request_names_only_readable_numbers(self):
-        self.write(escalate_pending.FILE, {**{bad: {"at": NOW} for bad in BAD}, "5": {"at": NOW}})
+        self.write(escalate_pending.FILE, {**{bad: {"at": time.time()} for bad in BAD}, "5": {"at": time.time()}})
         self.assertEqual(escalate_pending.prune(self.st, []), [5])
 
 
