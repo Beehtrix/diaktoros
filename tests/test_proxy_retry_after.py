@@ -22,7 +22,7 @@ LIMITED = json.dumps({'error': {'type': 'rate_limit_error', 'message': 'per-minu
 
 class RetryAfter(unittest.TestCase):
     def setUp(self):
-        self.answer, self.body = (429, '30'), LIMITED
+        self.answer, self.body, self.label = (429, '30'), LIMITED, 'application/json'
         case = self
 
         class Upstream(http.server.BaseHTTPRequestHandler):
@@ -33,7 +33,7 @@ class RetryAfter(unittest.TestCase):
                 self.rfile.read(int(self.headers['Content-Length']))
                 status, wait = case.answer
                 self.send_response(status)
-                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Type', case.label)
                 self.send_header('Content-Length', str(len(case.body)))
                 if wait is not None:
                     self.send_header('Retry-After', wait)
@@ -61,6 +61,7 @@ class RetryAfter(unittest.TestCase):
 
     def test_a_short_wait_reaches_the_agent_and_a_closed_window_does_not(self):
         for answer, want in (((429, '30'), '30'), ((529, '180'), '180'),
+                             ((529, '181'), None),
                              ((429, '18000'), None),        # hours: the host's hold, not a wait
                              ((429, '0'), None), ((429, None), None),
                              ((429, 'soon\t\u00b2'), None), ((200, '30'), None)):
@@ -73,6 +74,10 @@ class RetryAfter(unittest.TestCase):
         self.answer, self.body = (429, '30'), json.dumps(
             {'error': {'type': 'usage_limit_reached', 'resets_in_seconds': 18_000}}).encode()
         self.assertEqual(self.ask(_UnixHTTP(str(self.cap.socket_path))), (429, None, self.body))
+
+    def test_an_error_sent_as_an_event_stream_keeps_it(self):
+        self.body, self.label = b'event: error\ndata: ' + LIMITED + b'\n\n', 'text/event-stream'
+        self.assertEqual(self.ask(_UnixHTTP(str(self.cap.socket_path))), (429, '30', self.body))
 
     def test_it_passes_the_bridge_inside_the_sandbox(self):
         got = []

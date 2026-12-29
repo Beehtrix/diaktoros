@@ -1245,6 +1245,8 @@ def _relay(handler, status: int, content_type: str, data, seen: bytearray | None
         handler.send_header('Content-Type', content_type)
         handler.send_header('Cache-Control', 'no-cache')
         handler.send_header('Connection', 'close')
+        if retry_after is not None:
+            handler.send_header('Retry-After', retry_after)
         handler.end_headers()
         handler.close_connection = True
         try:
