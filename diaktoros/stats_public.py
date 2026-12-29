@@ -64,37 +64,36 @@ def _rows(con, sql: str, args: tuple) -> list:
         return []
 
 
-def read_ledger(db: Path, repo: str, read=_rows) -> dict:
+# What each of ``read_ledger``'s keys is read from. ``{model}``: NULL on a ledger with no such column.
+_QUERIES = {
+    "runs": ("SELECT pr, seat, created FROM runs WHERE repo=?",),
+    "reviews": ("SELECT r.pr, r.head, {model} AS model, x.verdict, x.created FROM runs r "
+                "JOIN review_receipts x ON x.run_id=r.id WHERE r.repo=? AND r.seat='reviewer' "
+                "AND x.state IN ('posted','confirmed') ORDER BY x.created",),
+    "shadows": ("SELECT run_id, pr, head, verdict, created FROM shadow_reviews WHERE repo=?",),
+    "rulings": ("SELECT pr, head, verdict, shadow_run, created FROM rulings WHERE repo=? "
+                "ORDER BY created",),
+    "filed": ("SELECT 'reviewer' AS seat, issue_number, created FROM filed_issues WHERE repo=? "
+              "AND state='posted' AND issue_number IS NOT NULL",
+              "SELECT r.seat, i.issue_number, i.created FROM shadow_issues i JOIN runs r "
+              "ON r.id=i.run_id WHERE i.repo=? AND r.seat IN ('shadow','adjudicator') "
+              "AND i.state IN ('posted','unlabelled') AND i.issue_number IS NOT NULL"),
+    "proofs": ("SELECT created FROM change_proofs WHERE repo=?",)}
+
+
+def read_ledger(db: Path, repo: str, keys=tuple(_QUERIES), read=_rows) -> dict:
     """The rows the export counts from, every one keyed by public numbers only; all empty
-    when there is no ledger yet. ``read`` reads one table: a caller that must tell a table it
-    can't read from an empty one passes its own (``release_notes_numbers``, #3618)."""
+    when there is no ledger yet. A caller that must tell a table it can't read from an empty one
+    names the ``keys`` it uses and passes its own ``read`` (``release_notes_numbers``, #3618)."""
     if not Path(db).exists():
-        return {key: [] for key in ("runs", "reviews", "shadows", "rulings", "filed", "proofs")}
+        return {key: [] for key in keys}
     con = read_only(db)
     try:
         con.row_factory = sqlite3.Row
         columns = {row[1] for row in con.execute("PRAGMA table_info(runs)")}
         model = "r.model" if "model" in columns else "NULL"
-        return {
-            "runs": read(con, "SELECT pr, seat, created FROM runs WHERE repo=?", (repo,)),
-            "reviews": read(con, f"SELECT r.pr, r.head, {model} AS model, x.verdict, x.created "
-                                  "FROM runs r JOIN review_receipts x ON x.run_id=r.id "
-                                  "WHERE r.repo=? AND r.seat='reviewer' "
-                                  "AND x.state IN ('posted','confirmed') ORDER BY x.created",
-                             (repo,)),
-            "shadows": read(con, "SELECT run_id, pr, head, verdict, created FROM shadow_reviews "
-                                  "WHERE repo=?", (repo,)),
-            "rulings": read(con, "SELECT pr, head, verdict, shadow_run, created FROM rulings "
-                                  "WHERE repo=? ORDER BY created", (repo,)),
-            "filed": read(con, "SELECT 'reviewer' AS seat, issue_number, created FROM "
-                                "filed_issues WHERE repo=? AND state='posted' "
-                                "AND issue_number IS NOT NULL", (repo,))
-            + read(con, "SELECT r.seat, i.issue_number, i.created FROM shadow_issues i "
-                         "JOIN runs r ON r.id=i.run_id WHERE i.repo=? "
-                         "AND r.seat IN ('shadow','adjudicator') "
-                         "AND i.state IN ('posted','unlabelled') "
-                         "AND i.issue_number IS NOT NULL", (repo,)),
-            "proofs": read(con, "SELECT created FROM change_proofs WHERE repo=?", (repo,))}
+        return {key: [row for sql in _QUERIES[key] for row in read(con, sql.format(model=model), (repo,))]
+                for key in keys}
     finally:
         con.close()
 

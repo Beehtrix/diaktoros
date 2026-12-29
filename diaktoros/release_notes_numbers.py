@@ -206,7 +206,7 @@ def _challenges(db, repo: str, start: float, end: float, gaps: list) -> dict:
         return {}
     try:
         first, unsettled = _first_and_unsettled(Path(db), repo, start, end)
-        rows = stats_public.read_ledger(Path(db), repo, _rows)
+        rows = stats_public.read_ledger(Path(db), repo, ("reviews", "shadows", "rulings"), _rows)
     except sqlite3.Error as exc:
         gaps.append(f"the run ledger could not be read ({type(exc).__name__}): {missing}")
         return {}

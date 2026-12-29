@@ -260,6 +260,15 @@ Counted from 2026-11-24 00:00 UTC to 2026-12-01 00:00 UTC.
                 self.assertIsNone(data["numbers"]["reviews"])
                 self.assertEqual(data["numbers"]["issues"], {"completed": 0, "by_pull": 0})
 
+    def test_a_table_these_figures_do_not_use_may_be_missing(self):
+        # Review of #3622, F1: an older ledger without one of them lost all three figures.
+        self.full()
+        whole = self.facts()
+        for table in ("change_proofs", "filed_issues", "shadow_issues"):
+            with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+                con.execute(f"DROP TABLE {table}")
+            self.assertEqual(self.facts(), whole, table)
+
     def test_a_review_with_no_verdict_on_record_is_a_gap_and_not_in_the_count(self):
         self.h.pull(1, "a")
         led = Ledger(self.db)
