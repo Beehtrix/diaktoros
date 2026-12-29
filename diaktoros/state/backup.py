@@ -54,6 +54,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import shutil
 import sqlite3
 import tarfile
@@ -651,11 +652,13 @@ def missing_tokens(manifest: dict) -> list[str]:
 
 def _stage(data, target: pathlib.Path) -> pathlib.Path:
     """Stream one archive member to a private temp file beside ``target`` and return its path.
-    Nothing live is touched: ``put_files`` swaps the staged files in only once every member has
-    been read and written."""
+    The file is new, 0600 and of an unpredictable name (``mkstemp``), so nothing that was there
+    before, a planted symlink included, is written through or reused (#3536). Nothing live is
+    touched: ``put_files`` swaps the staged files in only once every member has been read and
+    written."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.restore-{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd, name = tempfile.mkstemp(prefix=f".{target.name}.restore-", dir=target.parent)
+    tmp = pathlib.Path(name)
     try:
         with os.fdopen(fd, "wb") as stream:
             while chunk := data.read(1 << 20):
@@ -676,7 +679,8 @@ def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
         sides = [pathlib.Path(str(target) + s) for s in ("-wal", "-shm", "-journal")] if ledger else []
         for path in [target, *sides]:
             if os.path.lexists(path):
-                aside = path.with_name(f".{path.name}.pre-restore-{os.getpid()}")
+                # A random name: the rename must not replace a file, or an original set aside before.
+                aside = path.with_name(f".{path.name}.pre-restore-{secrets.token_hex(8)}")
                 os.rename(path, aside)
                 undo.append((path, aside))
             else:
