@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-from . import ci, ci_cache, findings, gh, gh_text, unittest_log
+from . import ci, ci_cache, findings, gh, gh_text, pr_refs, unittest_log
 
 # Required jobs whose logs are read per review. This repository's own loop requires 12 (#850: the
 # unit suite sharded per Python, plus the harness and four other checks); one log read each.
@@ -56,7 +56,7 @@ def _job_at_head(loop: dict, job_id: int, head: str, runs: dict | None = None) -
     run = gh.api(loop, f"/repos/{loop['repo']}/actions/runs/{run_id}", login=loop.get("read_token"))
     source = run.get("head_repository") if isinstance(run, dict) else None
     ok = (isinstance(run, dict) and run.get("head_sha") == head and isinstance(source, dict)
-          and source.get("full_name") == loop["repo"])
+          and pr_refs.in_repo({"repo": source}, loop["repo"]))
     if runs is not None:
         runs[run_id] = ok
     return job if ok else None
