@@ -1459,7 +1459,8 @@ not rerun every profile/credential preflight; the handler normalizes the result 
 checks changed reader/adjudicator credentials and observer destinations. `--token` cannot
 rotate a working-seat credential, or the current reader's without naming that reader with
 `--read-token`.
-An empty adjudicator login removes only PR-comment attribution; it does not disable adjudication.
+An empty adjudicator login removes only PR-comment attribution (and that login's token mapping, as
+`--adjudicator off` does); it does not disable adjudication.
 Moving the reader or the adjudicator's login (or remapping its credential) is refused while that
 identity has a run in flight, exactly as [`identity`](#identity) refuses it: any run of the loop
 for the reader (shadows included), an adjudicator run for the adjudicator. `--adjudicator off`

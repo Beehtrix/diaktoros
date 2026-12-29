@@ -179,6 +179,25 @@ def _assigned(tokens, apps) -> dict:
     return found
 
 
+def without_retired(before: dict, after: dict, say, keep: bool = False) -> dict:
+    """``after`` without the PAT mapping of an account that ``before`` had in a seat and ``after``
+    has in no role; ``say`` gets a line on each. ``config.operator_logins`` reads every mapped PAT
+    login that is no seat's as the operator, so a mapping left behind would make the bot a
+    maintainer. ``keep``: only say so (``identity`` leaves the old mapping to the operator)."""
+    gone = (config.seat_accounts(before) - config.seat_accounts(after) - config.operator_agents(after)
+            - set(config.listed_maintainers(after)) - {util.login_key(after.get("read_token"))})
+    tokens = dict(after.get("tokens") or {})
+    for name in [name for name in tokens if util.login_key(name) in gone]:
+        if keep:
+            say(f"  {name} is in no seat now, but its token stays mapped, so the loop takes it for a "
+                "maintainer: remove it from `tokens` unless it is a person's account")
+            continue
+        del tokens[name]
+        say(f"  {name} is in no seat now: its token mapping is removed too, or the loop would take "
+            "it for a maintainer (the token itself is untouched)")
+    return {**after, "tokens": tokens}
+
+
 def _shared_token_file(first, second) -> str:
     """How two credential-file references (a PAT file or an App key, #2243) may be one file, or
     ``""`` when they are provably two. Metadata only; the credential is never read. A file that cannot be compared (missing, unstatable)
