@@ -90,8 +90,8 @@ REFRESH_SKEW = 60
 PATH = '/v1/chat/completions'          # the chat-completions local path (historical name)
 UPSTREAM_SUFFIX = '/chat/completions'  # the chat-completions upstream suffix (historical name)
 
-_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$")
-# ``\Z``, not ``$``: ``$`` also matches before a final newline, and a kept value goes into an
+_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}\Z")
+# ``\Z``, not ``$``: ``$`` also matches before a final newline, and a kept name or value goes into an
 # outbound header, where a newline is a ValueError that drops the agent's connection (#2280).
 _SAFE_VALUE = re.compile(r'^[A-Za-z0-9._:/=+-]{1,128}\Z')
 # Never taken from the sandbox, and never accepted as a host "extra" header either: the proxy
@@ -163,8 +163,10 @@ class Credential:
     """One upstream credential: the token, how it authenticates, host-chosen extra headers."""
     token: str = field(repr=False)
     scheme: str = 'bearer'                # 'bearer' | 'x-api-key'
-    headers: tuple = ()                   # ((name, value), ...) — non-credential, host-chosen
+    headers: tuple = field(default=(), repr=False)   # ((name, value), ...), host-chosen
     expires_at: float | None = None       # epoch seconds, when the provider says
+    # What the seat's profile sets for this endpoint (``SeatInference.provider_settings``).
+    provider_settings: dict = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self):
         if (not isinstance(self.token, str) or not self.token or '\r' in self.token or
@@ -173,7 +175,7 @@ class Credential:
         for name, value in self.headers:
             if (not isinstance(name, str) or not _TOKEN.match(name) or
                     name.lower() in _RESERVED or not isinstance(value, str) or
-                    len(value) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+                    len(value) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
                 raise ValueError('invalid host header')
 
     def auth_header(self) -> tuple[str, str]:
@@ -187,6 +189,7 @@ class StaticCredential:
 
     def __init__(self, credential: Credential):
         self._credential = credential
+        self.provider_settings = credential.provider_settings
 
     def current(self) -> Credential:
         return self._credential
@@ -210,6 +213,7 @@ class RefreshingCredential:
 
     def __init__(self, initial: Credential, refresh, *, skew: int = REFRESH_SKEW, clock=time.time):
         self._credential = initial
+        self.provider_settings = initial.provider_settings
         self._refresh = refresh
         self._skew = skew
         self._clock = clock
@@ -496,15 +500,23 @@ def last_activity(body: bytes) -> str:
         return ""
 
 
+# A turn gets one answer, now. A profile that asks for more is not sent that, or no request would pass.
+_ONE_ANSWER = ('n', 'best_of', 'background')
+
+
 def bounded_request(body: bytes, model: str, contract: Contract,
-                    codex_backend: bool = False, deepseek: bool = False) -> bytes:
-    """Validate one sandbox body for ``contract``; force the model and the output cap."""
+                    codex_backend: bool = False, deepseek: bool = False,
+                    fields: dict | None = None) -> bytes:
+    """Validate one sandbox body for ``contract``; force the model, the output cap and the
+    profile's own request ``fields`` (#3635), which pass the same checks."""
     try:
         payload = json.loads(body)
     except (ValueError, UnicodeDecodeError) as exc:
         raise ProxyError('invalid JSON request') from exc
     if not isinstance(payload, dict):
         raise ProxyError('request must be a JSON object')
+    payload.update({k: v for k, v in (fields or {}).items()
+                    if k not in contract.token_fields and k not in _ONE_ANSWER})
     present = [name for name in contract.token_fields if name in payload]
     if len(present) > 1:
         raise ProxyError('ambiguous output token limits')
@@ -940,6 +952,8 @@ class InferenceCapability:
             headers.setdefault('session_id', self.session)
             headers.setdefault('x-client-request-id', cache_key or self.session)
         headers.update(self.contract.fixed)
+        taken = {name.lower() for name, _ in credential.headers}      # however the profile spells it
+        headers = {name: value for name, value in headers.items() if name.lower() not in taken}
         headers.update(credential.headers)
         headers['Content-Type'] = 'application/json'
         headers['Accept'] = 'text/event-stream, application/json'
@@ -975,6 +989,11 @@ class InferenceCapability:
             return body, key
         payload['prompt_cache_key'] = self.session
         return json.dumps(payload).encode('utf-8'), self.session
+
+    def bounded(self, body: bytes) -> bytes:
+        """One sandbox body, policy-checked for this turn's seat (``bounded_request``)."""
+        return bounded_request(body, self.model, self.contract, self.codex_backend, self.deepseek,
+                               getattr(self.credential, 'provider_settings', {}).get('body'))
 
     def saw(self, body: bytes) -> None:
         """Note one validated request, as the agent sent it: its last step and the turn's
@@ -1069,8 +1088,7 @@ class InferenceCapability:
                     self.refuse('request body shorter than its Content-Length')
                     return
                 try:
-                    body = bounded_request(body, capability.model, capability.contract,
-                                           capability.codex_backend, capability.deepseek)
+                    body = capability.bounded(body)
                 except ProxyError as exc:
                     self.refuse(str(exc))
                     return

@@ -117,7 +117,7 @@ def _read_owed(loop: dict, st, number: int, head: str, pr: dict):
 
 
 def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, latest):
-    """The step owed at ``head``: ``FIX`` or ``REVIEW``, ``(REFIX | REREVIEW, run id)``,
+    """The step owed at ``head``: ``REVIEW``, ``(FIX, turn key)``, ``(REFIX | REREVIEW, run id)``,
     ``(RULING, its round, kind and reason)``, or
     ``(code, line)`` when nothing is the loop's to do."""
     at = f"[{loop['id']}] #{number} @ {head[:7]}"
@@ -151,7 +151,7 @@ def _owed(loop: dict, st, number: int, head: str, pr: dict, reviews: list, lates
         if not config.unattended_fixer_push_enabled(loop):
             return 1, (f"{at}: changes requested, and fixer pushes are off — run "
                        f"`{config.fixer_push_enable_command(loop)}` (or fix it by hand)")
-        return _fix_step(loop, number, head)
+        return _fix_step(loop, number, head, latest)
     held = _person_hold(loop, st, number, head)
     if held:
         return held
@@ -169,16 +169,19 @@ REVIEW = "deliver the review request to the reviewer gate"
 REREVIEW = "re-arm the review turn owed at this head"
 
 
-def _fix_step(loop: dict, number: int, head: str):
-    """``FIX`` with no fix turn at ``head`` under the gate's key, else ``_rearm_step``'s answer
+def _fix_step(loop: dict, number: int, head: str, latest: dict):
+    """``FIX`` with no fix turn at ``head`` under the key the gate would use, else ``_rearm_step``'s answer
     for it; nothing (said) while a fixer turn of any key (a CI fix's, a conflict's) is queued or
     running here, as for the reviewer (#2760 F8): an ended one of those answers no verdict."""
     live = _live_at(loop, number, head, "fixer")
     if live:
         return 1, (f"[{loop['id']}] #{number} @ {head[:7]}: a fixer turn is already {live} "
                    "here — nothing to unstick")
-    turn = _turn_at(loop, number, head, "fixer", "")
-    return FIX if turn is None else _rearm_step(loop, number, head, "fixer", turn)
+    key = fix_rescue.renewed_key(loop, config.host_path("ledger"), number, head, latest)
+    if key is None:
+        raise LedgerUnread("which fix turn the change request is owed")
+    turn = _turn_at(loop, number, head, "fixer", key)
+    return (FIX, key) if turn is None else _rearm_step(loop, number, head, "fixer", turn)
 
 
 def _review_step(loop: dict, st, number: int, head: str, reviews: list):
@@ -317,7 +320,7 @@ def _take(loop: dict, number: int, head: str, pr: dict, step: str, run_id) -> di
             return _out(0 if done else 1, f"{at}: {run_id[2]} — " + (
                 "parked for a ruling" if done else f"not parked ({outcome})"))
         if step == FIX:
-            outcome = fix_rescue.queue(loop, number, head)
+            outcome = fix_rescue.queue(loop, number, head, run_id)
             done = outcome in gate.SCHEDULED_OUTCOMES
             return _out(0 if done else 1, f"{at}: fixer {outcome}")
         author = ((pr.get("user") or {}).get("login") or "").lower()

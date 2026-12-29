@@ -1,0 +1,158 @@
+"""A pull request that comes onto the loop's base before a sweep saw it elsewhere is reviewed (#3630).
+
+``opened`` against another branch is declined, and rightly. When its base is then changed to the
+loop's (the author picked the wrong one, or its parent branch merged), GitHub sends ``edited``
+with ``changes.base``: the last event it will send. If the watchdog happened to sweep in between,
+the gate started one fresh review; if not, nothing ever did. The event names the base the PR left,
+so both now start the same retarget: old reviews set aside, one review, retried by the sweep.
+"""
+from __future__ import annotations
+
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
+import os
+import pathlib
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import run_tests as t  # noqa: E402
+import test_fresh_review_after_retarget as retarget  # noqa: E402
+from diaktoros import bounce, config, gh, merge_check, state as state_mod, transition  # noqa: E402
+from diaktoros.gate import failures as gate_failures  # noqa: E402
+
+C, PUSHED = retarget.C, "d" * 40
+FROM_PARENT = {"base": {"ref": {"from": "parent"}, "sha": {"from": retarget.B}}}
+
+
+class UnobservedBaseChange(unittest.TestCase):
+    def setUp(self):
+        self.fix = retarget.FreshReviewTest()       # its real gate, sweep and ledger; not its tests
+        self.addCleanup(self.fix.doCleanups)
+        self.fix.setUp()
+        self.fix.child["base"].update(ref="main", sha=retarget.A)      # moved; no sweep ever ran
+
+    def edited(self, changes=FROM_PARENT, head=C) -> str:
+        child = {**self.fix.child, "head": {**self.fix.child["head"], "sha": head}}
+        said, _ = self.fix.run_gate(retarget.reviewer, {
+            "action": "edited", "number": 184, "repository": {"full_name": retarget.REPO},
+            "pull_request": child, "changes": changes})
+        return said
+
+    def hold(self, head=C):
+        return transition.hold(self.fix.st, 184, head)
+
+    def test_a_base_corrected_before_any_sweep_starts_one_fresh_review(self):
+        for name, args in (("a title", {"changes": {"title": {"from": "old"}}}),
+                           ("a redelivery from before a push", {"head": PUSHED})):
+            self.edited(**args)
+            self.assertEqual((self.fix.enqueued, self.hold()), ([], None), name)
+        self.assertIn("fresh review enqueued", self.edited())
+        self.edited()                                                   # a redelivery
+        self.fix.sweep([self.fix.child])
+        key = transition.turn_key(self.hold())
+        self.assertTrue(key.startswith("retarget:parent:"), key)
+        self.assertEqual(self.fix.enqueued, [("reviewer", 184, C, key)])
+
+    def test_no_review_from_before_the_move_counts_after_it(self):
+        # 17-19 were given before the PR came (back) onto main. 19, an approval, has the host's own
+        # receipt for a review on main: the PR was reviewed there, moved away and returned.
+        self.fix.receipt(19, "APPROVED")
+        self.edited()
+
+        def counted():
+            return [r["id"] for r in transition.effective_reviews(
+                self.fix.loop, self.fix.st, 184, C, self.fix.reviews)]
+        self.assertEqual((counted(), len(self.fix.enqueued)), ([], 1))
+        self.fix.reviews.append(retarget.review(30, "APPROVED", minute=9))       # the fresh one
+        self.fix.receipt(30, "APPROVED")
+        self.edited()                                                   # a late redelivery
+        self.assertEqual((counted(), len(self.fix.enqueued)), ([30], 1))
+
+    def test_a_check_that_passed_before_the_move_is_taken_back(self):
+        # Its success is on GitHub until something writes over it, and the sweep that would may be
+        # long in coming. The gate does, whether or not it can then read the PR.
+        self.fix.loop["merge_check"] = "on"
+        st, posted = self.fix.st, []
+
+        def api(_loop, path, method="GET", body=None, login=None):
+            posted.append((path.rpartition("/")[2], body["state"]))
+            return {"context": merge_check.NAME}
+
+        def passed():
+            st.kv_set(st.dir / merge_check.FILE, {"184": {
+                "head": C, "state": "success", "run_id": 5}})
+        with mock.patch.object(gh, "api", api):
+            passed()
+            self.edited({"title": {"from": "old"}})
+            self.assertEqual(posted, [], "a title says nothing of the base")
+            with mock.patch.object(self.fix, "live", return_value=None):
+                self.edited()
+            self.assertEqual((posted, self.hold()), ([(C, "pending")], None))
+            self.assertIn("fresh review enqueued", self.edited())       # run again, before a sweep
+            self.assertEqual(merge_check.posted_state(st, 184, C), "pending")
+            passed()                                                    # reviewed since
+            self.edited()                                               # a late redelivery
+            self.assertEqual(posted, [(C, "pending")])
+
+    def test_ledger_reads_that_fail_do_not_lose_the_event(self):
+        with mock.patch.object(bounce, "open_at", return_value=None), \
+                mock.patch.object(transition, "read_receipts", side_effect=OSError("ledger locked")):
+            self.assertIn("fresh review enqueued", self.edited())
+
+    def test_a_review_that_could_not_be_queued_is_queued_by_the_next_sweep(self):
+        self.fix.enqueue_error = OSError("the run ledger is locked")
+        self.assertIn("fresh review retry", self.edited())
+        self.fix.enqueue_error = None
+        self.fix.sweep([self.fix.child])
+        self.assertEqual(self.hold()["fresh_review"]["state"], "enqueued")
+        self.assertEqual(len(self.fix.ledger_rows()), 1)
+
+    def test_a_draft_is_reviewed_once_it_is_ready(self):
+        self.fix.child["draft"] = True
+        self.edited()
+        self.assertEqual(self.fix.enqueued, [])
+        self.fix.child["draft"] = False
+        self.fix.sweep([self.fix.child])
+        self.assertEqual(len(self.fix.enqueued), 1)
+
+
+class GitHubDownAtTheEvent(unittest.TestCase):
+    """The gate as the gateway runs it, a process of its own, whose reads of GitHub all fail."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._env = dict(os.environ)
+        t.HOST = t.start_sink()
+        os.environ.update(t.env())
+
+    @classmethod
+    def tearDownClass(cls):
+        os.environ.clear()
+        os.environ.update(cls._env)
+
+    def test_the_event_is_kept_holds_the_pr_and_is_run_again_by_the_sweep(self):
+        t.reset(prs={"7": {**t.pr(7), "reviews": [t.review(t.REVIEWER, state="APPROVED")]}})
+        down = t.TMP / "github_down.py"
+        down.write_text(f"#!{sys.executable}\nimport sys\nsys.stderr.write('HTTP 502')\nsys.exit(1)\n")
+        down.chmod(0o755)
+        event = {**t.pr_payload(7, action="edited"), "changes": FROM_PARENT}
+        t.run("gate_reviewer.py", event, extra_env={"DIAKTOROS_GH_STUB": str(down)})
+        loop = config.load_id("widgets")
+        st = state_mod.state_for(loop)
+        self.assertIsNone(transition.hold(st, 7, t.HEAD_A))
+        self.assertEqual([e["gate"] for e in gate_failures.open_for(loop, 7)], ["gate_reviewer"],
+                         "no merge check passes on the old approval meanwhile")
+        kept = gate_failures.Ledger(t.STATE_DIR)
+        self.assertEqual([json.loads(kept.payload(key)) for key in kept.entries()], [event])
+
+        gate_failures.sweep(kept, "[widgets]", t.ROOT / "scripts", cooldown_s=3600)
+        entry = transition.hold(st, 7, t.HEAD_A)
+        self.assertEqual((entry or {}).get("from_base"), "parent")
+        self.assertEqual(transition.effective_reviews(loop, st, 7, t.HEAD_A, [t.review(t.REVIEWER)]), [])
+        self.assertEqual(gate_failures.open_for(loop, 7), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

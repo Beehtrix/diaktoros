@@ -170,12 +170,16 @@ def policy(first, st) -> tuple[int | None, str]:
 def end(con, run_id: str, owner: str, state: str, rc, error, detail, retries: int,
         retry_at) -> int:
     """Write how the owner's attempt of a run ended (``complete_uncertain``): the rows changed.
-    A wait after an exit that never called the broker is #144's re-run, granted: kept as
-    ``reran`` from here on, whatever a later attempt's error says (#2789)."""
-    granted = state == 'waiting' and run_supervisor.UNPUBLISHED in (error or '')
+    A wait after an exit that never called the broker is #144's re-run, granted, and one after
+    steps run out is that turn's one more run (#3633): each kept in ``reran`` from here on,
+    whatever a later attempt's error says (#2789)."""
+    from .. import fix_retry
+    granted = 0 if state != 'waiting' else (
+        1 if run_supervisor.UNPUBLISHED in (error or '') else
+        fix_retry.STEPS_RERUN if (error or '').startswith(fix_retry.STEPS) else 0)
     return con.execute(
         "UPDATE runs SET state=?, outcome=?, error=?, detail=?, retries=?, retry_at=?, "
-        "lease=NULL, updated=?, finished=?, reran=CASE WHEN ? THEN 1 ELSE reran END "
+        "lease=NULL, updated=?, finished=?, reran=NULLIF(COALESCE(reran, 0) | ?, 0) "
         "WHERE id=? AND owner=? AND state IN ('launching','running','uncertain')",
         (state, rc, error, detail, retries, retry_at, time.time(), time.time(), granted,
          run_id, owner)).rowcount

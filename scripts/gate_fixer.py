@@ -31,6 +31,7 @@ from diaktoros import (  # noqa: E402
     drain_ack,
     escalate_pending,
     findings,
+    fix_rescue,
     fix_retry,
     gate,
     gh,
@@ -454,8 +455,12 @@ def _queue_fixer(loop: dict, st, number: int, pr_head: str, prior: int, review: 
             next_turn=next_turn, round_no=prior + 1)
 
     retry = _retry_key(loop, number, pr_head, review)
+    key = retry or fix_rescue.renewed_key(loop, config.host_path("ledger"), number, pr_head, review)
+    if key is None:
+        _unparked(f"#{number} @ {pr_head[:7]}: the run ledger could not be read, so which fix turn "
+                  "this verdict is owed is not known — left for the next delivery or sweep")
     gate.block_pr_agent(
-        loop, st, "fixer", number, pr_head, turn_key=retry,
+        loop, st, "fixer", number, pr_head, turn_key=key,
         on_queued=verdict_notice("fixer queued, its one retry" if retry else "fixer queued"),
         on_push_off=verdict_notice(gate.fixer_push_off_notice(loop)), drain_claim=drain_claim)
 
