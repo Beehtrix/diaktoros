@@ -138,7 +138,7 @@ class ModeContracts(Tmp):
             self.assertEqual(post(cap, {"max_output_tokens": 50})[0], 200)
         first, second = up.requests
         self.assertEqual(first["path"], "/backend-api/codex/responses")
-        self.assertEqual(first["body"], {"model": "gpt-seat", "input": [],
+        self.assertEqual(first["body"], {"model": "gpt-seat", "input": [], "store": False,
                                          "max_output_tokens": CONTRACTS["codex_responses"].cap})
         self.assertEqual(second["body"]["max_output_tokens"], 50)
         h = first["headers"]

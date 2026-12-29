@@ -25,7 +25,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fix_rescue as tfr  # noqa: E402
 import test_fixer_gating as fg  # noqa: E402
-from diaktoros import (config, fix_reply, gh, merge_only, pr_hold, pr_reply,  # noqa: E402
+from diaktoros import (config, fix_reply, fix_rescue, gh, merge_only, pr_hold, pr_reply,  # noqa: E402
                        retry_action, util)
 
 TIMEOUT = tfr.TIMEOUT
@@ -344,6 +344,22 @@ class Webhook(Base):
         self.assertIn("claimed", reason)
         self.assertEqual(self.sweep(), [])
         self.assertEqual(self.state(run), "cancelled")
+
+    def test_a_renewed_verdicts_fix_turn_is_re_armed_on_both_paths(self):
+        # #3818: the first change request was answered by a dispute; the second one's turn, under
+        # its own key, is the one that failed.
+        for path in (self.webhook, self.sweep):
+            with self.subTest(path.__name__):
+                self.clear()
+                first = self.turn("succeeded", head=fg.HEAD, updated=time.time() - 900)
+                renewed = self.turn("failed", TIMEOUT, head=fg.HEAD, updated=time.time() - 600,
+                                    key=f"{fix_rescue.RENEWED_KEY}{self.reviews[0]['id']}")
+                with contextlib.closing(sqlite3.connect(self.db)) as con, con:
+                    con.execute("UPDATE runs SET verdict_id=3 WHERE id=?", (first,))
+                self.comments = [comment(41)]
+                said = path()
+                self.assertEqual((self.state(renewed), self.state(first)),
+                                 ("pending", "succeeded"), said)
 
     def test_a_lost_delivery_or_a_failed_read_is_picked_up_by_the_sweep(self):
         run = self.ended()
