@@ -26,6 +26,9 @@ MAX_RECORD = 8192
 MAX_INVENTORY = 10000
 MAX_WORKSPACES = 128
 PREPARATION_STATES = ('registered', 'created', 'attached')
+# A cleanup sweep holds its pool for up to ``native_cleanup.SWEEP_SECONDS`` (45) while macOS keeps
+# an image busy. A turn that starts or ends meanwhile waits that long before it gives up.
+POOL_WAIT_SECONDS = 50
 
 
 class RecoveryError(RuntimeError):
@@ -87,7 +90,8 @@ def disposal_lease(root):
 
 class Record:
     """A pinned private directory and exclusive lease, never a PID authority."""
-    def __init__(self, root: Path, *, create=False):
+    def __init__(self, root: Path, *, create=False, wait=0):
+        """``wait``: seconds to keep trying a lease another process holds, before refusing."""
         self.root = Path(root)
         self.directory = self.lease = None
         try:
@@ -100,7 +104,14 @@ class Record:
             self.lease = os.open(LEASE, os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if create else 0),
                                  0o600, dir_fd=self.directory)
             _private(os.fstat(self.lease))
-            fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for left in range(int(wait * 10), -1, -1):      # tries left, a tenth of a second apart
+                try:
+                    fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if not left:
+                        raise
+                    time.sleep(0.1)
         except BaseException:
             self.close()
             raise
