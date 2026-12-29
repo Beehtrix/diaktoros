@@ -3,68 +3,81 @@
 ``opened`` against another branch is declined, and rightly. When its base is then changed to the
 loop's (the author picked the wrong one, or its parent branch merged), GitHub sends ``edited``
 with ``changes.base``: the last event it will send. If the watchdog happened to sweep in between,
-the gate starts one review; if not, nothing ever did.
+the gate started one fresh review; if not, nothing ever did. The event names the base the PR left,
+so both now start the same retarget: old reviews set aside, one review, retried by the sweep.
 """
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
-import json
-import os
 import pathlib
 import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import run_tests as t  # noqa: E402
+import test_fresh_review_after_retarget as retarget  # noqa: E402
+from diaktoros import transition  # noqa: E402
 
-FROM_DEV = {"base": {"ref": {"from": "dev"}, "sha": {"from": "d" * 40}}}
+C, PUSHED = retarget.C, "d" * 40
+FROM_PARENT = {"base": {"ref": {"from": "parent"}, "sha": {"from": retarget.B}}}
 
 
 class UnobservedBaseChange(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls._env = dict(os.environ)
-        t.HOST = t.start_sink()
-        os.environ.update(t.env())
-
-    @classmethod
-    def tearDownClass(cls):
-        os.environ.clear()
-        os.environ.update(cls._env)
-
     def setUp(self):
-        t.reset(prs={"7": t.pr(7, base="dev")})
-        kind, _, err = t.run("gate_reviewer.py", t.pr_payload(7, action="opened", base="dev"))
-        self.assertEqual((kind, self.queued()), ("SILENT", False), err)
+        self.fix = retarget.FreshReviewTest()       # its real gate, sweep and ledger; not its tests
+        self.addCleanup(self.fix.doCleanups)
+        self.fix.setUp()
+        self.fix.child["base"].update(ref="main", sha=retarget.A)      # moved; no sweep ever ran
 
-    def queued(self) -> bool:
-        """The gate asked for a review turn: with no private runtime it is held in the queue."""
-        return t.held("reviewer", 7, t.HEAD_A)
+    def edited(self, changes=FROM_PARENT, head=C) -> str:
+        child = {**self.fix.child, "head": {**self.fix.child["head"], "sha": head}}
+        said, _ = self.fix.run_gate(retarget.reviewer, {
+            "action": "edited", "number": 184, "repository": {"full_name": retarget.REPO},
+            "pull_request": child, "changes": changes})
+        return said
 
-    def edited(self, changes, live=None, **payload) -> str:
-        t.set_prs({"7": live or t.pr(7)})
-        kind, _, err = t.run("gate_reviewer.py",
-                             {**t.pr_payload(7, action="edited", **payload), "changes": changes})
-        self.assertEqual(kind, "SILENT", err)
-        return err
+    def hold(self, head=C):
+        return transition.hold(self.fix.st, 184, head)
 
-    def test_the_base_corrected_before_any_sweep_starts_the_first_review(self):
-        for name, changes, live, payload in (
-                ("a title", {"title": {"from": "old"}}, t.pr(7), {}),
-                ("moved on again", FROM_DEV, t.pr(7, base="dev"), {}),
-                ("a draft", FROM_DEV, t.pr(7, draft=True), {"draft": True}),
-                ("a stranger", FROM_DEV, t.pr(7, author="nobody"), {"author": "nobody"})):
-            self.edited(changes, live=live, **payload)
-            self.assertFalse(self.queued(), f"{name} starts no review")
-        self.edited(FROM_DEV)
-        self.assertTrue(self.queued())
+    def test_a_base_corrected_before_any_sweep_starts_one_fresh_review(self):
+        for name, args in (("a title", {"changes": {"title": {"from": "old"}}}),
+                           ("a redelivery from before a push", {"head": PUSHED})):
+            self.edited(**args)
+            self.assertEqual((self.fix.enqueued, self.hold()), ([], None), name)
+        self.assertIn("fresh review enqueued", self.edited())
+        self.edited()                                                   # a redelivery
+        self.fix.sweep([self.fix.child])
+        key = transition.turn_key(self.hold())
+        self.assertTrue(key.startswith("retarget:parent:"), key)
+        self.assertEqual(self.fix.enqueued, [("reviewer", 184, C, key)])
 
-    def test_a_head_that_has_its_verdict_is_not_reviewed_again(self):
-        reviewed = {**t.pr(7), "reviews": [t.review(t.REVIEWER)]}
-        self.edited(FROM_DEV, live=reviewed)
-        self.assertFalse(self.queued())
-        last = json.loads((t.STATE_DIR / "gate-decisions.jsonl").read_text().splitlines()[-1])
-        self.assertIn("already has a reviewer's verdict", last["reason"])
+    def test_an_approval_given_on_the_old_base_does_not_count_and_a_review_on_this_one_does(self):
+        self.assertEqual(self.fix.reviews[-1]["state"], "APPROVED")
+        self.edited()
+        self.assertEqual(transition.effective_reviews(self.fix.loop, self.fix.st, 184, C,
+                                                      self.fix.reviews), [])
+        # At another head the reviewer already has the host's receipt for a review on ``main``.
+        self.fix.child["head"]["sha"] = PUSHED
+        self.fix.reviews.append({**retarget.review(30, "APPROVED", minute=9), "commit_id": PUSHED})
+        self.fix.receipt(30, "APPROVED", head=PUSHED)
+        self.edited(head=PUSHED)
+        self.assertIsNone(self.hold(PUSHED))
+        self.assertEqual(len(self.fix.enqueued), 1)
+
+    def test_a_review_that_could_not_be_queued_is_queued_by_the_next_sweep(self):
+        self.fix.enqueue_error = OSError("the run ledger is locked")
+        self.assertIn("fresh review retry", self.edited())
+        self.fix.enqueue_error = None
+        self.fix.sweep([self.fix.child])
+        self.assertEqual(self.hold()["fresh_review"]["state"], "enqueued")
+        self.assertEqual(len(self.fix.ledger_rows()), 1)
+
+    def test_a_draft_is_reviewed_once_it_is_ready(self):
+        self.fix.child["draft"] = True
+        self.edited()
+        self.assertEqual(self.fix.enqueued, [])
+        self.fix.child["draft"] = False
+        self.fix.sweep([self.fix.child])
+        self.assertEqual(len(self.fix.enqueued), 1)
 
 
 if __name__ == "__main__":

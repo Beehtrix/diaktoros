@@ -239,26 +239,26 @@ def on_closed(payload: dict, loop: dict, st, pr: dict) -> None:
     silence()
 
 
-def on_edited(payload: dict, loop: dict, st, pr: dict) -> dict:
-    """An ``edited`` event: start a base retarget's fresh review when one is due. Ends the gate
-    with ``silence``, unless the PR came onto the loop's base and the loop never saw it on
-    another: to the loop it is opened now, and the event is returned as an ``opened``.
+def on_edited(payload: dict, loop: dict, st, pr: dict) -> None:
+    """An ``edited`` event: start a base retarget's fresh review when one is due. Always ends
+    the gate with ``silence``.
 
     A base edit is only a hint to re-read the live PR. A stacked child now on trunk at the same
     head starts a fresh review situation: the transition's one isolated reviewer turn,
-    deduplicated by its turn key against redeliveries and the sweep."""
+    deduplicated by its turn key against redeliveries and the sweep. The event itself names the
+    base it left, for a PR no sweep saw there (#3630), while the PR is still at its head."""
     number = gate.number_of(payload, pr)
     live = gh.pr(loop, number)
     if (isinstance(live, dict) and live.get("number") == number and
             live.get("state") == "open" and
             (live.get("base") or {}).get("ref") == loop["base"]):
-        if transition.record(loop, st, number, (live.get("head") or {}).get("sha"),
-                             loop["base"]):
+        head = (live.get("head") or {}).get("sha")
+        left = (((payload.get("changes") or {}).get("base") or {}).get("ref") or {}).get("from")
+        if transition.record(loop, st, number, head, loop["base"],
+                             left=left if gate.head_of(pr) == head else None):
             status, detail = transition.start_fresh_review(loop, st, number, live=live)
             log(f"#{number} retarget: fresh review {status} ({detail})")
             silence(f"base retarget: fresh review {status} — {detail}")
-        if (payload.get("changes") or {}).get("base"):
-            return {**payload, "action": "opened"}
     silence("base edit observed — no reviewer run")
 
 
@@ -387,10 +387,10 @@ def check_caps(loop: dict, st, number: int, head: str, reviews: list, action: st
 def decide(payload: dict, reconsider: str | None = None) -> None:
     """The gate itself, on one payload: queue the review, or ``silence`` with the reason.
 
-    ``main`` feeds it stdin; the host's review entry point
+    ``main`` feeds it the webhook's stdin; the host's review entry point
     (``one_shot_action.review``, #1046) calls it directly inside a gate call, so nothing
     process-wide is touched. ``reconsider`` (#1334) is only ever the host's: a maintainer's
-    reason for one fresh review at a head that has a verdict. No webhook sets it.
+    reason for one fresh review at a head that already has a verdict. No webhook sets it.
     """
     loop, st = gate.context(payload)
     if payload.get(review_kick.DELIVERY):
@@ -400,7 +400,7 @@ def decide(payload: dict, reconsider: str | None = None) -> None:
     if action == "closed":
         on_closed(payload, loop, st, pr)
     if action == "edited":
-        payload, action = on_edited(payload, loop, st, pr), "opened"
+        on_edited(payload, loop, st, pr)
     if action not in ACTIONS:
         silence(f"action {action!r} is not a review trigger")
 
