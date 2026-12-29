@@ -468,8 +468,7 @@ def create(out: pathlib.Path | None = None, keep: int = DEFAULT_KEEP,
     (#1694), unless its path is in ``must_read``: then the backup fails with ``BackupError``.
     ``restore``'s undo snapshot passes every path it is about to write, so a file removed (and
     perhaps recreated) while the snapshot reads it is never overwritten without being in it. It
-    also takes the state among them a backup leaves out, and fails if one exists that it does
-    not hold (``restore_checks``, #3535)."""
+    takes those a backup leaves out too, or fails (``restore_checks``, #3535)."""
     check_keep(keep)
     from .backup_pause import held_off  # noqa: PLC0415 - imports backup
     with held_off(held):         # no migrate or restore starts until the archive is whole (#2322)
@@ -519,10 +518,7 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
                 _snapshot_ledger(ledger, snap)
                 files.append((ledger, snap, "ledger"))
             _add_files(tar, files, manifest, must_read)
-            if left := restore_checks.uncovered(must_read, manifest):
-                raise BackupError(f"it would not hold {len(left)} file(s) the restore overwrites, "
-                                  "which are not this plugin's to back up; move them aside: "
-                                  + ", ".join(left[:5]) + (" ..." if len(left) > 5 else ""))
+            restore_checks.require_covered(must_read, manifest)
             raw = json.dumps(manifest, indent=1).encode()
             info = tarfile.TarInfo(MANIFEST)
             info.size, info.mtime, info.mode = len(raw), int(time.time()), 0o600
@@ -678,11 +674,13 @@ def _stage(data, target: pathlib.Path) -> pathlib.Path:
 
 
 def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
-             undo: list[tuple[pathlib.Path, pathlib.Path | None]]) -> None:
+             undo: list[tuple[pathlib.Path, pathlib.Path | None]],
+             found: dict | None = None) -> None:
     """Put each staged file in place, journalling in ``undo`` how to take it back: each live file
     it displaces (and, for the ledger, its ``-wal``/``-shm``/``-journal`` sidecars, which belong
     to the live database, not the restored one) is renamed aside first, as ``(path, aside)``; a
     path that did not exist is ``(path, None)``."""
+    from . import restore_checks  # noqa: PLC0415 - imports the gates
     for tmp, target, ledger in staged:
         sides = [pathlib.Path(str(target) + s) for s in ("-wal", "-shm", "-journal")] if ledger else []
         for path in [target, *sides]:
@@ -690,6 +688,8 @@ def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
                 aside = path.with_name(f".{path.name}.pre-restore-{os.getpid()}")
                 os.rename(path, aside)
                 undo.append((path, aside))
+                if path == target:
+                    restore_checks.require_same(path, aside, found)
             else:
                 undo.append((path, None))
         os.replace(tmp, target)
@@ -710,14 +710,15 @@ def _roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]]) -> list[str
     return left
 
 
-def put_files(archive: pathlib.Path, manifest: dict, settled: list[dict] | None = None) -> int:
+def put_files(archive: pathlib.Path, manifest: dict, settled: list[dict] | None = None,
+              found: dict | None = None) -> int:
     """``_put_files`` with the host's install lock held (#2923): the loop files a restore puts
     back are the ones ``init`` and ``uninstall`` write, and a config and its marker go back
     together. While a loop is being installed or removed nothing is written, and the restore
     is refused (``NothingWritten``)."""
     try:
         with install_marker.held(make_dir=True):
-            return _put_files(archive, manifest, [] if settled is None else settled)
+            return _put_files(archive, manifest, [] if settled is None else settled, found)
     except install_marker.Busy:
         raise NothingWritten("a loop is being installed or removed on this host right now; "
                              "restore again when that has finished") from None
@@ -725,7 +726,8 @@ def put_files(archive: pathlib.Path, manifest: dict, settled: list[dict] | None 
         raise NothingWritten(str(exc)) from None
 
 
-def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict]) -> int:
+def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
+               found: dict | None) -> int:
     """Put the archive's files back, all or none (#1049).
 
     Every member is first streamed to a temp file beside its target (``_stage``), so a member that
@@ -736,8 +738,9 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict]) -> in
     rollback that itself fails is named in the ``BackupError``, with where each original was left.
     Directories created for new targets are not removed. Then every absolute state directory the
     manifest declares is created. A staged ledger is settled first (``restore_settle``): the
-    runs it marks uncertain (``restore_settle.settle``) are appended to ``settled``."""
-    from . import restore_settle  # noqa: PLC0415 - backup is imported early, this rarely
+    runs it marks uncertain (``restore_settle.settle``) are appended to ``settled``. A target
+    that is not as ``found`` (before the undo backup) is not overwritten (#3535)."""
+    from . import restore_checks, restore_settle  # noqa: PLC0415 - backup is imported early
     staged: list[tuple[pathlib.Path, pathlib.Path, bool]] = []
     undo: list[tuple[pathlib.Path, pathlib.Path | None]] = []
     try:
@@ -752,8 +755,10 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict]) -> in
             for tmp, _, ledger in staged:      # before any swap: a failure writes nothing
                 if ledger:
                     settled += restore_settle.settle(tmp)
+            for _, target, _ in staged:        # and again as each is swapped
+                restore_checks.require_same(target, target, found)
         try:
-            _swap_in(staged, undo)
+            _swap_in(staged, undo, found)
         except BaseException as exc:
             left = _roll_back(undo)
             if left:

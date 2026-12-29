@@ -12,6 +12,7 @@ import json
 import sys
 from pathlib import Path
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
@@ -21,7 +22,7 @@ from diaktoros.state import backup, migrate  # noqa: E402
 SAVED, LIVE = '{"owner/one#7": {"head": "abc"}}', '{"newer": true}'
 
 
-class UndoCovers(tb.Base):
+class Fixture(tb.Base):
     def setUp(self):
         super().setUp()
         self.home = self.root / "home"
@@ -63,6 +64,8 @@ class UndoCovers(tb.Base):
         self.assertEqual(self.undo_archives(), [])
         self.assertIsNone(migrate.migrating())
 
+
+class UndoCovers(Fixture):
     def test_the_kept_state_of_a_removed_loop_is_in_the_undo_archive(self):
         backup.create(self.archive)
         self.queue.write_text(LIVE)
@@ -191,6 +194,66 @@ class UndoCovers(tb.Base):
         self.assertEqual(lock.read_text(), "NEW")
         code, text = self.restore(self.undo_archives()[0])
         self.assertEqual((code, lock.read_text()), (0, ""), text)
+
+
+class WrittenMeanwhile(Fixture):
+    """Review of #3802, F3: a program outside the pause writes a target after the undo backup."""
+
+    def restore_while(self, moment: str, write) -> tuple[int, str]:
+        """Restore, with ``write`` run once: ``after the backup``, or ``at the swap`` (the first
+        rename, once every check before it has passed)."""
+        real, done = {"after the backup": (backup, "put_files"),
+                      "at the swap": (backup, "_swap_in")}[moment], []
+        run = getattr(*real)
+
+        def then(*args, **kw):
+            done.append(write())
+            return run(*args, **kw)
+        with mock.patch.object(*real, then):
+            result = self.restore()
+        self.assertEqual(len(done), 1)
+        return result
+
+    def replaced(self) -> None:
+        other = self.state / "other"
+        other.write_text("LATE")
+        other.replace(self.queue)
+
+    def test_a_target_written_after_the_undo_backup_is_not_overwritten(self):
+        backup.create(self.archive)
+        writes = {"created": lambda: self.queue.write_text("LATE"),
+                  "changed": lambda: self.queue.write_text("LATE"), "replaced": self.replaced}
+        for moment in ("after the backup", "at the swap"):
+            for how, write in writes.items():
+                with self.subTest(how, moment=moment):
+                    migrate.marker_path().unlink(missing_ok=True)
+                    self.queue.write_text(LIVE)
+                    if how == "created":
+                        self.queue.unlink()
+                    before = self.install()
+                    code, text = self.restore_while(moment, write)
+                    self.assertEqual(code, 2, text)
+                    self.assertIn(f"{self.queue} was written while the restore ran", text)
+                    after = self.install()
+                    self.assertEqual(after.pop(str(self.queue)), b"LATE")
+                    before.pop(str(self.queue), None)
+                    for undo in self.undo_archives():
+                        after.pop(str(undo))
+                        undo.unlink()
+                    after.pop(str(migrate.marker_path()), None)   # a swap that began stays paused
+                    self.assertEqual(after, before)
+                    self.assertEqual("nothing was written" in text, moment == "after the backup")
+
+    def test_one_that_appears_on_an_empty_install_is_not_overwritten(self):
+        """No undo backup is taken there, so nothing else would hold it."""
+        backup.create(self.archive)
+        self.wipe()
+        code, text = self.restore_while("after the backup", lambda: self.queue.write_text("LATE"))
+        self.assertEqual(code, 2, text)
+        self.assertIn("nothing was written", text)
+        self.assertEqual(self.queue.read_text(), "LATE")
+        self.assertFalse(self.config.exists())
+        self.assertEqual(self.undo_archives(), [])
 
 
 if __name__ == "__main__":

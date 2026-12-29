@@ -241,14 +241,39 @@ def unlisted_state(writes, listed, loops: list[dict]) -> list[pathlib.Path]:
                    if path in wanted})
 
 
-def uncovered(writes, manifest: dict) -> list[str]:
-    """What exists now among ``writes`` (the paths a restore overwrites) that the undo backup
-    described by ``manifest`` does not hold, so restoring that backup could not bring it back
-    (#3535)."""
+def require_covered(writes, manifest: dict) -> None:
+    """Raise ``BackupError`` when something exists now among ``writes`` (the paths a restore
+    overwrites) that the undo backup described by ``manifest`` does not hold, so restoring that
+    backup could not bring it back (#3535)."""
     from . import backup
     held = {backup._path_key(entry["path"]) for entry in manifest["files"]}
-    return sorted(path for path in writes
+    left = sorted(path for path in writes
                   if os.path.lexists(path) and backup._path_key(path) not in held)
+    if left:
+        raise backup.BackupError(
+            f"it would not hold {len(left)} file(s) the restore overwrites, which are not this "
+            "plugin's to back up; move them aside: " + ", ".join(left[:5])
+            + (" ..." if len(left) > 5 else ""))
+
+
+def as_found(path) -> tuple | None:
+    """What is at ``path`` now, as an identity that a write or a replacement changes and a rename
+    does not; ``None`` when nothing is there."""
+    try:
+        at = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return at.st_dev, at.st_ino, at.st_size, at.st_mtime_ns
+
+
+def require_same(path: pathlib.Path, at: pathlib.Path, found: dict | None) -> None:
+    """Raise ``BackupError`` unless what is ``at`` (``path``, or where it was set aside) is what
+    was at ``path`` before the undo backup (``found``: each target's ``as_found`` then). Anything
+    a program outside the pause wrote there since is not in that backup (#3535)."""
+    from . import backup
+    if found is not None and as_found(at) != found[path]:
+        raise backup.BackupError(f"{path} was written while the restore ran, after the backup of "
+                                 "the live install; run restore again")
 
 
 def refusal(manifest: dict, *, force: bool) -> str:

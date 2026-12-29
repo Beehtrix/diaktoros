@@ -719,8 +719,10 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
 def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
                    lines: list[str]) -> int:
     """``_restore``'s writes, in order, under the install lock its caller holds."""
-    from ..state import backup, migrate, restore_settle
+    from ..state import backup, migrate, restore_checks, restore_settle
     with backup.nothing_written():                     # #2594 review: no live write yet
+        found = {(path := pathlib.Path(f["path"])): restore_checks.as_found(path)
+                 for f in manifest["files"]}           # before the backup reads them (#3535)
         snapshot = backup.existing(manifest) and _pre_restore_snapshot(
             left, frozenset(f["path"] for f in manifest["files"]))
     if snapshot is None:
@@ -728,7 +730,7 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
     if snapshot:
         lines.append(f"restore: the install as it was is in {snapshot}")
     settled: list[dict] = []
-    backup.put_files(archive, manifest, settled)
+    backup.put_files(archive, manifest, settled, found)
     lines.append(f"restore: {len(manifest['files'])} file(s) put back")
     held = restore_settle.settled_lines(settled, lines)     # #1053: checked, never replayed
     lines += restore_settle.queued_but_finished(config.host_path("ledger"), config.all_loops())

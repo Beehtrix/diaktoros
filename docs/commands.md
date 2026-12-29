@@ -2100,7 +2100,8 @@ state files the restore overwrites of a loop that has no loop file now (`uninsta
 state), and an empty lock file of the plugin's if the archive replaces one. If the restore would
 overwrite anything else that backup does not hold, such as a file in a custom `state_dir` no loop
 uses now, the restore is refused and names it: move it aside first (a dry run does not check this).
-A restore onto an install with nothing to overwrite takes no such
+A file another program writes at a target while the restore runs is not overwritten either: the
+restore stops with exit `2` and leaves it. A restore onto an install with nothing to overwrite takes no such
 backup. The files are then put back all or none: every member is first written to a temp file
 beside its target, and only when all of them are written are they swapped in; if a swap fails,
 the files already swapped are put back as they were. A run the archive caught in flight
