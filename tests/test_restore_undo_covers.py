@@ -617,6 +617,32 @@ class ListedTwice(Fixture):
                         undo.unlink()
                     other.unlink(missing_ok=True)
 
+    def test_an_undo_in_the_state_directory_itself_leaves_the_install_as_paused_as_it_was(self):
+        """#3834: the undo archive holds the marker of the restore it was taken in, and putting it
+        back left the install paused. A pause that a migration left is kept."""
+        self.config.write_text(json.dumps({**json.loads(self.config.read_text()),
+                                           "state_dir": str(self.home / "state")}))
+        backup.create(self.archive)
+        left = {"pid": 1, "started": 1.0}
+        for interrupted in (None, left):
+            with self.subTest(interrupted=interrupted):
+                self.queue.write_text(LIVE)
+                if interrupted:
+                    migrate.marker_path().write_text(json.dumps(interrupted))
+                self.assertEqual(self.restore()[0], 0)
+                self.assertIsNone(migrate.migrating())
+                [undo] = self.undo_archives()
+                self.assertIn(str(migrate.marker_path()),
+                              [entry["path"] for entry in backup.read_manifest(undo)["files"]])
+                code, text = self.restore(undo)
+                self.assertEqual(self.queue.read_text(), LIVE)
+                self.assertEqual(code, 1 if interrupted else 0, text)
+                self.assertEqual("NOT FINISHED" in text, bool(interrupted))
+                paused = migrate.migrating()
+                self.assertEqual(paused and {key: paused[key] for key in left}, interrupted)
+                for path in (migrate.marker_path(), *self.undo_archives()):
+                    path.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()
