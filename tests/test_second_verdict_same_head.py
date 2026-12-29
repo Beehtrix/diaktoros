@@ -189,17 +189,28 @@ class TheRenewedTurnIsAVerdictsTurn(retried.Ledger):
         seen = types.SimpleNamespace(loop=self.loop, repo=fg.REPO, number=7, head=fg.HEAD,
                                      latest=self.RENEWED)
         self.assertEqual(explain_next.redelivery_outcome(seen), ("rearmed", "failed", ""))
-        self.assertEqual(explain_next.turn_name("verdict:6"), "the verdict turn")
 
     def test_explain_never_says_retry_re_arms_a_renewed_turn_and_does_not(self):
         # #3816: verdict 7 is the latest, and the turn shown is the failed one that answered 6.
         self.ran_out(verdict=6, key="verdict:6")
+        self.assertEqual(self.retry_said(latest=7), ("verdict:6", "re-arms it"))
+        self.assertEqual(self.retry_said(latest=6), ("", "re-arms it"))
+
+    def test_explain_tells_two_verdicts_turns_at_a_head_apart(self):
+        # The one shown (7's) may have written, so retry re-arms the older one alone.
+        self.ran_out(verdict=6, key="verdict:6")
+        self.set(self.turn("uncertain", head=fg.HEAD, key="verdict:7"), verdict_id=7)
+        for latest, shown, named in ((8, "verdict:7", "the verdict turn for review 7"),
+                                     (7, "", "the verdict turn")):
+            self.assertEqual(self.retry_said(latest), (
+                shown, f"re-arms the verdict turn for review 6 (failed), not {named}"))
+
+    def retry_said(self, latest):
         seen = types.SimpleNamespace(loop=self.loop, repo=fg.REPO, number=7, head=fg.HEAD,
-                                     latest={**self.RENEWED, "id": 7})
+                                     latest={**self.RENEWED, "id": latest})
         seen.fixer_key = explain_next.redelivery_outcome(seen)[2]
         seen.fixer_rearm = explain_next.fixer_retry(seen)
-        self.assertEqual((seen.fixer_key, seen.fixer_rearm[3]), ("verdict:6", (("", "failed"),)))
-        self.assertEqual(explain_next.retry_effect(seen), "re-arms it")
+        return seen.fixer_key, explain_next.retry_effect(seen)
 
 
 if __name__ == "__main__":

@@ -318,8 +318,8 @@ def turn_name(key: str) -> str:
     after it ran out of steps (#2789)."""
     from . import bounce, ci_fix, fix_retry
     from .run_supervisor import CONFLICT_KEY, SHADOW_FIX_KEY
-    if fix_rescue.of_gate(key):
-        return "the verdict turn"
+    if fix_rescue.of_gate(key):         # a renewed one by its review: two may share a head (#3816)
+        return "the verdict turn" + key.replace(fix_rescue.RENEWED_KEY, " for review ")
     if fix_retry.is_retry(key):
         return "the verdict turn's retry (its first turn ran out of steps)"
     kind = ("shadow-fix" if key.startswith(SHADOW_FIX_KEY) else "CI-fix" if ci_fix.is_ci_fix(key)
@@ -331,15 +331,13 @@ def turn_name(key: str) -> str:
 def retry_effect(c, when: str = "") -> str:
     """What ``retry`` does, as the clause after the retry command (#2410 review F2), with ``when``
     after its verb: "re-arms it" when the turn ``explain`` shows is among the rows the retry plan
-    re-arms, else those rows by name and that the turn shown is not one of
-    them: one wording for the blocker and the step, as ``redelivery_effect``.
-    The shown turn may be the verdict turn itself while retry re-arms only another."""
+    re-arms, else those rows by name and that the turn shown is not one of them: one wording for
+    the blocker and the step."""
     rows = c.fixer_rearm[3] if len(c.fixer_rearm) > 3 else ()
-    key = "" if fix_rescue.of_gate(c.fixer_key) else c.fixer_key
-    if not rows or any(k == key for k, _ in rows):
+    if not rows or any(shown for *_, shown in rows):
         return f"re-arms it{when}"
-    names = " and ".join(f"{turn_name(k)} ({state})" for k, state in rows)
-    return f"re-arms {names}{when}, not {turn_name(key)}"
+    names = " and ".join(f"{turn_name(k)} ({state})" for k, state, _ in rows)
+    return f"re-arms {names}{when}, not {turn_name(str(c.fixer_key or ''))}"
 
 
 def redelivery_effect(c, when: str = "") -> str:
@@ -372,8 +370,8 @@ def fixer_retry(c, seat: str = "fixer") -> tuple[str, str, bool, tuple]:
     """``(command, "", False, rows)`` when ``retry`` would re-arm this head's ``seat`` turn (the
     fixer's by default), else ``("", why, blocked, ())``, ``blocked`` when a run is there but may
     have written (reconcile first): the ledger's own answer (``retry_action.plan``), so explain
-    never names a retry it refuses. ``rows`` is the ``(turn_key, state)`` of each row the retry
-    re-arms, so a step can name them when they are not the turn it shows (#2410 review F2)."""
+    never names a retry it refuses. ``rows``: the ``(turn_key, state, shown)`` of each row it
+    re-arms, ``shown`` for the turn explain shows (#2410 review F2)."""
     import sqlite3
     from . import retry_action
     from .run_supervisor import views
@@ -384,12 +382,13 @@ def fixer_retry(c, seat: str = "fixer") -> tuple[str, str, bool, tuple]:
         con.row_factory = sqlite3.Row                      # plan reads rows by name
         try:
             plan = retry_action.plan(con, c.repo, c.number, seat)
+            shown = views.newest_turn(con, c.repo, c.number, c.head, seat)
         finally:
             con.close()
     except (sqlite3.Error, OSError) as exc:
         return "", f"the run ledger cannot be read: {exc}", False, ()
     if plan["head"] == c.head and plan["rearmable"]:
-        rows = tuple(("" if fix_rescue.of_gate(row["turn_key"]) else row["turn_key"], row["state"])
+        rows = tuple((row["turn_key"], row["state"], row["turn_key"] == shown["turn_key"])
                      for row in plan["rearmable"])
         return f"`hermes dk retry --loop {c.loop['id']} --pr {c.number} --seat {seat}`", "", False, rows
     blocked = next(iter(plan["blocked"].values()), "")
