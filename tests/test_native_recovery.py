@@ -490,6 +490,25 @@ os._exit(91)
                 detach.assert_not_called()
                 self.assertTrue(workspace.image.exists())
 
+    def test_overflowing_cleanup_timestamp_is_an_invalid_record_and_never_removes_storage(self):
+        # #3231: an integer past the float range made math.isfinite raise OverflowError
+        # instead of the invalid-timestamp path, aborting recovery for the workspace.
+        for field in ('created_at', 'pending_since', 'last_cleanup_at'):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                self.fixture(root)
+                journal = root / native_recovery.JOURNAL
+                record = json.loads(journal.read_text())
+                record[field] = 10**400
+                journal.write_text(json.dumps(record))
+                with native_recovery.Record(root) as receipt:
+                    with self.assertRaisesRegex(native_recovery.RecoveryError, 'invalid ownership record'):
+                        receipt.read()
+                with mock.patch.object(native_storage.Workspace, '_detach_owned') as detach:
+                    self.assertEqual(native_recovery.recover(root)['status'], 'retained')
+                detach.assert_not_called()
+                self.assertTrue((root / 'turn.dmg').exists())
+
     def test_arming_is_durable_before_launch_and_cannot_be_repeated(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

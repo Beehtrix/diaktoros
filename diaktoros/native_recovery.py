@@ -138,9 +138,17 @@ class Record:
                     record['state'] not in (*PREPARATION_STATES, 'armed', 'running', 'drained', 'disposed')):
                 raise ValueError('invalid ownership record')
             for field in ('created_at', 'pending_since', 'last_cleanup_at'):
-                if field in record and (type(record[field]) not in (int, float) or
-                                        not math.isfinite(record[field]) or record[field] < 0):
-                    raise ValueError('invalid cleanup timestamp')
+                if field in record:
+                    value = record[field]
+                    if type(value) not in (int, float):
+                        raise ValueError('invalid cleanup timestamp')
+                    try:
+                        finite = math.isfinite(value)
+                    except OverflowError:
+                        # An integer past the float range is unreadable, not a reader error.
+                        finite = False
+                    if not finite or value < 0:
+                        raise ValueError('invalid cleanup timestamp')
             if 'cleanup_pending' in record and type(record['cleanup_pending']) is not bool:
                 raise ValueError('invalid pending cleanup flag')
             if 'eventual_cleanup' in record and type(record['eventual_cleanup']) is not bool:
