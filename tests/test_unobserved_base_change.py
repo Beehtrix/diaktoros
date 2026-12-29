@@ -19,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 import test_fresh_review_after_retarget as retarget  # noqa: E402
-from diaktoros import bounce, config, state as state_mod, transition  # noqa: E402
+from diaktoros import bounce, config, gh, merge_check, state as state_mod, transition  # noqa: E402
 from diaktoros.gate import failures as gate_failures  # noqa: E402
 
 C, PUSHED = retarget.C, "d" * 40
@@ -69,6 +69,32 @@ class UnobservedBaseChange(unittest.TestCase):
         self.fix.receipt(30, "APPROVED")
         self.edited()                                                   # a late redelivery
         self.assertEqual((counted(), len(self.fix.enqueued)), ([30], 1))
+
+    def test_a_check_that_passed_before_the_move_is_taken_back(self):
+        # Its success is on GitHub until something writes over it, and the sweep that would may be
+        # long in coming. The gate does, whether or not it can then read the PR.
+        self.fix.loop["merge_check"] = "on"
+        st, posted = self.fix.st, []
+
+        def api(_loop, path, method="GET", body=None, login=None):
+            posted.append((path.rpartition("/")[2], body["state"]))
+            return {"context": merge_check.NAME}
+
+        def passed():
+            st.kv_set(st.dir / merge_check.FILE, {"184": {
+                "head": C, "state": "success", "run_id": 5}})
+        with mock.patch.object(gh, "api", api):
+            passed()
+            self.edited({"title": {"from": "old"}})
+            self.assertEqual(posted, [], "a title says nothing of the base")
+            with mock.patch.object(self.fix, "live", return_value=None):
+                self.edited()
+            self.assertEqual((posted, self.hold()), ([(C, "pending")], None))
+            self.assertIn("fresh review enqueued", self.edited())       # run again, before a sweep
+            self.assertEqual(merge_check.posted_state(st, 184, C), "pending")
+            passed()                                                    # reviewed since
+            self.edited()                                               # a late redelivery
+            self.assertEqual(posted, [(C, "pending")])
 
     def test_ledger_reads_that_fail_do_not_lose_the_event(self):
         with mock.patch.object(bounce, "open_at", return_value=None), \

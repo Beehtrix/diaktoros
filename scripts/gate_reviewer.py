@@ -246,16 +246,21 @@ def on_edited(payload: dict, loop: dict, st, pr: dict) -> None:
     A base edit is only a hint to re-read the live PR. A stacked child now on trunk at the same
     head starts a fresh review situation: the transition's one isolated reviewer turn,
     deduplicated by its turn key against redeliveries and the sweep. The event itself names the
-    base it left, for a PR no sweep saw there (#3630), while the PR is still at its head."""
-    number = gate.number_of(payload, pr)
+    base it left, for a PR no sweep saw there (#3630), while the PR is still at its head. A merge
+    check that passed there is taken back first: the read may fail, and the next sweep is later."""
+    number, seen = gate.number_of(payload, pr), gate.head_of(pr)
+    left = (((payload.get("changes") or {}).get("base") or {}).get("ref") or {}).get("from")
+    if (left and (pr.get("base") or {}).get("ref") == loop["base"]
+            and (st.transition_get(number) or {}).get("head") != seen):     # not a redelivery
+        merge_check.mark_pending(loop, st, number, seen, f"moved here from {left}",
+                                 over=merge_check.SUCCESS)
     live = gh.pr(loop, number)
     if (isinstance(live, dict) and live.get("number") == number and
             live.get("state") == "open" and
             (live.get("base") or {}).get("ref") == loop["base"]):
         head = (live.get("head") or {}).get("sha")
-        left = (((payload.get("changes") or {}).get("base") or {}).get("ref") or {}).get("from")
         if transition.record(loop, st, number, head, loop["base"],
-                             left=left if gate.head_of(pr) == head else None):
+                             left=left if seen == head else None):
             status, detail = transition.start_fresh_review(loop, st, number, live=live)
             log(f"#{number} retarget: fresh review {status} ({detail})")
             silence(f"base retarget: fresh review {status} — {detail}")
