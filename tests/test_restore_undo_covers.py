@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import errno
 import json
 import os
 import sqlite3
@@ -597,6 +598,28 @@ class WrittenMeanwhile(Fixture):
             con.execute("INSERT INTO late VALUES (1)")
             con.commit()
         self.assertEqual(self.litter(), [])
+
+    def test_a_ledger_whose_header_cannot_be_written_back_is_named_and_the_rest_put_back(self):
+        backup.create(self.archive)
+        runtime = self.home / "diaktoros-runtime.json"
+        runtime.write_text("LIVE")
+        real, opened = Path.open, []
+
+        def full(path, mode="r", *a, **kw):
+            if mode == "r+b":
+                opened.append(path)
+                if opened.count(path) > 1:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+            return real(path, mode, *a, **kw)
+        with mock.patch.object(Path, "open", full), tb.swap_fails_once(self.db, []):
+            code, text = self.restore()
+        self.assertEqual((code, runtime.read_text()), (2, "LIVE"), text)
+        self.assertIn(f"could not be undone for: {self.db} (", text)
+        self.assertIn("No space left on device; its header is blank now, and the newest pre-restore "
+                      f"backup in {backup.backups_dir()} holds its rows; the original is at "
+                      f"{opened[0]})", text)
+        self.assertEqual(len(self.undo_archives()), 1)
+        self.assertTrue(opened[0].exists())
 
     def test_a_ledger_in_use_and_not_written_is_restored_and_undone(self):
         """Its ``-wal`` alone does not refuse the restore: the undo backup holds those rows. Nor

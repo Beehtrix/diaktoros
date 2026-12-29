@@ -61,6 +61,20 @@ def blank_ledger(asides: list, blanked: dict) -> None:
             file.write(bytes(len(blanked[aside])))
 
 
+def _unblank(asides: list, blanked: dict) -> str:
+    """Write back what ``blank_ledger`` kept, or say why that failed: a ledger whose header is
+    still blank is not put back."""
+    try:
+        for aside in filter(blanked.get, asides):
+            with aside.open("r+b") as file:
+                file.write(blanked[aside])
+    except OSError as exc:
+        from . import backup  # noqa: PLC0415 - it imports this module
+        return (f"{exc}; its header is blank now, and the newest pre-restore backup in "
+                f"{backup.backups_dir()} holds its rows")
+    return ""
+
+
 def _take_out(tmp: pathlib.Path, target: pathlib.Path, made: tuple | None,
               sides: list[str]) -> bool:
     """Remove the restored file from ``target``, with a ledger's ``sides`` made since: True when
@@ -93,9 +107,6 @@ def roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]],
     so do a ledger's sidecars. Returns what could not be put back, as text; a file that could go
     nowhere is named there with where it is kept, and taken off ``staged``, whose files the caller
     removes."""
-    for aside, header in (blanked or {}).items():
-        with aside.open("r+b") as file:
-            file.write(header)
     left, groups, at = [], [], 0
     for entry in staged[:]:
         size = 4 if entry[2] else 1            # a target, and a ledger's three sidecars
@@ -104,8 +115,9 @@ def roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]],
     for entry, moved in reversed([group for group in groups if group[1]]):
         tmp, target, _ = entry
         sides = [str(path)[len(str(target)):] for path, _ in moved[1:]]
+        why = _unblank([aside for _, aside in moved], blanked or {})
         try:
-            why = "" if _take_out(tmp, target, made[tmp], sides) else FOREIGN
+            why = why or ("" if _take_out(tmp, target, made[tmp], sides) else FOREIGN)
         except OSError as exc:
             staged.remove(entry)
             kept = [f"{tmp}{suffix}" for suffix in ("", *sides) if os.path.lexists(f"{tmp}{suffix}")]
