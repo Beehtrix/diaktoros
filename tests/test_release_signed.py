@@ -8,12 +8,13 @@ import json
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
 import test_setup as ts  # noqa: E402  (its Setup fixture, borrowed below, not re-run)
 from release_fixture import REPO, TAG, History  # noqa: E402
-from diaktoros import config, release_notes, release_notes_numbers, release_notes_text  # noqa: E402
+from diaktoros import config, release_notes, release_notes_numbers, release_notes_signed, release_notes_text  # noqa: E402
 from diaktoros.config import lists  # noqa: E402
 from diaktoros.release_notes_signed import signer  # noqa: E402
 
@@ -123,6 +124,35 @@ class Signature(unittest.TestCase):
                       "<b><!-- a\nb --> c</b>", f"{FENCE}\n<!-- a\n{FENCE}", "    <!-- a"):
             with self.subTest(above):
                 self.assertEqual(signer(f"\u2014 Wren\n\n{above}\n\n\u2014 Robin", NAMES), "Robin")
+
+    def test_a_comment_on_its_line_does_not_hide_a_signature(self):
+        # #3828: only a description with another, plain signature was read past its raw lines.
+        for body in ("\u2014 Robin <!-- x -->", "\u2014 <!-- x --> Robin", "Text.\n\n\u2014 Robin <!-- tool -->",
+                     "\u2014 Robin <!-- a\nb -->"):
+            with self.subTest(body):
+                self.assertEqual(signer(body, NAMES), "Robin")
+
+    def test_a_comment_inside_a_quotes_paragraph_does_not_end_it(self):
+        # #3829. A comment that is a block of its own does end it.
+        for quote, name in (("> q <!-- a\nb -->", None), ("> q <!-- a\nb\nc -->", None),
+                            ("> q\n<!-- a -->", "Robin"), ("> q\n<!-- a\nb -->", "Robin")):
+            for above in ("", "\u2014 Wren\n\n"):
+                with self.subTest(quote, above=above):
+                    self.assertEqual(signer(f"{above}{quote}\n\u2014 Robin", NAMES), name)
+        # A block that starts below the comment does (F2 of the review of #3830), unlike what only looks like one.
+        for line, name in (("# A heading", "Robin"), ("---", "Robin"), ("- an item", "Robin"), ("1. one", "Robin"),
+                           ("2. two", None), ("    # text", None), ("#text", None), ("--> # text", None)):
+            with self.subTest(line):
+                self.assertEqual(signer(f"> q <!-- a\nb -->\n{line}\n\u2014 Robin", NAMES), name)
+        # Nor does a code block above it close the one that a signature may be in.
+        self.assertIsNone(signer(f"- {FENCE}\n<b>\n  <!-- a -->\n- {FENCE}\n\u2014 Robin", NAMES))
+        # Read once, however many signatures the quote holds (review of #3830, F1).
+        counts = []
+        with mock.patch.object(release_notes_signed, "unfenced", wraps=release_notes_signed.unfenced) as parse:
+            for many in (1, 300):
+                self.assertIsNone(signer("> q\n" + "\u2014 Robin\n" * many, NAMES))
+                counts.append(parse.call_count)
+        self.assertEqual(counts[1], 2 * counts[0])
 
     def test_an_earlier_signature_stands_in_for_one_in_doubt_only_if_it_is_the_same(self):
         # #3788: GitHub shows both names of the first, so the first of them did not sign last.

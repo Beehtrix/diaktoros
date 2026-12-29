@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 
-from .md_fences import RAW, TAG, unfenced
+from .md_fences import BREAK, ITEM, RAW, TAG, indent, interrupts, unfenced
 from .release_notes_bare import _LINE_END, _QUOTE, _closes
 
 _SIGNED = re.compile(r" {0,3}(?:\u2014|--)[ \t]*(\S(?:.*\S)?)[ \t]*")
@@ -42,11 +42,9 @@ def signer(body: str, names) -> str | None:
     """The one of ``names``, as listed, that signed ``body``, ignoring case; else None."""
     listed = {name.casefold(): name for name in names or ()}
     raw = _LINE_END.split(body) if listed else []
-    if not any(_named(line, listed) for line in raw):
-        return None
     shown = unfenced(raw)
     seen, held, hidden = _html(raw, shown)
-    last = None
+    quoted, last = _quoted(shown, unfenced(raw, blocks=True)), None
     for at in range(len(raw) - 1, -1, -1):
         sure = _named(shown[at], listed)
         name = sure or _named(seen[at], listed)
@@ -55,7 +53,7 @@ def signer(body: str, names) -> str | None:
         last = last or name
         if name != last:
             return None
-        if sure and at < held and not _quoted(shown[:at]):
+        if sure and at < held and not quoted[at] and _closes(_above(shown, at)):
             return name
     return None
 
@@ -106,10 +104,21 @@ def _uncommented(token) -> str:
     return "\n" * text.count("\n") if text.startswith("<!--") else text
 
 
-def _quoted(shown: list) -> bool:
-    """Whether the paragraph that a line goes on from has a block quote, or a code span that the line
-    may be in."""
-    start = len(shown)
+def _quoted(shown: list, blocks: list) -> list:
+    """For each line, whether the paragraph that it goes on from has a block quote. A comment inside a
+    paragraph does not end it, though its lines are blank in ``shown`` (#3829); a heading, a break or a
+    list item does."""
+    quoted = [False]
+    for line, block in zip(shown, blocks, strict=True):
+        ends = not (line + block).strip() or indent(block) < 4 and (
+            BREAK.match(block) or (item := ITEM.match(block)) and interrupts(item, 0, [], []))
+        quoted.append(bool(_QUOTE.match(line) or quoted[-1] and not ends))
+    return quoted
+
+
+def _above(shown: list, at: int) -> str:
+    """The paragraph that line ``at`` goes on from, in which a code span may be open."""
+    start = at
     while start and shown[start - 1].strip():
         start -= 1
-    return any(map(_QUOTE.match, shown[start:])) or not _closes("\n".join(shown[start:]))
+    return "\n".join(shown[start:at])
