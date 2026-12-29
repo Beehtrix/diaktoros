@@ -141,13 +141,11 @@ class Through(unittest.TestCase):
                    {"type": "input_audio", "input_audio": {"url": AWAY}},
                    {"type": "input_audio", "input_audio": {"data": "UklG", "url": AWAY}}, {"type": ["image_url"]}, 7],
             RESPONSES: [{"type": "input_image", "image_url": AWAY}, {"type": "input_image", "file_id": "f"},
-                        {"type": "input_image", "image_url": DATA, "file_id": "f"},
-                        {"type": "input_file", "file_url": AWAY}, {"type": "input_file", "file_data": DATA, "file_url": AWAY}],
+                        {"type": "input_file", "file_url": AWAY}],
             MESSAGES: [{"type": "image", "source": {"type": "url", "url": AWAY}}, {"type": "image", "source": AWAY},
+                       {"type": "image", "source": {"url": DATA}},
                        {"type": "document", "source": {"type": "url", "url": AWAY}},
                        {"type": "document", "source": {"type": "file", "file_id": "f"}},
-                       {"type": "document", "source": {"type": "content", "content": [
-                           {"type": "image", "source": {"type": "url", "url": AWAY}}]}},
                        {"type": "container_upload", "file_id": "f"}, {"type": "mcp_tool_use", "input": {}}]}
         for mode, parts in away.items():
             text = "input_text" if mode == RESPONSES else "text"
@@ -169,13 +167,68 @@ class Through(unittest.TestCase):
         asked = {"model": "m", "max_tokens": 9, "messages": [{"role": "user", "content": whole}]}
         self.assertEqual(self.sent(MESSAGES, asked)[0], [asked])
 
+    def test_a_message_says_only_what_is_named_for_its_kind(self):          # #3801 F1
+        call = {"type": "function_call", "call_id": "c", "name": "n", "arguments": "{}"}
+        said = {"role": "assistant", "content": "a"}
+        image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBO"}}
+        for mode, item, extra in (
+                (CHAT, said, {"audio": {"id": "audio_of_another_turn"}, "file_ids": ["f"]}),
+                (RESPONSES, call, {"id": "fc_1"}),
+                (RESPONSES, {"type": "reasoning", "encrypted_content": "abc", "summary": []}, {"id": "rs_1"}),
+                (RESPONSES, {"type": "compaction", "encrypted_content": "abc"}, {"id": "cmp_1"}),
+                (MESSAGES, said, {"container": "c"})):
+            where = "input" if mode == RESPONSES else "messages"
+            with self.subTest(mode=mode, item=item):
+                got, left, _logged = self.sent(mode, {"model": "m", where: [{**item, **extra}]})
+                self.assertEqual((got[0][where], left), ([item], [f"message field {name!r}" for name in extra]))
+        for mode, part, extra in (
+                (RESPONSES, {"type": "input_image", "image_url": DATA, "detail": "high"}, {"file_id": "f"}),
+                (RESPONSES, {"type": "input_file", "file_data": DATA, "filename": "a"}, {"file_url": AWAY}),
+                (CHAT, {"type": "text", "text": "a"}, {"file_id": "f"}),
+                (MESSAGES, image, {"url": AWAY})):
+            where = "input" if mode == RESPONSES else "messages"
+            with self.subTest(mode=mode, part=part):
+                got, left, _logged = self.sent(mode, {"model": "m", where: [
+                    {"role": "user", "content": [{**part, **extra}]}]})
+                self.assertEqual((got[0][where][0]["content"], left),
+                                 ([part], [f"message field {name!r}" for name in extra]))
+        # The file itself, and what a document holds as its own content.
+        note = {"type": "text", "text": fields.NOTE}
+        got, _left, _logged = self.sent(MESSAGES, {"model": "m", "messages": [{"role": "user", "content": [
+            {**image, "source": {**image["source"], "url": AWAY}},
+            {"type": "document", "title": "t", "source": {"type": "content", "content": [
+                {"type": "text", "text": "a", "file_id": "f"}, {"type": "image", "source": {"type": "url", "url": AWAY}}]}}]}]})
+        self.assertEqual(got[0]["messages"][0]["content"], [image, {
+            "type": "document", "title": "t", "source": {"type": "content", "content": [
+                {"type": "text", "text": "a"}, note]}}])
+
+    def test_every_field_hermes_replays_in_a_message_stays(self):
+        kept = {CHAT: [{"role": "assistant", "content": [{"type": "text", "text": "a", "cache_control": {}}],
+                        "reasoning": "r", "reasoning_content": "r", "reasoning_details": [{"type": "x", "data": "d"}],
+                        "extra_content": {"google": {"thought_signature": "s"}}, "tool_calls": [CALL]}],
+                RESPONSES: [{"type": "message", "role": "assistant", "id": "msg_1", "status": "completed",
+                             "phase": "final_answer", "content": [{"type": "output_text", "text": "a"}]},
+                            {"type": "compaction", "encrypted_content": "e"},
+                            {"type": "reasoning", "encrypted_content": "e", "summary": [{"type": "summary_text", "text": "s"}]}],
+                MESSAGES: [{"role": "assistant", "content": [
+                    {"type": "redacted_thinking", "data": "d"}, {"type": "text", "text": "a", "citations": [{"url": "u"}]},
+                    {"type": "tool_use", "id": "t", "name": "n", "input": {}, "cache_control": {}}]},
+                    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "is_error": True, "content": "x"}]}]}
+        for mode, items in kept.items():
+            with self.subTest(mode):
+                body = {"model": "m", "input" if mode == RESPONSES else "messages": items,
+                        **({"store": False} if mode == RESPONSES else {})}
+                self.assertEqual(self.sent(mode, body), ([body], [], []))
+        minimax = {**HERMES[CHAT][0], "reasoning_split": True, "vl_high_resolution_images": True}
+        self.assertEqual(self.sent(CHAT, minimax), ([minimax], [], []))
+
     def test_one_held_by_a_tools_result_or_standing_alone_is_found_too(self):
         image = {"type": "image", "source": {"type": "url", "url": AWAY}}
         for content in ([{"type": "tool_result", "tool_use_id": "t", "content": [image]}],
                         {"type": "tool_result", "tool_use_id": "t", "content": image}):
             got, _left, _logged = self.sent(MESSAGES, {"model": "m", "messages": [{"role": "user", "content": content}]})
             self.assertEqual(got[0]["messages"][0]["content"][0]["content"], [{"type": "text", "text": fields.NOTE}])
-        for item in ({"type": "item_reference", "id": "i"}, {"type": "mcp_call", "server_label": "x"},
+        for item in ({"type": "item_reference", "id": "i"}, {"id": "msg_1"}, {"type": None, "id": "msg_1"}, {"type": "mcp_call", "server_label": "x"},
                      {"type": "computer_call_output", "output": {"image_url": AWAY}}, "text", {"type": 3}):
             got, left, _logged = self.sent(RESPONSES, {"model": "m", "input": [{"role": "user", "content": "a"}, item]})
             self.assertEqual(got[0]["input"], [{"role": "user", "content": "a"}, {
@@ -190,7 +243,9 @@ class Through(unittest.TestCase):
         with Upstream(lambda h, r: send_json(h)) as up, InferenceCapability(
                 self.socket_dir(), up.url("/v1/chat/completions"), model="m", quota=9,
                 credential=StaticCredential(Credential("KEY"))) as cap:
-            for number, status in (("NaN", 400), ("-Infinity", 400), ("1e400", 400), ("0.5", 200)):
+            # Wherever they stand: in what is passed on, or in what is left out of it (#3801 F2).
+            for number, status in (("NaN", 400), ("-Infinity", 400), ("1e400", 400), ('0, "metadata": {"x": [NaN]}', 400),
+                                   ('0, "metadata": -1e400', 400), ('0, "metadata": 1e5', 200), ("0.5", 200)):
                 conn = http.client.HTTPConnection("localhost")
                 conn.sock = socket.socket(socket.AF_UNIX)
                 conn.sock.connect(str(cap.socket_path))
@@ -199,7 +254,7 @@ class Through(unittest.TestCase):
                 conn.close()
                 if status == 400:
                     self.assertEqual(cap.last_error, "proxy refused: a number that is not finite")
-            self.assertEqual((cap.used, len(up.requests)), (1, 1))
+            self.assertEqual((cap.used, [r["body"]["temperature"] for r in up.requests]), (2, [0, 0.5]))
 
     def test_the_log_names_each_thing_once_and_no_more_than_twenty(self):
         body = HERMES[CHAT][0]

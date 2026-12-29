@@ -11,12 +11,13 @@ in no list is left out, and the turn goes on without it (``clean`` says what it 
   plugins, search options, provider routing, stored prompts or responses, or remote servers.
 - **Tools**: those the client runs itself. A hosted one (``web_search``, ``mcp``,
   ``code_execution_…``) is one the provider runs.
-- **Parts of a message** (``TEXT``, ``INLINE``): text, tool calls and results, reasoning, and a
-  file or image given whole. One given by address, or by the id of a file the provider holds, is
-  replaced by a line that says so.
+- **Messages, items and their parts** (``MEMBERS``, ``INLINE``): text, tool calls and results,
+  reasoning, and a file or image given whole; and of each, what is named for its kind. One that is
+  only an address, or the id of something the provider holds, is replaced by a line that says so.
 
-Recorded from Hermes 1.1.0 on each of a seat's five wires; the generation fields of its provider
-profiles are in the lists too. Host only: the sandbox's copy of the proxy never imports this.
+From Hermes 1.1.0: recorded on each of a seat's five wires, and its own record of what every provider
+it knows is sent, whose generation fields are in the lists too. Host only: the sandbox's copy of the
+proxy never imports this.
 """
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ FIELDS = {
         'messages', 'stream_options', 'max_tokens', 'max_completion_tokens', 'n', 'best_of', 'min_p',
         'stop', 'seed', 'response_format', 'frequency_penalty', 'presence_penalty', 'verbosity',
         'reasoning_effort', 'thinking_config', 'think', 'enable_thinking', 'chat_template_kwargs',
-        'options'},
+        'options', 'reasoning_split', 'vl_high_resolution_images'},
     'codex_responses': _GENERATE | {
         'input', 'instructions', 'max_output_tokens', 'text', 'include', 'store', 'background',
         'truncation', 'context_management', 'prompt_cache_retention'},
@@ -37,15 +38,29 @@ FIELDS = {
         'context_management'}}
 CLIENT_TOOLS = {'function', 'custom'}
 CHOICES = CLIENT_TOOLS | {'auto', 'any', 'none', 'tool', 'allowed_tools'}
-# Parts and items that hold only text, or a call and its result by the client's own tools.
-TEXT = {'text', 'input_text', 'output_text', 'summary_text', 'reasoning_text', 'refusal', 'message',
-        'function_call', 'function_call_output', 'custom_tool_call', 'custom_tool_call_output',
-        'tool_use', 'tool_result', 'thinking', 'redacted_thinking', 'reasoning', 'compaction'}
+_MESSAGE = frozenset({
+    'role', 'content', 'name', 'tool_calls', 'tool_call_id', 'refusal', 'reasoning', 'reasoning_content',
+    'reasoning_details', 'extra_content', 'cache_control'})
+# What a message, item or part that holds text, or a call by the client's own tools, may say, by its
+# kind. An id is there only beside the whole of what it names: alone it is something the provider kept.
+MEMBERS = {
+    None: _MESSAGE, 'message': _MESSAGE | {'type', 'id', 'status', 'phase'},
+    **{kind: {'type', *names.split()} for kind, names in {
+        'text': 'text citations cache_control', 'input_text': 'text', 'output_text': 'text',
+        'summary_text': 'text', 'reasoning_text': 'text', 'refusal': 'refusal',
+        'thinking': 'thinking signature', 'redacted_thinking': 'data',
+        'reasoning': 'encrypted_content summary content', 'compaction': 'encrypted_content content cache_control',
+        'function_call': 'call_id name arguments', 'function_call_output': 'call_id output',
+        'custom_tool_call': 'call_id name input', 'custom_tool_call_output': 'call_id output',
+        'tool_use': 'id name input cache_control',
+        'tool_result': 'tool_use_id content is_error cache_control'}.items()}}
+HOLDS = ('content', 'output', 'summary', 'thinking')     # those that may be a list of parts
 # Parts that hold a file, and where: whole (a ``data:`` address, base64, text), or it is left out.
 INLINE = {'image_url': 'image_url', 'input_image': 'image_url', 'video_url': 'video_url',
           'input_audio': 'input_audio', 'file': 'file', 'input_file': 'file_data',
           'image': 'source', 'document': 'source'}
 LABELS = {'detail', 'filename', 'format'}       # what else such a part may say of its file
+ABOUT = LABELS | {'type', 'title', 'context', 'citations', 'cache_control'}
 NOTE = '[left out by the host: a turn has no network, and the provider would have to fetch this]'
 
 
@@ -96,63 +111,60 @@ def _tools(payload: dict, mode: str, out) -> None:
 
 
 def _item(item, mode: str, out):
-    """One message or item of the conversation, with its parts cut down."""
+    """One message or item of the conversation, cut down. One with no kind is a message, which has
+    a role: an id alone asks for an item the provider kept."""
     kind = _kind(item)
-    if kind is not None and kind not in TEXT:
-        out('item', kind)
-        return {'role': 'user', 'content': [_note(mode)]}
-    return _held(item, mode, out)
+    if kind in MEMBERS and (kind is not None or 'role' in item):
+        return _held(item, MEMBERS[kind], mode, out)
+    out('item', kind)
+    return {'role': 'user', 'content': [_note(mode)]}
 
 
-def _held(holder: dict, mode: str, out) -> dict:
-    """``holder`` with the parts it holds each whole, or replaced by the note."""
-    for name in ('content', 'output'):
-        parts = holder.get(name)
-        if isinstance(parts, dict):         # one part where a list belongs
-            parts = [parts]
-        if isinstance(parts, list):
-            holder = {**holder, name: [_part(part, mode, out) for part in parts]}
-    return holder
+def _held(holder: dict, may: set, mode: str, out) -> dict:
+    """What ``holder`` may say, with the parts it holds each whole, or replaced by the note."""
+    kept = {}
+    for name, value in holder.items():
+        if name not in may:
+            out('message field', name)
+            continue
+        if name in HOLDS and isinstance(value, dict):       # one part where a list belongs
+            value = [value]
+        if name in HOLDS and isinstance(value, list):
+            value = [_part(part, mode, out) for part in value]
+        kept[name] = value
+    return kept
 
 
 def _part(part, mode: str, out):
     if isinstance(part, str):
         return part
     kind = _kind(part)
-    if kind in TEXT:
-        return _held(part, mode, out)
-    if _whole(part):
-        return part
-    out('part', kind)
-    return _note(mode)
+    if kind is not None and kind in MEMBERS:
+        return _held(part, MEMBERS[kind], mode, out)
+    where = INLINE.get(kind)
+    file = part.get(where) if where else None
+    if where == 'source' and _kind(file) in ('base64', 'text', 'content'):
+        # A document's own content is a list of parts, each cut down as any other.
+        file = _held(file, {'type', 'media_type', 'data', 'content'}, mode, out)
+    elif not _whole(file, where):
+        out('part', kind)
+        return _note(mode)
+    return {**_held(part, {where, *ABOUT}, mode, out), where: file}
 
 
 def _note(mode: str) -> dict:
     return {'type': 'input_text' if mode == 'codex_responses' else 'text', 'text': NOTE}
 
 
-def _whole(part: dict) -> bool:
-    """Whether a part that holds a file holds all of it, with nothing for the provider to fetch."""
-    where = INLINE.get(_kind(part) or '')
-    held = part.get(where) if where else None
-    if not held or any(part.get(name) for name in ('url', 'file_url', 'file_id')):
-        return False
-    if where == 'source':
-        kind = _kind(held)
-        return kind in ('base64', 'text') or (kind == 'content' and _plain(held.get('content')))
-    if isinstance(held, str):
-        return _inline(held)
-    said = set(held) - LABELS if isinstance(held, dict) else set()
+def _whole(file, where: str | None) -> bool:
+    """Whether what a part holds as its file is all of it, with nothing for the provider to fetch."""
+    if isinstance(file, str):
+        return where not in (None, 'source') and _inline(file)
+    said = set(file) - LABELS if isinstance(file, dict) and where != 'source' else set()
     if where == 'input_audio':
-        return said == {'data'} and isinstance(held['data'], str)
-    return bool(said) and all(_inline(held[name]) for name in said)
+        return said == {'data'} and isinstance(file['data'], str)
+    return bool(said) and all(_inline(file[name]) for name in said)
 
 
 def _inline(address) -> bool:
     return isinstance(address, str) and address.lstrip()[:5].lower() == 'data:'
-
-
-def _plain(content) -> bool:
-    """A document's own content: text, or images that are whole."""
-    return isinstance(content, str) or (isinstance(content, list) and all(
-        _kind(part) == 'text' or (isinstance(part, dict) and _whole(part)) for part in content))

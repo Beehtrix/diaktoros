@@ -51,6 +51,7 @@ import hashlib
 import http.client
 import http.server
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -497,13 +498,20 @@ def last_activity(body: bytes) -> str:
         return ""
 
 
+def _finite(number: str) -> float:
+    """``NaN``, or a number too large to be one, Python reads and JSON does not have."""
+    if not math.isfinite(value := float(number)):
+        raise ProxyError('a number that is not finite')
+    return value
+
+
 def bounded_request(body: bytes, model: str, contract: Contract,
                     codex_backend: bool = False, deepseek: bool = False, note=None) -> bytes:
     """Validate one sandbox body for ``contract``; force the model and the output cap, and leave out
     what would have the provider do more than answer (``inference_fields``), saying so to ``note``."""
     from . import inference_fields      # the host's alone: the sandbox's copy has this file only
     try:
-        payload = json.loads(body)
+        payload = json.loads(body, parse_constant=_finite, parse_float=_finite)
     except (ValueError, UnicodeDecodeError) as exc:
         raise ProxyError('invalid JSON request') from exc
     if not isinstance(payload, dict):
@@ -547,10 +555,7 @@ def bounded_request(body: bytes, model: str, contract: Contract,
         # Hermes drops this for DeepSeek itself (its provider profile's unsupported_response_formats)
         # when it can see the provider; behind this proxy it can't, and the 400 ends the turn (#1789).
         del payload['response_format']
-    try:
-        return json.dumps(payload, allow_nan=False).encode('utf-8')
-    except ValueError:      # NaN, or a number too large to be one: Python reads it, JSON has none
-        raise ProxyError('a number that is not finite') from None
+    return json.dumps(payload).encode('utf-8')
 
 
 # -- the submit-now nudge (#554) ---------------------------------------------------------------
