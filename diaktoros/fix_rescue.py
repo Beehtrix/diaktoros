@@ -18,6 +18,7 @@ stays the operator's (``retry``, ``unstick``), but for one that ran out of steps
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 
 from . import gate, merge_only, run_supervisor, util
@@ -64,8 +65,12 @@ def owed(loop: dict, db, number: int, head: str, latest: dict) -> bool | None:
     if at is None:
         return False
     rows = _rows(db, loop["repo"], number, head, at - CLOCK_SLACK_S)
-    if rows is None:
+    renewed = renewed_key(loop, db, number, head, latest)
+    if rows is None or renewed is None:
         return None
+    if renewed:      # #3631: owed at this head unless its own turn is here, or any is out
+        return not any(row_head == head and (key == renewed or state in run_supervisor.NOT_ENDED)
+                       for row_head, state, _error, key in rows)
     for row_head, state, error, key in rows:
         if key:
             # Another key's turn answers no verdict, but one out at this head is the fixer's
@@ -84,36 +89,42 @@ def owed(loop: dict, db, number: int, head: str, latest: dict) -> bool | None:
 RENEWED_KEY = "verdict:"      # and the GitHub review id of the change request the turn answers
 
 
-def renewed_key(loop: dict, db, number: int, head: str, review: dict) -> str:
-    """The turn key for a change request made at a head whose fix turn has already answered an
-    earlier one there without a push, a dispute (#3631). Under the gate's own key (``""``) the
-    ledger would answer ``duplicate succeeded`` and nobody would answer this verdict. ``""`` when
-    that turn did not succeed, or does not name another review as the one it answered
-    (``runs.verdict_id``). A renewed turn still out reads the newest verdict at its launch, so its
-    key is this verdict's too."""
+def of_gate(key: object) -> bool:
+    """Whether a fixer row is a verdict's own turn, queued under the gate's key or a renewed one:
+    not its retry (``fix_retry``), nor a CI fix, a conflict, a ruled round or a bounce."""
+    return not key or str(key).startswith(RENEWED_KEY)
+
+
+def renewed_key(loop: dict, db, number: int, head: str, review: dict) -> str | None:
+    """The turn key of the change request ``review``'s fix turn at ``head``: ``""``, the gate's own,
+    but for one made after a fix turn here answered an earlier one without a push, a dispute
+    (#3631): under ``""`` the ledger would answer ``duplicate succeeded`` and nobody would answer
+    this one. A renewed turn still out reads the newest verdict at its launch, so its key is this
+    one's too. None when the ledger is there and cannot be read: not known, so not decided."""
+    rid = review.get("id")
     try:
         con = views.read_only_connect(db)
         if con is None:
-            return ""
+            return None if os.path.lexists(db) else ""
         try:
             rows = con.execute(
                 "SELECT COALESCE(turn_key, ''), state, verdict_id FROM runs WHERE repo=? AND pr=? "
-                "AND head=? AND seat='fixer' AND (COALESCE(turn_key, '')='' OR turn_key LIKE ?) "
-                "ORDER BY created", (loop["repo"], number, head, RENEWED_KEY + "%")).fetchall()
+                "AND head=? AND seat='fixer' ORDER BY created",
+                (loop["repo"], number, head)).fetchall()
         finally:
             con.close()
     except (sqlite3.Error, OSError):
-        return ""
-    first = next((row for row in rows if not row[0]), None)
-    if first is None or first[1] != "succeeded" or first[2] in (None, review.get("id")):
-        return ""
+        return None
     for key, state, answered in rows:
-        if key and (state in run_supervisor.NOT_ENDED or answered == review["id"]):
+        if of_gate(key) and (answered == rid or (key and state in run_supervisor.NOT_ENDED)):
             return key
-    return f"{RENEWED_KEY}{review['id']}"
+    renewed = any(state == "succeeded" and answered not in (None, rid)
+                  for _key, state, answered in rows)
+    return f"{RENEWED_KEY}{rid}" if renewed and type(rid) is int else ""
 
 
-def queue(loop: dict, number: int, head: str) -> str:
-    """Queue the owed fix turn at ``head`` under the gate's own key: the ledger's outcome
-    (``gate.SCHEDULED_OUTCOMES`` when it scheduled one). Raises as ``enqueue_isolated`` does."""
-    return gate.enqueue_isolated(loop, "fixer", number, head)
+def queue(loop: dict, number: int, head: str, turn_key: str = "") -> str:
+    """Queue the owed fix turn at ``head`` under the key the gate would use (``renewed_key``): the
+    ledger's outcome (``gate.SCHEDULED_OUTCOMES`` when it scheduled one). Raises as
+    ``enqueue_isolated`` does."""
+    return gate.enqueue_isolated(loop, "fixer", number, head, turn_key=turn_key)

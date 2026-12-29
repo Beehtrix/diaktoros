@@ -100,7 +100,7 @@ def settle(turn) -> None:
     if row is None or row['seat'] != 'fixer':
         return
     key = row['turn_key']
-    reran = not key and bool(dict(row).get('reran'))
+    reran = fix_rescue.of_gate(key) and bool(dict(row).get('reran'))
     if (is_retry(key) or reran) and int(turn.observed.get('answered') or 0) > 0:
         turn.retry, turn.paced_until = False, None
 
@@ -123,12 +123,11 @@ def owed(loop: dict, db, number: int, head: str, latest: dict) -> str | None:
             rows = con.execute("SELECT id, state, error, COALESCE(turn_key, '') AS turn_key, "
                                "nudged, verdict_id, reran FROM runs WHERE repo=? AND pr=? AND head=? "
                                "AND seat='fixer'", (loop['repo'], number, head)).fetchall()
-            if any(is_retry(r['turn_key']) or r['state'] in run_supervisor.NOT_ENDED
-                   for r in rows):
-                return ''
-            first = next((r for r in rows if not r['turn_key']), None)
-            if (first is None or first['verdict_id'] != review or not retryable(first)
-                    or not writeless(con, first)):
+            first = next((r for r in rows if fix_rescue.of_gate(r['turn_key'])
+                          and r['verdict_id'] == review), None)
+            if (first is None or not retryable(first) or not writeless(con, first)
+                    or any(r['state'] in run_supervisor.NOT_ENDED or r['turn_key'] == key(latest)
+                           or (is_retry(r['turn_key']) and not first['turn_key']) for r in rows)):
                 return ''
             return first['id']
         finally:
@@ -198,16 +197,16 @@ def failed_tail(con, run_id: str, loop: dict) -> str:
     from . import config
     run = con.execute("SELECT id, pr, seat, state, error, COALESCE(turn_key, '') AS turn_key, "
                       "nudged, reran FROM runs WHERE id=?", (run_id,)).fetchone()
-    if (run is None or run['seat'] != 'fixer' or (run['turn_key'] and not is_retry(run['turn_key']))
+    if (run is None or run['seat'] != 'fixer' or not (fix_rescue.of_gate(run['turn_key']) or is_retry(run['turn_key']))
             or not writeless(con, run)):
         return ''
     unstick = f"`hermes dk unstick --loop {loop['id']} --pr {run['pr']}`"
-    if not run['turn_key'] and retryable(run) and config.sweep_ingress(loop):
+    if fix_rescue.of_gate(run['turn_key']) and retryable(run) and config.sweep_ingress(loop):
         return (" — it ran out of steps and pushed nothing. While the change request stands and "
                 "the fixer's daily cap has room, the sweep hands it to the fixer's gate once "
                 "more for one retry at this head, which sees any note this turn left; if none "
                 f"runs, or it ends the same way, {unstick} re-arms the fix turn")
-    if not run['turn_key'] and retryable(run):
+    if fix_rescue.of_gate(run['turn_key']) and retryable(run):
         return (" — it ran out of steps and pushed nothing. While the change request stands and "
                 "the fixer's daily cap has room, the sweep queues one retry at this head, which "
                 f"sees any note this turn left; if none runs, or it ends the same way, {unstick} "

@@ -12,13 +12,17 @@ import contextlib
 import io
 import json
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_fix_rescue as rescue  # noqa: E402
+import test_fix_retry as retried  # noqa: E402
 import test_fixer_gating as fg  # noqa: E402
-from diaktoros import config, gate, run_supervisor  # noqa: E402
+from diaktoros import (config, explain_next, fix_rescue, fix_retry, gate,  # noqa: E402
+                       run_supervisor)
 from diaktoros.state import ledger  # noqa: E402
 from scripts import gate_fixer  # noqa: E402
 
@@ -114,6 +118,78 @@ class SecondVerdictAtOneHead(fg.Base):
              mock.patch.object(gate.gh, "reviews", return_value=[fg.verdict(1), latest]):
             claimed = sup._claim()
         self.assertIsNotNone(claimed)
+
+    def test_a_ledger_that_cannot_be_read_leaves_the_verdict_for_later(self):
+        self.verdict(1)
+        self.set_first(state="succeeded", verdict_id=1)
+        for unread in ({"side_effect": OSError("locked")}, {"return_value": None}):
+            with mock.patch.object(fix_rescue.views, "read_only_connect", **unread), \
+                    mock.patch.object(gate, "block_pr_agent") as queued:
+                self.verdict(2, fg.verdict(1))
+            queued.assert_not_called()
+        self.verdict(2, fg.verdict(1))
+        self.assertEqual([r[1] for r in self.rows()], ["", "verdict:2"])
+
+
+class TheRenewedTurnIsAVerdictsTurn(retried.Ledger):
+    """The sweep, the one retry, the notice, ``unstick`` and ``explain`` know it as such."""
+
+    sweep = rescue.SweepQueuesIt.sweep
+    arm = rescue.SweepQueuesIt.arm
+    unstick = rescue.Unstick.unstick
+    notice = retried.Notice.notice
+    RENEWED = {**fg.verdict(6), "submitted_at": NOW_ISO}
+    BOTH = [fg.verdict(5), RENEWED]
+
+    def setUp(self):
+        super().setUp()
+        self.kicks, self.moved, self.queued, self.keys = [], None, [], []
+        self.set(self.turn("succeeded", head=fg.HEAD), verdict_id=5)       # a dispute of 5
+
+    def swept(self):
+        def enqueue(_loop, _seat, _number, head, *, turn_key=""):
+            self.keys.append(turn_key)
+            self.last = self.turn("pending", head=head, key=turn_key)
+            return "enqueued"
+        with mock.patch.object(gate, "enqueue_isolated", side_effect=enqueue):
+            self.sweep(self.BOTH)
+        return self.keys
+
+    def test_the_sweep_queues_one_whose_webhook_queued_none(self):
+        self.arm()
+        self.assertEqual(self.swept(), ["verdict:6"])
+        self.assertEqual(self.swept(), ["verdict:6"], "it is out")
+        self.set(self.last, state="succeeded", verdict_id=6)
+        self.assertEqual(self.swept(), ["verdict:6"], "it answered")
+
+    def test_one_that_ran_out_of_steps_gets_its_one_retry_and_then_unstick(self):
+        self.turn("succeeded", head=fg.HEAD, key="nudged:5")               # 5's own retry
+        renewed = self.ran_out(verdict=6, key="verdict:6")
+        self.assertIn("the sweep queues one retry at this head", self.notice(renewed))
+        self.arm()
+        self.assertEqual(self.swept(), ["nudged:6"])
+        self.set(self.last, state="failed", error=retried.WRITELESS, nudged=2, verdict_id=6)
+        self.assertEqual(self.swept(), ["nudged:6"], "once")
+        self.assertIn(retried.Notice.UNSTICK, self.notice(self.last))
+        out = self.unstick(self.BOTH)
+        self.assertEqual((out["code"], self.state(renewed)), (0, "pending"), out["lines"])
+
+    def test_unstick_queues_one_whose_webhook_queued_none(self):
+        with mock.patch.object(rescue.unstick, "_take", wraps=rescue.unstick._take) as take:
+            out = self.unstick(self.BOTH)
+        self.assertEqual((out["code"], take.call_args.args[-2:]),
+                         (0, (rescue.unstick.FIX, "verdict:6")))
+
+    def test_its_re_run_is_its_last_and_explain_reads_it_for_a_redelivery(self):
+        row = {"seat": "fixer", "turn_key": "verdict:6", "reran": 1}
+        turn = types.SimpleNamespace(row=row, observed={"answered": 1}, retry=True, paced_until=9)
+        fix_retry.settle(turn)
+        self.assertEqual((turn.retry, turn.paced_until), (False, None))
+        self.ran_out(verdict=6, key="verdict:6")
+        seen = types.SimpleNamespace(loop=self.loop, repo=fg.REPO, number=7, head=fg.HEAD,
+                                     latest=self.RENEWED)
+        self.assertEqual(explain_next.redelivery_outcome(seen), ("rearmed", "failed", ""))
+        self.assertEqual(explain_next.turn_name("verdict:6"), "the verdict turn")
 
 
 if __name__ == "__main__":
