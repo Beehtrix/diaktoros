@@ -440,6 +440,12 @@ def _owner_note(loop: dict, failure: dict) -> str:
             f"was moved aside or the entry dropped; the watchdog reports this read itself)")
 
 
+def blocks_prs(entry: dict) -> bool:
+    """Whether an open gate failure may hold a PR. Triage's gate only takes issue events, so its
+    failure is shown but holds none (#3628): nothing re-drives it, so it would hold every PR."""
+    return entry.get("gate") != "gate_triage"
+
+
 def gate_failure_line(entry: dict) -> str:
     if entry.get("kind") == gate_failures.CORRUPT:
         if entry.get("corrupt_copy"):
@@ -531,8 +537,9 @@ def _read(c) -> None:
     c.request_pending = review_kick.already_requested(c.loop, c.pr)
     c.blockers: list[str] = []
     # A gate that crashed, overran or silenced after a failed read (#75) is not a decision.
-    c.gate_failed = [gate_failure_line(entry) for entry in gate_failures.open_for(c.loop, c.number)]
-    c.blockers.extend(c.gate_failed)
+    failed = gate_failures.open_for(c.loop, c.number)
+    c.gate_failed = [gate_failure_line(entry) for entry in failed]
+    c.blockers.extend(gate_failure_line(entry) for entry in failed if blocks_prs(entry))
 
 
 def _head_verdicts(c) -> None:

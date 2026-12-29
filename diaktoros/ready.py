@@ -158,7 +158,7 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
 
     try:
         for entry in gate_failures.open_for(loop, number):
-            if entry.get("gate") != "gate_triage":       # about an issue: holds no PR (#3628)
+            if explain.blocks_prs(entry):
                 add(FAILURE, "open gate failure: " + explain.gate_failure_line(entry)[:200])
     except Exception as exc:
         add(PENDING, f"gate-failure ledger unreadable: {type(exc).__name__}")
