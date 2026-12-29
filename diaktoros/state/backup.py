@@ -465,7 +465,9 @@ def create(out: pathlib.Path | None = None, keep: int = DEFAULT_KEEP,
     A listed file that is gone by the time it is read is left out and named in ``skipped``
     (#1694), unless its path is in ``must_read``: then the backup fails with ``BackupError``.
     ``restore``'s undo snapshot passes every path it is about to write, so a file removed (and
-    perhaps recreated) while the snapshot reads it is never overwritten without being in it."""
+    perhaps recreated) while the snapshot reads it is never overwritten without being in it. The
+    snapshot also takes the kept state among them of a loop no config names any more, and fails
+    if one of them exists that it does not hold (``restore_checks``, #3535)."""
     check_keep(keep)
     from .backup_pause import held_off  # noqa: PLC0415 - imports backup
     with held_off(held):         # no migrate or restore starts until the archive is whole (#2322)
@@ -493,9 +495,11 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
            must_read: frozenset[str]) -> tuple[int, pathlib.Path]:
     """``create``'s archive, written and chmodded under its lock; ``(fd, path)``, the lock
     still held on ``fd``. On failure the archive is removed and ``fd`` closed."""
+    from . import restore_checks  # noqa: PLC0415 - imports the gates
     with _loops_at_rest():
         loops = config.all_loops()
         files, skipped = _listed_files(loops)
+        files += [(path, path, "file") for path in restore_checks.kept_state(must_read, files)]
         manifest = _manifest(loops, skipped, half_moved)
     ledger = run_supervisor.production_ledger()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -512,6 +516,10 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
                 _snapshot_ledger(ledger, snap)
                 files.append((ledger, snap, "ledger"))
             _add_files(tar, files, manifest, must_read)
+            if left := restore_checks.uncovered(must_read, manifest):
+                raise BackupError(f"it would not hold {len(left)} file(s) the restore overwrites, "
+                                  "which are not this plugin's to back up; move them aside: "
+                                  + ", ".join(left[:5]) + (" ..." if len(left) > 5 else ""))
             raw = json.dumps(manifest, indent=1).encode()
             info = tarfile.TarInfo(MANIFEST)
             info.size, info.mtime, info.mode = len(raw), int(time.time()), 0o600

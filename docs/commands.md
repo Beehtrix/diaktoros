@@ -2095,7 +2095,10 @@ backup cannot be taken (for example a live loop file that does not load), the re
 refused and nothing is written. Unlike a plain `backup`, that backup does not skip a file the
 restore is about to overwrite that is removed while it is read: it fails, and the restore is
 refused, so a file recreated in that window is never overwritten without a copy. The
-file is matched however the archive spells its path (`/./`, repeated slashes). A
+file is matched however the archive spells its path (`/./`, repeated slashes). It also takes the
+state files the restore overwrites of a loop that has no loop file now (`uninstall` keeps a loop's
+state). If the restore would overwrite anything else that backup does not hold, such as a file in a
+custom `state_dir` no loop uses now, the restore is refused and names it: move it aside first. A
 restore onto an install with nothing to overwrite takes no such
 backup. The files are then put back all or none: every member is first written to a temp file
 beside its target, and only when all of them are written are they swapped in; if a swap fails,

@@ -1,0 +1,148 @@
+"""#3535: the undo backup of a restore holds every file the restore overwrites, or nothing is written.
+
+The undo backup lists the state of the loops configured now, and the archive decides what is
+written. A loop removed by ``uninstall`` keeps its state directory, so a restore that brought the
+loop back replaced its state with no copy in the undo archive it printed.
+Uses the ``test_backup`` fixture: a real temporary home, ledger, state files and route registry.
+"""
+from __future__ import annotations
+
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
+import sys
+from pathlib import Path
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_backup as tb  # noqa: E402
+from diaktoros import cli, config  # noqa: E402
+from diaktoros.state import backup, migrate  # noqa: E402
+
+SAVED, LIVE = '{"owner/one#7": {"head": "abc"}}', '{"newer": true}'
+
+
+class UndoCovers(tb.Base):
+    def setUp(self):
+        super().setUp()
+        self.home = self.root / "home"
+        self.config = config.config_dir() / "one.json"
+        self.queue = self.state / "queue.json"
+        self.archive = self.root / "b.tar.gz"
+
+    def restore(self, archive=None, **kw) -> tuple[int, str]:
+        return self.run_cmd(cli.cmd_restore, file=str(archive or self.archive), dry_run=False,
+                            force=True, **kw)
+
+    def undo_archives(self) -> list[Path]:
+        return sorted(backup.backups_dir().glob("diaktoros-pre-restore-*"))
+
+    def install(self) -> dict[str, bytes]:
+        """Every file of the live install but the lock files, by path."""
+        return {str(p): p.read_bytes() for top in (self.home, config.config_dir())
+                for p in sorted(top.rglob("*")) if p.is_file() and p.suffix != ".lock"}
+
+    def assert_undoable(self, queue: Path) -> None:
+        """The restore goes ahead, and restoring the undo archive brings the replaced file back."""
+        code, text = self.restore()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(queue.read_text(), SAVED)
+        [undo] = self.undo_archives()
+        self.assertIn(str(queue), {f["path"] for f in backup.read_manifest(undo)["files"]})
+        code, text = self.restore(undo)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(queue.read_text(), LIVE)
+
+    def assert_refused_untouched(self, named: Path, **kw) -> None:
+        before = self.install()
+        code, text = self.restore(**kw)
+        self.assertEqual(code, 2, text)
+        self.assertIn("it would not hold 1 file(s) the restore overwrites", text)
+        self.assertIn(f"move them aside: {named})", text)
+        self.assertIn("nothing was written", text)
+        self.assertEqual(self.install(), before)
+        self.assertEqual(self.undo_archives(), [])
+        self.assertIsNone(migrate.migrating())
+
+    def test_the_kept_state_of_a_removed_loop_is_in_the_undo_archive(self):
+        backup.create(self.archive)
+        self.queue.write_text(LIVE)
+        self.config.unlink()                     # what ``uninstall`` does; it keeps the state
+        self.assert_undoable(self.queue)
+
+    def test_the_old_state_of_a_loop_that_moved_its_state_dir_is_in_the_undo_archive(self):
+        backup.create(self.archive)
+        self.queue.write_text(LIVE)
+        moved = self.home / "state" / "diaktoros" / "one-moved"
+        moved.mkdir()
+        self.config.write_text(json.dumps({**json.loads(self.config.read_text()),
+                                           "state_dir": str(moved)}))
+        self.assert_undoable(self.queue)
+
+    def test_a_target_spelled_another_way_is_the_same_file(self):
+        good = self.root / "good.tar.gz"
+        backup.create(good)
+
+        def respell(manifest):
+            for entry in manifest["files"]:
+                if entry["path"] == str(self.queue):
+                    entry["path"] = f"{self.state}/.//queue.json"
+        tb.rewrite_manifest(good, self.archive, respell)
+        self.queue.write_text(LIVE)
+        self.config.unlink()
+        self.assert_undoable(self.queue)
+
+    def test_only_what_the_restore_overwrites_is_added(self):
+        """Another removed loop's state, and this one's files the archive does not hold, are not
+        the undo's to carry; the live loops' state is backed up whole as before."""
+        backup.create(self.archive)
+        self.config.unlink()
+        other = self.home / "state" / "diaktoros" / "two" / "queue.json"
+        other.parent.mkdir()
+        other.write_text("{}")
+        (self.state / "later.json").write_text("{}")
+        self.assertEqual(self.restore()[0], 0)
+        held = {f["path"] for f in backup.read_manifest(self.undo_archives()[0])["files"]}
+        self.assertIn(str(self.queue), held)
+        self.assertFalse(held & {str(other), str(self.state / "later.json")})
+
+    def test_state_in_a_custom_directory_no_loop_uses_now_refuses_the_restore(self):
+        for custom, allow in ((self.home / "custom", []), (self.root / "away", ["away"])):
+            with self.subTest(custom.name):
+                custom.mkdir()
+                raw = json.loads(self.config.read_text())
+                self.config.write_text(json.dumps({**raw, "state_dir": str(custom)}))
+                (custom / "queue.json").write_text(SAVED)
+                self.archive.unlink(missing_ok=True)
+                backup.create(self.archive)
+                (custom / "queue.json").write_text(LIVE)
+                self.config.unlink()
+                allowed = {"allow_state_dir": [str(self.root / name) for name in allow]}
+                self.assert_refused_untouched(custom / "queue.json", **allowed)
+                (custom / "queue.json").rename(custom / "aside.json")       # what it asks for
+                code, text = self.restore(**allowed)
+                self.assertEqual(code, 0, text)
+                self.assertEqual((custom / "queue.json").read_text(), SAVED)
+                self.undo_archives()[0].unlink()
+
+    def test_an_archive_that_names_someone_elses_file_refuses_the_restore(self):
+        """A file in the Hermes home that is not this plugin's is neither copied nor replaced."""
+        good, env = self.root / "good.tar.gz", self.home / ".env"
+        backup.create(good)
+        env.write_text("KEY=live")
+        tb.rewrite_manifest(good, self.archive, lambda m: m["files"].append(
+            {"member": "files/env", "path": str(env), "kind": "file"}), {"files/env": b"KEY=x"})
+        self.assert_refused_untouched(env)
+
+    def test_an_empty_lock_file_at_a_target_does_not_refuse_the_restore(self):
+        """A backup leaves the plugin's empty locks out; an archive may still hold one."""
+        good, lock = self.root / "good.tar.gz", self.state / "state.lock"
+        backup.create(good)
+        tb.rewrite_manifest(good, self.archive, lambda m: m["files"].append(
+            {"member": "files/lock", "path": str(lock), "kind": "file"}), {"files/lock": b""})
+        lock.write_text("")
+        code, text = self.restore()
+        self.assertEqual(code, 0, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

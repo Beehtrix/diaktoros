@@ -217,6 +217,33 @@ def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:
     return problems
 
 
+def kept_state(writes, listed) -> list[pathlib.Path]:
+    """The state files among ``writes`` (what a restore overwrites) of a loop no config names any
+    more: ``uninstall`` keeps a loop's state, and a restore that brings the loop back replaces it
+    (#3535). ``listed`` is what the undo backup already takes, as ``create`` lists it. Only under
+    the plugin's own state root and by a backup's own rules, never a path because an archive
+    names it."""
+    from . import backup
+    root = pathlib.Path(backup._path_key(config.host_path("state_root")))
+    wanted = {pathlib.Path(backup._path_key(path)) for path in writes}
+    wanted -= {pathlib.Path(backup._path_key(target)) for target, _, _ in listed}
+    loops = {root / path.relative_to(root).parts[0] for path in wanted if root in path.parents}
+    return [path for loop in sorted(loops) for path in backup._regular_files(loop)
+            if path in wanted]
+
+
+def uncovered(writes, manifest: dict) -> list[str]:
+    """What exists now among ``writes`` (what a restore overwrites) that the undo backup described
+    by ``manifest`` does not hold, so restoring that backup could not bring it back (#3535). One
+    of the plugin's own empty lock files does not count: there is nothing in it to lose."""
+    from . import backup
+    held = {backup._path_key(entry["path"]) for entry in manifest["files"]}
+    return sorted(path for path in writes if os.path.lexists(path)
+                  and backup._path_key(path) not in held
+                  and not (os.path.basename(path) in backup._LOCK_NAMES
+                           and os.path.isfile(path) and os.path.getsize(path) == 0))
+
+
 def refusal(manifest: dict, *, force: bool) -> str:
     """Why ``restore`` must not write now, or "": a run in flight or uncertain (a ledger that
     cannot be read counts), or existing state it would overwrite without ``--force``. Asked under
