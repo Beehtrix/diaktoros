@@ -1615,6 +1615,17 @@ class HermesAgreement(unittest.TestCase):
         self.settings = {"source": str(self.source), "venv": str(self.venv),
                          "runtime": str(self.root), "rust": str(self.root)}
 
+    def test_a_seat_knows_where_this_hermes_echoes_reasoning(self):
+        """#3637: by this Hermes's own rule, for the provider and address it resolves."""
+        moon = {"moon": {"base_url": "https://api.moonshot.ai/v1", "api_key": _DUMMY}}
+        for provider, entries, told in (("kimi-coding", {}, "reasoning_echo"), ("moon", moon, "reasoning_echo"),
+                                        ("openrouter", {}, "")):
+            with self.subTest(provider):
+                write_profile(self.home, "echo", {"provider": provider, "default": "kimi-k2.6"},
+                              {"KIMI_API_KEY": _DUMMY, "OPENROUTER_API_KEY": _DUMMY}, {"providers": entries})
+                seat = seat_model.resolve_profile("echo", "reviewer", self.settings)
+                self.assertEqual((seat.api_mode, seat.client_identity), ("chat_completions", told))
+
     def truth(self, profile: pathlib.Path, env: dict) -> str:
         user = self.root / "user-home"
         user.mkdir(exist_ok=True)
@@ -1624,6 +1635,22 @@ class HermesAgreement(unittest.TestCase):
                              cwd=str(profile), capture_output=True, timeout=120, check=False)
         answer = json.loads(run.stdout.decode().strip().splitlines()[-1])
         return answer.get("api_mode") or "error:" + str(answer.get("error"))
+
+    def test_a_seat_sends_the_id_this_hermes_repairs(self):
+        """#3636: with this Hermes's own tables, and the wire OpenCode serves the repaired id on."""
+        for provider, model, sent, wire in (
+                ("deepseek", "deepseek-chat", "deepseek-flash", "chat_completions"),
+                ("zai", "zai/glm-5.1", "glm-5.1", "chat_completions"),
+                ("xiaomi", "MiMo-V2.5-Pro", "mimo-v2.5-pro", "chat_completions"),
+                ("anthropic", "anthropic:claude-opus-4.6", "claude-opus-4-6", "anthropic_messages"),
+                ("opencode-zen", "anthropic/claude-opus-4.6", "claude-opus-4-6", "anthropic_messages"),
+                ("openrouter", "claude-opus-4.6", "claude-opus-4.6", "chat_completions")):
+            with self.subTest(provider, model=model):
+                keys = ("DEEPSEEK", "GLM", "XIAOMI", "ANTHROPIC", "OPENCODE_ZEN", "OPENROUTER")
+                write_profile(self.home, "sent", {"provider": provider, "default": model},
+                              {f"{name}_API_KEY": _DUMMY for name in keys})
+                seat = seat_model.resolve_profile("sent", "reviewer", self.settings)
+                self.assertEqual((seat.model, seat.proxy_model, seat.api_mode), (model, sent, wire))
 
     def test_doctor_agrees_with_the_pinned_hermes_resolver(self):
         """Hermes on the Messages wire ⇒ doctor lists the extra; elsewhere ⇒ never requires it.

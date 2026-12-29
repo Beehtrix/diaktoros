@@ -734,7 +734,7 @@ Description asks the selected runtime's own Hermes resolver helpers for endpoint
 
 ### Supported inference wires
 
-Support follows the **resolved `api_mode`**, not a promise that every provider name works. Upstream URLs/headers/model are host-selected. Streams relay as they arrive.
+Support follows the **resolved `api_mode`**, not a promise that every provider name works. Upstream URLs/headers/model are host-selected. The model id sent is the one Hermes's own agent would send that provider: it drops a copied vendor prefix and replaces a retired alias (`deepseek-chat`), while the ledger and stats keep the profile's spelling. Streams relay as they arrive.
 
 | Resolved mode | Typical supported providers/auth | Sandbox request path | Host upstream suffix |
 |---|---|---|---|

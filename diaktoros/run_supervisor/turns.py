@@ -894,8 +894,9 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
                               "(its output is in the run's detail)")
         from .. import fix_retry, provider_refusal
         token_refused.settle(self, turn)
-        fix_retry.settle(turn)      # #2789
         provider_refusal.settle(self, turn)     # a provider's refusal, named (#3025)
+        fix_retry.settle_steps(turn)            # after it: a refusal is not steps run out (#3633)
+        fix_retry.settle(turn)      # #2789, last: it ends the retry settle_steps goes by (#3810)
         state = self.complete_uncertain(
             run_id, owner, turn.rc, turn.error, stopped=turn.stopped, retry=turn.retry,
             detail=run_supervisor.output_detail(observed.get('stdout'), observed.get('stderr'),
