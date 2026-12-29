@@ -13,7 +13,7 @@ import test_token_file_settings as fixtures
 from test_token_file_settings import ADJ, READER
 
 from diaktoros import config, gh
-from diaktoros.cli import common as cli_common
+from diaktoros.cli import common as cli_common, route_sync
 
 TRI, TRI2 = "tri-acct", "tri2-acct"
 
@@ -102,6 +102,22 @@ class ExSeatIsNoMaintainer(unittest.TestCase):
         for extra in (("--dry-run",), ()):
             out = self.ok("triage", "--loop", "widgets", "--disable", *extra)
             self.assertEqual(out.count(f"{TRI2} is in no seat now: its token mapping is removed"), 1)
+
+    def test_the_login_that_leaves_cannot_be_the_one_that_does_the_hook_work(self):
+        # Its mapping goes at the write, and the hooks are reconciled after it.
+        self.install()
+        self.triage("--login", TRI, "--token", f"{TRI}={self.pat('tri')}")
+        before, change = self.loop_file().read_bytes(), (
+            "triage", "--loop", "widgets", "--login", TRI2, "--token", f"{TRI2}={self.pat('tri2')}",
+            "--admin-token", TRI)
+        for extra in (("--dry-run",), ()):
+            rc, out = self.run_cli([*change, *extra])
+            self.assertEqual(rc, 2, out)
+            self.assertIn(f"refused: --admin-token {TRI} is the login this takes out", out)
+            self.assertEqual(self.loop_file().read_bytes(), before)
+        with mock.patch.object(route_sync, "_ensure_hooks", return_value=0) as hooks:
+            self.ok(*change, "--maintainer", TRI)
+        self.assertIn(TRI, hooks.call_args.args[0]["tokens"])
 
     def test_triage_turned_off_or_given_another_login(self):
         self.install()

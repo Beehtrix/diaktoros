@@ -49,11 +49,17 @@ def _triage_lines(loop: dict) -> list[str]:
             _auto_offer_line(triage)]
 
 
-def _retiring(loop: dict, updated: dict) -> tuple[dict, list[str]]:
+def _retiring(loop: dict, updated: dict, admin: str | None = None) -> tuple[dict, list[str]]:
     """``updated`` as it will be written, so shown, without a login this takes out of triage
-    (#3645), and the lines that say so."""
+    (#3645), and the lines that say so. ``ConfigError`` when that login is ``admin``, whose token
+    the hook work after the write needs."""
     lines: list[str] = []
-    return credentials.without_retired(loop, updated, lines.append), lines
+    kept = credentials.without_retired(loop, updated, lines.append)
+    if lines and admin and not util.login_entry(config.credentials_map(kept), admin):
+        raise config.ConfigError(
+            f"--admin-token {admin} is the login this takes out of triage, and its token mapping "
+            f"goes with it: name another login, or keep it with --maintainer {admin}; nothing changed")
+    return kept, lines
 
 
 def _typed_maintainers(args, loop: dict) -> list[str] | None:
@@ -342,8 +348,8 @@ def cmd_triage(args) -> int:
             seat["daily_turns"] = args.daily_turns
         seats["triage"] = seat
     try:
-        updated = config.normalize({**loop, "triage": block, "maintainers": maintainers,
-                                    "tokens": tokens, "seats": seats})
+        updated, retired = _retiring(loop, config.normalize(
+            {**loop, "triage": block, "maintainers": maintainers, "tokens": tokens, "seats": seats}), admin)
         if not config.profile_exists(updated["triage"]["profile"]):
             raise config.ConfigError(f"no Hermes profile named {updated['triage']['profile']!r} "
                                      f"(looked in {config.profiles_root()})")
@@ -353,7 +359,6 @@ def cmd_triage(args) -> int:
     except config.ConfigError as exc:
         print(f"refused: {exc}")
         return 2
-    updated, retired = _retiring(loop, updated)
     for line in _triage_lines(updated) + retired:
         print(line)
     if args.dry_run:
