@@ -6,6 +6,7 @@ other setting's are.
 - ``ci_setup_steps`` (#670, review of #3092 F7): the exact names of the workflow steps that count
   as setup for the infrastructure rerun (``ci_infra``).
 - ``release_signers`` (#3488): the agents ``hermes dk release`` tells apart by signature.
+- ``release_code`` (#3488): the files whose changed lines it counts.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ class ListSetting(NamedTuple):
     clear_help: str
     split: Callable[[object], list]
     check: Callable[[object, str], list]
+    metavar: str = "NAME"
 
     def given(self, args) -> list | None:  # noqa: ANN001
         return getattr(args, self.flag.lstrip("-").replace("-", "_"), None)
@@ -49,6 +51,12 @@ SETTINGS = (
                 "agents share by who signed them (#3488) (repeat it)",
                 "clear the list: `release` reads no signature",
                 lists.split_human_paths, lists.check_release_signers),
+    ListSetting("release_code", "--release-code", "--no-release-code",
+                "a glob naming the repository's production code, such as 'src/*' (`*` crosses "
+                "`/`): `release` counts the lines added and removed in the files it matches "
+                "(#3488) (repeat it)",
+                "clear the list: `release` counts no lines",
+                lists.split_human_paths, lists.check_release_code, "GLOB"),
 )
 
 
@@ -57,11 +65,11 @@ def add(parser, *, replaces: bool = False) -> None:  # noqa: ANN001
     flag clears it."""
     for setting in SETTINGS:
         if not replaces:
-            parser.add_argument(setting.flag, action="append", default=None, metavar="NAME",
+            parser.add_argument(setting.flag, action="append", default=None, metavar=setting.metavar,
                                 help=setting.help + " (default: the plugin setting, else none)")
             continue
         group = parser.add_mutually_exclusive_group()
-        group.add_argument(setting.flag, action="append", default=None, metavar="NAME",
+        group.add_argument(setting.flag, action="append", default=None, metavar=setting.metavar,
                            help=setting.help + "; replaces the list")
         group.add_argument(setting.clear, action="store_true", help=setting.clear_help)
 

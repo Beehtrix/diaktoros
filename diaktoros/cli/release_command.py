@@ -14,8 +14,8 @@ from .operations import _one_loop
 
 def cmd_release(args) -> int:
     """Print the draft. Exit 2 when the loop can't be decided or ``--since`` names no tag."""
-    from .. import (gh, release_notes, release_notes_numbers, release_notes_public,
-                    release_notes_site, release_notes_text, run_supervisor, selftest)
+    from .. import (gh, release_notes, release_notes_code, release_notes_numbers,
+                    release_notes_public, release_notes_site, release_notes_text, run_supervisor, selftest)
     loop = _one_loop(args)
     if loop is None:
         return 2
@@ -39,7 +39,9 @@ def cmd_release(args) -> int:
     # The site's data and the announcement have no such section (#3488). JSON is JSON with
     # ``--announce`` too, so it has the figures with it (#3619).
     if args.format == "json" or (args.format != "site" and not args.announce):
-        release_notes_numbers.add(db, data, query)
+        paths = loop.get("release_code")
+        release_notes_numbers.add(db, data, query, paths and (
+            lambda old, new: release_notes_code.changed(loop, old, new, paths)))
     if args.format == "json":
         print(json.dumps(data, indent=2, sort_keys=True))
     elif args.announce:

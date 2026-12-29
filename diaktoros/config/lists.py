@@ -72,6 +72,11 @@ def _check_names(value, key: str, what: str, where: str, same=str, most: int = 1
     return names
 
 
+def check_release_code(value, where: str) -> list[str]:
+    """``release_code`` (#3488): globs for the production code ``release`` counts lines of."""
+    return check_globs(value, where, "release_code")
+
+
 def check_release_signers(value, where: str) -> list[str]:
     """``release_signers`` (#3488): the names agents sign their pull requests with, unique
     whatever their case; [] (the default) reads no signature. No comma: the form splits on it."""
