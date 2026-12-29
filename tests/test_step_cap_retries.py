@@ -3,6 +3,7 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import json
 from pathlib import Path
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -64,9 +65,10 @@ class StepCap(Fixer):
 
 
 class Reviewer(tsm.Base):
-    def attempts(self, *seen, failed_reads=0):
+    def attempts(self, *seen, failed_reads=0, failed_read_after=0):
         """The model turns one review row spends before the worker stops relaunching it, each
-        attempt observed as the next of ``seen`` (the last one repeats), and how it ended."""
+        attempt observed as the next of ``seen`` (the last one repeats; an exception is raised),
+        and how it ended. After turn ``failed_read_after`` the next claim's GitHub read fails."""
         runtime = self.root / "runtime.json"
         runtime.write_text(json.dumps(self.settings))
         runtime.chmod(0o600)
@@ -77,10 +79,14 @@ class Reviewer(tsm.Base):
         with ledger.connect(sup.db) as con:
             con.execute("UPDATE runs SET retries=?", (failed_reads,))
         turns, self.notified, self.steps = [], [], []
+        self.prompts = turns
 
         def run_turn(_loop, _scope, **kw):
             turns.append(kw["prompt"])
-            kw["observed"].update(seen[min(len(turns), len(seen)) - 1])
+            now = seen[min(len(turns), len(seen)) - 1]
+            if isinstance(now, Exception):
+                raise now
+            kw["observed"].update(now)
             return 1
         while len(turns) < 6:
             with ledger.connect(sup.db) as con:
@@ -106,6 +112,13 @@ class Reviewer(tsm.Base):
             if state != "waiting":
                 break
             self.steps.append(views._retry_step({"error": error, "retries": retries}, 60))
+            if len(turns) == failed_read_after:
+                with sup._connect() as con:
+                    row = con.execute("SELECT * FROM runs").fetchone()
+                    con.execute("BEGIN IMMEDIATE")
+                    sup._claim_read_failed(con, row, row, "TimeoutError: GitHub", time.time())
+                    self.assertIn("TimeoutError: GitHub",
+                                  con.execute("SELECT error FROM runs").fetchone()[0])
         return len(turns), state, error
 
     def test_a_review_out_of_steps_is_run_once_more_not_three_times(self):
@@ -117,6 +130,17 @@ class Reviewer(tsm.Base):
     def test_a_failed_github_read_before_it_is_not_an_attempt_out_of_steps(self):
         self.assertEqual(self.attempts(OUT, failed_reads=1), (2, "failed", ENDED))
         self.assertIn("attempt 3 of 3 due", self.steps[0])
+
+    def test_a_failed_github_read_between_two_does_not_buy_a_third(self):
+        self.assertEqual(self.attempts(OUT, failed_read_after=1), (2, "failed", ENDED))
+        self.assertNotIn(run_supervisor.PUBLISH_NUDGE.strip(), self.prompts[1],
+                         "it did not exit without publishing: it ran out of steps")
+        # Nor does running out of steps give #144's one re-run back, or that one take this one.
+        self.setUp()
+        silent = trusted_turn.TurnUnpublished(run_supervisor.UNPUBLISHED)
+        self.assertEqual(self.attempts(silent, OUT, silent)[:2], (3, "failed"))
+        self.setUp()
+        self.assertEqual(self.attempts(OUT, silent, OUT), (3, "failed", ENDED))
 
     def test_a_provider_failure_before_it_is_not_an_attempt_out_of_steps(self):
         self.assertEqual(self.attempts(DOWN, OUT), (3, "failed", ENDED))

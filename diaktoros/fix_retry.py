@@ -33,6 +33,8 @@ RETRY_KEY = 'nudged:'
 BUDGET_KILL = 'TimeoutExpired — killed at the'
 # How the ``error`` of a turn that used up its steps starts (``settle_steps``).
 STEPS = 'ran out of steps'
+# The bit of ``runs.reran`` that says such a turn was granted its one more run.
+STEPS_RERUN = 2
 # The retry's prompt, before "This round" (``turns._nudged``). Like the fixer's nudge
 # (``inference_proxy.FIXER_NUDGE``) it never asks for a partial push: that spends a verdict.
 RETRY_NUDGE = ("**The previous fix turn at this head ran out of steps before it pushed anything, "
@@ -113,13 +115,13 @@ def settle_steps(turn) -> None:
     told by the step-cap nudge, on a turn with no provider error and no ``error`` of its own (a
     held account, a refusal). Its ``error`` then says so, and by it ``provider_refusal.attempts``
     counts its attempts. The gate's own fix turn ends at once, since the sweep or the gate owes
-    it the retry that is told so (``owed``). Any other is run once more, unless the attempt
-    before it ended so too."""
+    it the retry that is told so (``owed``). Any other is run once more, unless an earlier attempt
+    ended so too (``STEPS_RERUN``, which a failed read between them does not lose)."""
     row, seen = turn.row, turn.observed
     if (row is None or not turn.retry or turn.error is not None or seen.get('provider_error')
             or not int(seen.get('nudged') or 0) > 0):
         return
-    again = row['retries'] and str(row['error'] or '').startswith(STEPS)
+    again = (dict(row).get('reran') or 0) & STEPS_RERUN
     turn.error = f'{STEPS} (turn exited with status {turn.rc})'
     turn.retry = not (again or row['seat'] == 'fixer' and not row['turn_key'])
 
