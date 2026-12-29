@@ -9,14 +9,18 @@ so both now start the same retarget: old reviews set aside, one review, retried 
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
+import os
 import pathlib
 import sys
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import run_tests as t  # noqa: E402
 import test_fresh_review_after_retarget as retarget  # noqa: E402
-from diaktoros import bounce, transition  # noqa: E402
+from diaktoros import bounce, config, state as state_mod, transition  # noqa: E402
+from diaktoros.gate import failures as gate_failures  # noqa: E402
 
 C, PUSHED = retarget.C, "d" * 40
 FROM_PARENT = {"base": {"ref": {"from": "parent"}, "sha": {"from": retarget.B}}}
@@ -86,6 +90,42 @@ class UnobservedBaseChange(unittest.TestCase):
         self.fix.child["draft"] = False
         self.fix.sweep([self.fix.child])
         self.assertEqual(len(self.fix.enqueued), 1)
+
+
+class GitHubDownAtTheEvent(unittest.TestCase):
+    """The gate as the gateway runs it, a process of its own, whose reads of GitHub all fail."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._env = dict(os.environ)
+        t.HOST = t.start_sink()
+        os.environ.update(t.env())
+
+    @classmethod
+    def tearDownClass(cls):
+        os.environ.clear()
+        os.environ.update(cls._env)
+
+    def test_the_event_is_kept_holds_the_pr_and_is_run_again_by_the_sweep(self):
+        t.reset(prs={"7": {**t.pr(7), "reviews": [t.review(t.REVIEWER, state="APPROVED")]}})
+        down = t.TMP / "github_down.py"
+        down.write_text(f"#!{sys.executable}\nimport sys\nsys.stderr.write('HTTP 502')\nsys.exit(1)\n")
+        down.chmod(0o755)
+        event = {**t.pr_payload(7, action="edited"), "changes": FROM_PARENT}
+        t.run("gate_reviewer.py", event, extra_env={"DIAKTOROS_GH_STUB": str(down)})
+        loop = config.load_id("widgets")
+        st = state_mod.state_for(loop)
+        self.assertIsNone(transition.hold(st, 7, t.HEAD_A))
+        self.assertEqual([e["gate"] for e in gate_failures.open_for(loop, 7)], ["gate_reviewer"],
+                         "no merge check passes on the old approval meanwhile")
+        kept = gate_failures.Ledger(t.STATE_DIR)
+        self.assertEqual([json.loads(kept.payload(key)) for key in kept.entries()], [event])
+
+        gate_failures.sweep(kept, "[widgets]", t.ROOT / "scripts", cooldown_s=3600)
+        entry = transition.hold(st, 7, t.HEAD_A)
+        self.assertEqual((entry or {}).get("from_base"), "parent")
+        self.assertEqual(transition.effective_reviews(loop, st, 7, t.HEAD_A, [t.review(t.REVIEWER)]), [])
+        self.assertEqual(gate_failures.open_for(loop, 7), [])
 
 
 if __name__ == "__main__":
