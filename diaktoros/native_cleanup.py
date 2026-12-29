@@ -257,6 +257,9 @@ class Manager:
     def _refresh(self, lease, state, summary):
         if summary['paused'] != state['paused']:
             if len(state['notices']) >= 8:
+                # Changes only gates saw: nobody was told of these, and the one below says how it is now.
+                state['notices'] = [n for n in state['notices'] if n['state'] != 'pending']
+            if len(state['notices']) >= 8:
                 raise AdmissionRefused('cleanup notification outbox is full')
             paused = summary['paused']
             state['notices'].append({'id': uuid.uuid4().hex, 'state': 'pending',

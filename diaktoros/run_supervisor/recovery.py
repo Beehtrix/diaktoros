@@ -7,7 +7,8 @@ from .. import util
 
 
 # A gate answers within about 20 seconds in all (``gate.failures``), so its sweep of each pool is
-# short: enough for an idle image, while a busy one waits for the watchdog's full sweep.
+# short. Half of it is left for disk commands (``native_cleanup.disk_seconds``): a busy image gets
+# its forced eject after a second or two, and one still attached waits for the watchdog's sweep.
 GATE_SWEEP_SECONDS = 4
 
 
