@@ -31,7 +31,7 @@ def assess(loop: dict, number: int, head: str, live: dict, remote: str | None = 
     ``error`` says why it could not."""
     pr_head = live.get("head") or {}
     branch = str(pr_head.get("ref") or "")
-    fork = (pr_head.get("repo") or {}).get("full_name") != loop["repo"]
+    fork = not pr_refs.in_repo(pr_head, loop["repo"])
     facts: dict = {"number": number, "head": head, "branch": branch, "fork": fork,
                    "merged": [], "conflicted": [], "workflows": False, "error": ""}
     if fork or not branch:

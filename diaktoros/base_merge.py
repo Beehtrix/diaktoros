@@ -35,8 +35,8 @@ from __future__ import annotations
 import contextvars
 import time
 
-from . import (behind_declined, broker, ci, config, gate, gh, merge_only, observer, safe_push,
-               transition)
+from . import (behind_declined, broker, ci, config, gate, gh, merge_only, observer, pr_refs,
+               safe_push, transition)
 from . import review_grant, state as state_mod
 from .util import log
 
@@ -170,7 +170,7 @@ def _waits(loop: dict, st, number: int, head: str, live: dict, reviews) -> str:
     pr_head = live.get("head") or {}
     if not config.unattended_fixer_push_enabled(loop):
         return "unattended fixer pushes are off"
-    if (pr_head.get("repo") or {}).get("full_name") != loop["repo"] or not pr_head.get("ref"):
+    if not pr_refs.in_repo(pr_head, loop["repo"]) or not pr_head.get("ref"):
         return "a fork branch, which the host cannot push"
     busy = in_flight(loop, number)
     if busy:

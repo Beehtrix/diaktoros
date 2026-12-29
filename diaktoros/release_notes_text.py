@@ -8,6 +8,7 @@ are sorted, never taken in the order GitHub listed them. The facts arrive alread
 from __future__ import annotations
 
 from collections import Counter
+from urllib.parse import quote
 
 from .release_notes_entry import HIGHLIGHT_LABEL, KINDS
 from .release_notes_numbers import lines as number_lines
@@ -201,8 +202,8 @@ def announce(data: dict) -> str:
     lines = [f"{data['repo']}: {len(changes)} pull request{'s' * (len(changes) != 1)} "
              f"since {data['since']['tag']}" + (f" ({', '.join(parts)})" if parts else "") + ".",
              ("Made: " + ", ".join(made) + ".") if made else "",
-             f"https://github.com/{data['repo']}/compare/{data['since']['tag']}..."
-             f"{data['to']['sha'][:7] or data['to']['ref']}"]
+             f"https://github.com/{data['repo']}/compare/{quote(data['since']['tag'])}..."
+             f"{data['to']['sha'][:7] or quote(data['to']['ref'])}"]
     if data["gaps"]:
         lines.append(f"Draft: {len(data['gaps'])} gap{'s' * (len(data['gaps']) != 1)} in what "
                      "was read; see the notes.")

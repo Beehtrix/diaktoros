@@ -15,7 +15,7 @@ import re
 import sys
 import time
 
-from .. import gh, github_app, hostdirs, token_store
+from .. import gh, github_app, hostdirs, pr_refs, token_store
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -168,7 +168,7 @@ def _live_pr(loop: dict, repo: str, number: int, head: str, branch: str,
     if (type(current.get("number")) is not int or current["number"] != number
             or current.get("state") != "open" or current.get("draft") is not False):
         raise BrokerDenied("PR identity, state or draft status changed")
-    if (pr_base.get("repo") or {}).get("full_name") != repo:
+    if not pr_refs.in_repo(pr_base, repo):
         raise BrokerDenied("PR base repository mismatch")
     if pr_base.get("ref") != loop.get("base"):
         raise BrokerDenied("PR base branch mismatch")
@@ -176,7 +176,7 @@ def _live_pr(loop: dict, repo: str, number: int, head: str, branch: str,
         raise BrokerDenied("stale PR head")
     if pr_head.get("ref") != branch or not branch or branch.startswith("-"):
         raise BrokerDenied("wrong destination branch")
-    if (pr_head.get("repo") or {}).get("full_name") != repo:
+    if not pr_refs.in_repo(pr_head, repo):
         from .. import review_grant
         if not (fork_ok and review_grant.fork_granted(loop, current)):
             raise BrokerDenied("fork head not permitted for credentialed writes")

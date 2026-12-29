@@ -25,7 +25,7 @@ from . import init_held
 from . import init_interrupt
 from . import init_routes
 from . import seat_flags
-from . import setup_steps
+from . import list_settings
 from . import set_host_notice
 from ..config import credentials
 from ..config.ingress import INGRESS_HELP, loop_form
@@ -330,7 +330,7 @@ def _init_settings(args, d: dict) -> dict:
         "required_checks": (lists.split_check_names(d["required_checks"])
                             if getattr(args, "required_check", None) is None
                             else [name for name in args.required_check if name.strip()]),
-        "ci_setup_steps": setup_steps.init_value(args, d),    # setup, by exact name (#670)
+        **list_settings.init_values(args, d),       # ci_setup_steps (#670), release_signers (#3488)
         # Paths only a human may approve (#478).
         "human_paths": (lists.split_human_paths(d["human_paths"])
                         if getattr(args, "human_path", None) is None
@@ -1286,7 +1286,7 @@ def _init_review_flags(init) -> None:  # noqa: ANN001
     """``init``: what gates and informs a review: required checks, the shadow, reserved paths."""
     init.add_argument("--required-check", action="append", default=None,
                       help="a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting)")
-    setup_steps.add(init)
+    list_settings.add(init)
     init.add_argument("--shadow-profile", default=None,
                      help="the Hermes profile shadow reviews run as: a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none)")
     init.add_argument("--shadow-every", type=int, default=None,
