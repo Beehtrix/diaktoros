@@ -42,8 +42,6 @@ def signer(body: str, names) -> str | None:
     """The one of ``names``, as listed, that signed ``body``, ignoring case; else None."""
     listed = {name.casefold(): name for name in names or ()}
     raw = _LINE_END.split(body) if listed else []
-    if not any(_named(line, listed) for line in raw):
-        return None
     shown = unfenced(raw)
     seen, held, hidden = _html(raw, shown)
     last = None
@@ -55,7 +53,7 @@ def signer(body: str, names) -> str | None:
         last = last or name
         if name != last:
             return None
-        if sure and at < held and not _quoted(shown[:at]):
+        if sure and at < held and not _quoted(raw[:at], shown[:at]):
             return name
     return None
 
@@ -106,10 +104,10 @@ def _uncommented(token) -> str:
     return "\n" * text.count("\n") if text.startswith("<!--") else text
 
 
-def _quoted(shown: list) -> bool:
+def _quoted(raw: list, shown: list) -> bool:
     """Whether the paragraph that a line goes on from has a block quote, or a code span that the line
-    may be in."""
-    start = len(shown)
-    while start and shown[start - 1].strip():
+    may be in. A comment inside a paragraph does not end it, on a line of its own or not (#3829)."""
+    start, blocks = len(raw), unfenced(raw, blocks=True)
+    while start and (shown[start - 1] + blocks[start - 1]).strip():
         start -= 1
     return any(map(_QUOTE.match, shown[start:])) or not _closes("\n".join(shown[start:]))

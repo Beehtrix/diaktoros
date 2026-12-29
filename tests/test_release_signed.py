@@ -124,6 +124,21 @@ class Signature(unittest.TestCase):
             with self.subTest(above):
                 self.assertEqual(signer(f"\u2014 Wren\n\n{above}\n\n\u2014 Robin", NAMES), "Robin")
 
+    def test_a_comment_on_its_line_does_not_hide_a_signature(self):
+        # #3828: only a description with another, plain signature was read past its raw lines.
+        for body in ("\u2014 Robin <!-- x -->", "\u2014 <!-- x --> Robin", "Text.\n\n\u2014 Robin <!-- tool -->",
+                     "\u2014 Robin <!-- a\nb -->"):
+            with self.subTest(body):
+                self.assertEqual(signer(body, NAMES), "Robin")
+
+    def test_a_comment_inside_a_quotes_paragraph_does_not_end_it(self):
+        # #3829. A comment that is a block of its own does end it.
+        for quote, name in (("> q <!-- a\nb -->", None), ("> q <!-- a\nb\nc -->", None),
+                            ("> q\n<!-- a -->", "Robin"), ("> q\n<!-- a\nb -->", "Robin")):
+            for above in ("", "\u2014 Wren\n\n"):
+                with self.subTest(quote, above=above):
+                    self.assertEqual(signer(f"{above}{quote}\n\u2014 Robin", NAMES), name)
+
     def test_an_earlier_signature_stands_in_for_one_in_doubt_only_if_it_is_the_same(self):
         # #3788: GitHub shows both names of the first, so the first of them did not sign last.
         for between in ("<pre>example</pre>\n\n", "a <code>b\n\n", "> A reply:\n", "`a span\n"):
