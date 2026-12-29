@@ -172,6 +172,7 @@ class Resolver(Base):
     def setUp(self):
         super().setUp()
         write(self.source, {"hermes_cli/runtime_provider.py": FAKE_RUNTIME,
+                            "hermes_cli/config.py": "def load_config():\n    return {}\n",
                             "hermes_cli/auth.py": FAKE_AUTH, "providers/__init__.py": FAKE_PROVIDERS})
 
     def resolve(self) -> tuple[dict, dict]:

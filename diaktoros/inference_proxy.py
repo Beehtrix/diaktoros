@@ -163,8 +163,10 @@ class Credential:
     """One upstream credential: the token, how it authenticates, host-chosen extra headers."""
     token: str = field(repr=False)
     scheme: str = 'bearer'                # 'bearer' | 'x-api-key'
-    headers: tuple = ()                   # ((name, value), ...) — non-credential, host-chosen
+    headers: tuple = field(default=(), repr=False)   # ((name, value), ...), host-chosen
     expires_at: float | None = None       # epoch seconds, when the provider says
+    # What the seat's profile sets for this endpoint (``SeatInference.provider_settings``).
+    provider_settings: dict = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self):
         if (not isinstance(self.token, str) or not self.token or '\r' in self.token or
@@ -173,7 +175,7 @@ class Credential:
         for name, value in self.headers:
             if (not isinstance(name, str) or not _TOKEN.match(name) or
                     name.lower() in _RESERVED or not isinstance(value, str) or
-                    len(value) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+                    len(value) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
                 raise ValueError('invalid host header')
 
     def auth_header(self) -> tuple[str, str]:
@@ -187,6 +189,7 @@ class StaticCredential:
 
     def __init__(self, credential: Credential):
         self._credential = credential
+        self.provider_settings = credential.provider_settings
 
     def current(self) -> Credential:
         return self._credential
@@ -210,6 +213,7 @@ class RefreshingCredential:
 
     def __init__(self, initial: Credential, refresh, *, skew: int = REFRESH_SKEW, clock=time.time):
         self._credential = initial
+        self.provider_settings = initial.provider_settings
         self._refresh = refresh
         self._skew = skew
         self._clock = clock
@@ -497,14 +501,17 @@ def last_activity(body: bytes) -> str:
 
 
 def bounded_request(body: bytes, model: str, contract: Contract,
-                    codex_backend: bool = False, deepseek: bool = False) -> bytes:
-    """Validate one sandbox body for ``contract``; force the model and the output cap."""
+                    codex_backend: bool = False, deepseek: bool = False,
+                    fields: dict | None = None) -> bytes:
+    """Validate one sandbox body for ``contract``; force the model, the output cap and the
+    profile's own request ``fields`` (#3635), which pass the same checks."""
     try:
         payload = json.loads(body)
     except (ValueError, UnicodeDecodeError) as exc:
         raise ProxyError('invalid JSON request') from exc
     if not isinstance(payload, dict):
         raise ProxyError('request must be a JSON object')
+    payload.update({k: v for k, v in (fields or {}).items() if k not in contract.token_fields})
     present = [name for name in contract.token_fields if name in payload]
     if len(present) > 1:
         raise ProxyError('ambiguous output token limits')
@@ -976,6 +983,11 @@ class InferenceCapability:
         payload['prompt_cache_key'] = self.session
         return json.dumps(payload).encode('utf-8'), self.session
 
+    def bounded(self, body: bytes) -> bytes:
+        """One sandbox body, policy-checked for this turn's seat (``bounded_request``)."""
+        return bounded_request(body, self.model, self.contract, self.codex_backend, self.deepseek,
+                               getattr(self.credential, 'provider_settings', {}).get('body'))
+
     def saw(self, body: bytes) -> None:
         """Note one validated request, as the agent sent it: its last step and the turn's
         thinking level (its first request's)."""
@@ -1069,8 +1081,7 @@ class InferenceCapability:
                     self.refuse('request body shorter than its Content-Length')
                     return
                 try:
-                    body = bounded_request(body, capability.model, capability.contract,
-                                           capability.codex_backend, capability.deepseek)
+                    body = capability.bounded(body)
                 except ProxyError as exc:
                     self.refuse(str(exc))
                     return

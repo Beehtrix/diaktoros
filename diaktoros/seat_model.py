@@ -374,6 +374,11 @@ class SeatInference:
     # The profile's agent.reasoning_effort (#874), carried into the sandbox's Hermes config: the
     # turn thinks as hard as the operator set the seat to. "" = unset (Hermes's default).
     reasoning_effort: str = ""
+    # What the profile sets for its provider, which the sandbox's Hermes cannot see (#3635):
+    # ``body``, fields of every request (OpenRouter's provider_routing, a custom provider's
+    # extra_body), added by the proxy; ``context_length``, written into the sandbox's config. They
+    # travel on the credential, which every turn is given.
+    provider_settings: dict = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def host(self) -> str:
@@ -406,7 +411,8 @@ class SeatInference:
     def credential(self):
         """The first ``inference_proxy.Credential`` (host-side only)."""
         from .inference_proxy import Credential
-        return Credential(self.key, self.scheme, self.headers, self.expires_at)
+        return Credential(self.key, self.scheme, self.headers, self.expires_at,
+                          self.provider_settings)
 
     def credential_provider(self):
         """What the turn's proxy authenticates with: a static key, or a host-refreshed token."""
@@ -800,6 +806,22 @@ def _headers(raw: object) -> tuple:
     return tuple(sorted((str(k), str(v)) for k, v in raw.items()))
 
 
+def _seat_headers(answer: dict, where: str) -> tuple:
+    """The upstream headers of a resolved seat: Hermes's for the endpoint, then the profile's own
+    (#3635). One of those the proxy sets itself, or could not send, is left out: none holds a seat."""
+    from .inference_proxy import Credential
+    try:
+        headers = dict(Credential("-", headers=_headers(answer.get("headers"))).headers)
+    except ValueError:
+        raise SeatModelError(f"{where}: Hermes gave headers the proxy will not send "
+                             "(credential-like or malformed)") from None
+    for name, value in _headers(answer.get("own_headers")):
+        with contextlib.suppress(ValueError):       # UnicodeEncodeError is one too
+            Credential("-", headers=((name, value.encode("latin-1").decode("latin-1")),))
+            headers = {k: v for k, v in headers.items() if k.lower() != name.lower()} | {name: value}
+    return _headers(headers)
+
+
 def _expiry(raw: object) -> float | None:
     return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
 
@@ -861,21 +883,16 @@ def resolve_profile(profile: str, seat: str, settings: dict | None, *,
     upstream = upstream_for(str(answer.get("base_url") or ""), where, api_mode)
     auth = "oauth" if answer.get("auth") == "oauth" else "api_key"
     scheme = "x-api-key" if answer.get("scheme") == "x-api-key" else "bearer"
-    try:
-        from .inference_proxy import Credential
-        Credential(key, scheme, _headers(answer.get("headers")))
-    except ValueError:
-        raise SeatModelError(f"{where} ({requested}): Hermes gave headers the proxy will not "
-                             "send (credential-like or malformed)") from None
     wire = str(answer.get("wire_model") or "").strip()
     return SeatInference(seat, profile, "profile", requested or provider, model, upstream, key,
                          api_mode=api_mode, auth=auth, scheme=scheme,
-                         headers=_headers(answer.get("headers")),
+                         headers=_seat_headers(answer, f"{where} ({requested})"),
                          expires_at=_expiry(answer.get("expires_at")),
                          wire_model=wire if wire and wire != model else "",
                          client_identity="claude_code" if answer.get("identity") == "claude_code" else "",
                          refreshable=bool(answer.get("refreshable")), settings=settings,
-                         reasoning_effort=effort)
+                         reasoning_effort=effort,
+                         provider_settings=answer.get("provider_settings") or {})
 
 
 def resolve_seat(loop: dict, seat: str, settings: dict, *, resolver=None) -> SeatInference:
