@@ -125,6 +125,7 @@ def markdown(data: dict) -> str:
             words = e["text"].replace("|", "\\|")
             line = f"- **{_clock(e['at'])}** {_who(e)}: {words}"
             line += f" ([link]({link}))" if link else ""
+            line += " — *text withheld: only the loop's host has it*" if e.get("withheld") else ""
             out.append(line + (f" — *gap: {e['gap']}*" if e.get("gap") else ""))
         out.append("")
     return "\n".join(out).rstrip() + "\n"
