@@ -181,6 +181,50 @@ class MovedDuringARefresh(unittest.TestCase):
             self.refresh()
         self.assertEqual(self.posted, ["success", "pending"])
 
+    def test_so_does_one_while_another_prs_writer_holds_the_only_lock(self):
+        # Off Linux, and on a filesystem without byte-range locks, every PR has the same one.
+        other = {**self.fix.child, "number": 185, "head": {"ref": "x", "sha": PUSHED}}
+        with mock.patch.object(merge_check, "_OFD", False):
+            self.refresh()
+            self.when_posting = self.edited
+            with mock.patch.object(merge_check.ready, "collect_kinds", return_value=(
+                    [self.fix.child, other], {184: [], 185: []}, "")):
+                merge_check.refresh(self.fix.loop, self.fix.st, only={185})
+        self.assertEqual(self.posted, ["success", "success", "pending"])
+        self.assertEqual([merge_check.posted_state(self.fix.st, *pr) for pr in ((184, C), (185, PUSHED))],
+                         ["pending", "success"])
+
+    def test_no_other_prs_moves_push_one_out(self):
+        def many():
+            self.unread()
+            for number in range(1000, 1300):
+                merge_check.base_moved(self.fix.loop, self.fix.st, number, PUSHED, "parent")
+        self.when_reading = many
+        self.refresh()
+        self.assertEqual(self.posted, ["pending"])
+        self.refresh()                              # settled ones of PRs no longer open are dropped
+        merge_check.base_settled(self.fix.st, 1000, PUSHED)
+        self.refresh()
+        with self.fix.st.locked():
+            kept = merge_check._moves(self.fix.st)
+        self.assertEqual(("1000" in kept, "1001" in kept, "184" in kept), (False, True, True))
+
+    def test_another_edit_does_not_settle_a_move_whose_own_read_failed(self):
+        self.refresh()
+        self.unread()
+        self.edited({"title": {"from": "old"}})
+        self.refresh()
+        self.assertEqual((self.posted, self.pr.hold()), (["success", "pending"], None))
+        self.assertIn("fresh review enqueued", self.edited())           # its own event, run again
+
+    def test_a_pr_moved_while_closed_is_held_for_its_review_when_reopened(self):
+        self.fix.child["state"] = "closed"
+        self.edited()
+        self.assertEqual(self.fix.enqueued, [])
+        self.fix.child["state"] = "open"
+        self.fix.sweep([self.fix.child])
+        self.assertEqual(len(self.fix.enqueued), 1)
+
     def test_no_success_until_the_event_is_settled_and_then_again(self):
         self.unread()
         self.refresh()                              # reads that began after the event
