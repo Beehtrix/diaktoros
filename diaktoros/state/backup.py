@@ -661,8 +661,8 @@ def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
     """Put each staged file in place, journalling in ``undo`` how to take it back: each live file
     it displaces (and, for the ledger, its ``-wal``/``-shm``/``-journal`` sidecars, which belong
     to the live database, not the restored one) is renamed aside first, as ``(path, aside)``; a
-    path that did not exist is ``(path, None)``. The staged file stays, for ``_roll_back``."""
-    from . import restore_checks  # noqa: PLC0415 - imports the gates
+    path that did not exist is ``(path, None)``. The staged file stays, for ``roll_back``."""
+    from . import restore_checks, restore_undo  # noqa: PLC0415 - they import the gates
     for tmp, target, ledger in staged:
         sides = [pathlib.Path(str(target) + s) for s in ("-wal", "-shm", "-journal")] if ledger else []
         for path in [target, *sides]:
@@ -674,27 +674,7 @@ def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
                     restore_checks.require_same(path, aside, found)
             else:
                 undo.append((path, None))
-        restore_checks.put_new(tmp, target)
-
-
-def _roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]], staged=()) -> list[str]:
-    """Undo ``_swap_in``'s journal, newest first: each displaced file goes back, each path that
-    did not exist before is removed. Another program's file at a target of ``staged`` stays.
-    Returns what could not be put back, as text."""
-    from .restore_checks import another_programs  # noqa: PLC0415 - imports the gates
-    left, theirs = [], another_programs(staged)
-    for path, aside in reversed(undo):
-        try:
-            if theirs(path):
-                if aside:
-                    left.append(f"{path} (another program wrote it; the original is at {aside})")
-            elif aside is None:
-                path.unlink(missing_ok=True)
-            else:
-                os.replace(aside, path)
-        except OSError as exc:
-            left.append(f"{path} ({exc}; the original is at {aside})" if aside else f"{path} ({exc})")
-    return left
+        restore_undo.put_new(tmp, target)
 
 
 def put_files(archive: pathlib.Path, manifest: dict, settled: list[dict] | None = None,
@@ -721,13 +701,13 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
     cannot be read or a full disk fails before anything live is touched; such a failure is raised
     as ``NothingWritten`` (a ``KeyboardInterrupt`` is not wrapped). Only then are the staged
     files swapped in (``_swap_in``), each displaced file renamed aside and journalled; if a swap
-    fails, the journal is rolled back (``_roll_back``) and the live files are what they were. A
+    fails, the journal is rolled back (``restore_undo``) and the live files are what they were. A
     rollback that itself fails is named in the ``BackupError``, with where each original was left.
     Directories created for new targets are not removed. Then every absolute state directory the
     manifest declares is created. A staged ledger is settled first (``restore_settle``): the
     runs it marks uncertain (``restore_settle.settle``) are appended to ``settled``. A target
     that is not as ``found`` (before the undo backup) is not overwritten (#3535)."""
-    from . import restore_checks, restore_settle  # noqa: PLC0415 - backup is imported early
+    from . import restore_checks, restore_settle, restore_undo  # noqa: PLC0415 - as above
     staged: list[tuple[pathlib.Path, pathlib.Path, bool]] = []
     undo: list[tuple[pathlib.Path, pathlib.Path | None]] = []
     try:
@@ -744,10 +724,11 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
                     settled += restore_settle.settle(tmp)
             for _, target, _ in staged:        # and again as each is swapped
                 restore_checks.require_same(target, target, found)
+            restore_undo.require_links(staged)
         try:
             _swap_in(staged, undo, found)
         except BaseException as exc:
-            left = _roll_back(undo, staged)
+            left = restore_undo.roll_back(undo, staged)
             if left:
                 raise BackupError(f"restore failed ({exc}) and could not be undone for: "
                                   + "; ".join(left)) from exc

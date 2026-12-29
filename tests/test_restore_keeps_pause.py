@@ -117,13 +117,13 @@ class FailedRestoreKeepsTheRightPause(Fixture):
         """The disk fills as the state file is put in place, after the runtime file was; with
         ``rollback_fails`` the runtime file's original cannot be put back."""
         queue, runtime = self.state / "queue.json", self.root / "home" / "diaktoros-runtime.json"
-        real = os.replace
+        real = os.link
 
         def stuck(src, dst, *a, **k):
             if rollback_fails and Path(dst) == runtime and ".pre-restore-" in Path(src).name:
                 raise OSError(5, "Input/output error")
             return real(src, dst, *a, **k)
-        with tb.swap_fails_once(queue, []), mock.patch.object(os, "replace", stuck):
+        with mock.patch.object(os, "link", stuck), tb.swap_fails_once(queue, []):
             yield
 
     def assert_restores_own_marker(self, code: int, text: str) -> None:

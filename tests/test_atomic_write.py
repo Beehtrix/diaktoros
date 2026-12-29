@@ -39,8 +39,9 @@ DIFFERENT = {
     "diaktoros/state/backup.py::_swap_in": (
         "a restore moves each live file aside, journalled (#1049), and links the staged one in",
         {"os.rename": 1}),
-    "diaktoros/state/backup.py::_roll_back": ("a failed restore puts the displaced files back",
-                                        {"os.replace": 1}),
+    "diaktoros/state/restore_undo.py::_take_out": (
+        "a failed restore takes its file out of a target's name, moved aside to be looked at",
+        {"os.rename": 1}),
     "diaktoros/state/migrate.py::move_state_dir": (
         "renames a loop's state directory; nothing is written", {"os.rename": 1}),
     "diaktoros/state/migrate.py::_move_ledger_file": (

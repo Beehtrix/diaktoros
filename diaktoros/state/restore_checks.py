@@ -292,22 +292,6 @@ def require_same(path: pathlib.Path, at: pathlib.Path, found: dict | None) -> No
         raise written_meanwhile(path)
 
 
-def put_new(staged: pathlib.Path, target: pathlib.Path) -> None:
-    """Give the ``staged`` file the name ``target`` as well, by a hard link: unlike a rename it
-    refuses a file that is there, so one made after every check is not overwritten either."""
-    try:
-        os.link(staged, target)
-    except FileExistsError:
-        raise written_meanwhile(target) from None
-
-
-def another_programs(staged):
-    """A test for ``path``: a target of ``staged`` that holds something, and not a staged file."""
-    targets = {target for _, target, _ in staged}
-    ours = {None, *(as_found(tmp) for tmp, _, _ in staged)}
-    return lambda path: path in targets and as_found(path) not in ours
-
-
 def refusal(manifest: dict, *, force: bool) -> str:
     """Why ``restore`` must not write now, or "": a run in flight or uncertain (a ledger that
     cannot be read counts), or existing state it would overwrite without ``--force``. Asked under

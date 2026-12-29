@@ -288,6 +288,107 @@ class WrittenMeanwhile(Fixture):
                     (self.state / aside).unlink()
                 self.assertEqual(self.litter(), [])
 
+    def fail_while(self, name: str, when, write) -> tuple[int, str]:
+        """Restore, failing at the queue, with ``write`` run once just before the rollback's
+        first ``os.<name>`` call that ``when(src, dst)`` picks."""
+        runtime, failed, done = self.home / "diaktoros-runtime.json", [], []
+        with tb.swap_fails_once(self.queue, failed):
+            real = getattr(os, name)
+
+            def then(src, dst, *a, **kw):
+                if failed and not done and when(Path(src), Path(dst)):
+                    done.append(write(runtime))
+                return real(src, dst, *a, **kw)
+            with mock.patch.object(os, name, then):
+                result = self.restore()
+        self.assertEqual(len(done), 1)
+        return result
+
+    def test_one_written_as_the_rollback_puts_the_original_back_is_not_overwritten(self):
+        """Review of #3802, F4: before the restored file is taken out, and after."""
+        runtime = self.home / "diaktoros-runtime.json"
+
+        def replace(path):
+            (other := path.with_name("other")).write_text("LATE")
+            os.replace(other, path)
+        backup.create(self.archive)
+        for name, when, write in (
+                ("rename", lambda src, _dst: src == runtime, replace),
+                ("link", lambda src, dst: dst == runtime and ".pre-restore-" in src.name,
+                 lambda path: path.write_text("LATE"))):
+            with self.subTest(name):
+                migrate.marker_path().unlink(missing_ok=True)
+                runtime.write_text("ORIGINAL")
+                self.queue.write_text(LIVE)
+                code, text = self.fail_while(name, when, write)
+                self.assertEqual(code, 2, text)
+                self.assertEqual(runtime.read_text(), "LATE")
+                self.assertEqual(self.queue.read_text(), LIVE)
+                [aside] = self.litter()
+                self.assertIn(f"the original is at {self.home / aside}", text)
+                self.assertEqual((self.home / aside).read_text(), "ORIGINAL")
+                (self.home / aside).unlink()
+
+    def test_when_two_are_written_during_a_rollback_both_are_kept(self):
+        runtime = self.home / "diaktoros-runtime.json"
+        backup.create(self.archive)
+        runtime.write_text("ORIGINAL")
+        real = os.rename
+
+        def rename(src, dst, *a, **kw):
+            real(src, dst, *a, **kw)
+            if Path(src) == runtime and ".pre-restore-" not in Path(dst).name:
+                Path(dst).unlink()
+                Path(dst).write_text("FIRST")          # as if it had been at the target
+                runtime.write_text("SECOND")
+        with tb.swap_fails_once(self.queue, []), mock.patch.object(os, "rename", rename):
+            code, text = self.restore()
+        self.assertEqual(code, 2, text)
+        self.assertEqual(runtime.read_text(), "SECOND")
+        kept = {(self.home / name).read_text(): self.home / name for name in self.litter()}
+        self.assertEqual(set(kept), {"FIRST", "ORIGINAL"})
+        self.assertIn(f"what was there is at {kept['FIRST']}; the original is at "
+                      f"{kept['ORIGINAL']}", text)
+
+    def test_another_programs_new_ledger_keeps_its_wal(self):
+        backup.create(self.archive)
+        self.wipe()
+        real, held = os.link, []
+
+        def link(src, dst, *a, **kw):
+            if Path(dst) == self.db and not held:
+                held.append(con := sqlite3.connect(self.db))
+                con.execute("PRAGMA journal_mode=WAL")
+                con.execute("CREATE TABLE late (x)")
+                con.commit()
+            return real(src, dst, *a, **kw)
+        with mock.patch.object(os, "link", link):
+            code, text = self.restore()
+        with contextlib.closing(held[0]):
+            self.assertEqual(code, 2, text)
+            with contextlib.closing(sqlite3.connect(self.db)) as con:
+                self.assertEqual(con.execute("SELECT count(*) FROM late").fetchone(), (0,))
+        self.assertEqual(self.litter(), [])
+
+    def test_a_file_that_cannot_be_hard_linked_refuses_before_any_write(self):
+        """The staged file (no hard links on this filesystem), or a live one (another user's)."""
+        backup.create(self.archive)
+        real, before = os.link, self.install()
+        for refused in (".queue.json.restore-", "queue.json"):
+            def link(src, dst, *a, refused=refused, **kw):
+                if Path(src).name.startswith(refused):
+                    raise PermissionError(1, "Operation not permitted", str(src))
+                return real(src, dst, *a, **kw)
+            with self.subTest(refused), mock.patch.object(os, "link", link):
+                code, text = self.restore()
+                self.assertEqual(code, 2, text)
+                self.assertIn("Operation not permitted", text)
+                self.assertIn("nothing was written", text)
+                for undo in self.undo_archives():
+                    undo.unlink()
+                self.assertEqual(self.install(), before)
+                self.assertIsNone(migrate.migrating())
+
     def test_a_ledger_row_committed_after_the_undo_backup_is_not_lost(self):
         """A commit goes to the ledger's ``-wal`` first and leaves the ledger file as it was."""
         ledger = self.db

@@ -1636,14 +1636,14 @@ class AllOrNothing(Base):
         out = self.changed_live_install()
         runtime = self.root / "home" / "diaktoros-runtime.json"
         queue = self.state / "queue.json"
-        real, failed, stuck = os.replace, [], []
+        real, failed, stuck = os.link, [], []
 
         def flaky(src, dst, *a, **k):
             if Path(dst) == runtime and ".pre-restore-" in Path(src).name:
                 stuck.append(src)                      # the rollback cannot put this back
                 raise OSError(5, "Input/output error")
             return real(src, dst, *a, **k)
-        with swap_fails_once(queue, failed), mock.patch.object(os, "replace", flaky):
+        with mock.patch.object(os, "link", flaky), swap_fails_once(queue, failed):
             code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
         self.assertEqual(code, 2, text)
         self.assertTrue(failed)
