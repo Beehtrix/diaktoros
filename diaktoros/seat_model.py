@@ -180,7 +180,8 @@ def _bare_model(provider: str, family: str, model: str) -> str:
     for prefix in (f"{provider}/", f"{family}/"):
         if model.startswith(prefix):
             return model[len(prefix):]
-    return model
+    # OpenCode's own providers take no vendor prefix, so Hermes drops whichever is there (#3636).
+    return model.split("/", 1)[-1] if provider in HERMES_EXTRAS["anthropic"]["builtin_models"] else model
 
 
 def _matches(facts: dict, wanted: dict) -> bool:
