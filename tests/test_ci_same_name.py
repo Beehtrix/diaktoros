@@ -229,6 +229,50 @@ class Annotations(unittest.TestCase):
         _state, github = read(runs, loop={**LOOP, "required_checks": names})
         self.assertEqual(sorted(github.annotated), [1, 2, 3, 4])
 
+    def test_a_shutdown_in_one_workflow_does_not_hide_a_failure_in_another(self):
+        # Review of #3620, F6: both say `failure`, so the newest stood for both, and the head read
+        # as cancelled: "re-run it", which would not mend the job that failed by itself.
+        for ids in ((100, 101), (101, 100)):
+            for swap in (False, True):
+                runs = [run(ids[0], "failure", 1), run(ids[1], "failure", 2)]
+                state, _github = read(runs[::-1] if swap else runs, workflows={1: 7, 2: 8},
+                                      notes={ids[1]: SHUTDOWN})
+                self.assertEqual((state.failed, state.cancelled, state.ids), (["test"], [], {"test": ids[0]}))
+                self.assertIn("naming the failed checks", ci.approval_refusal(state))
+        both = [run(100, "failure", 1), run(101, "failure", 2)]
+        for kw, want in (({"workflows": {1: 7, 2: 7}, "notes": {101: SHUTDOWN}}, "cancelled"),    # its re-run
+                         ({"workflows": {1: 7, 2: 8}, "notes": {100: SHUTDOWN, 101: SHUTDOWN}}, "cancelled"),
+                         ({"workflows": {}, "notes": {101: SHUTDOWN}}, "failed"),
+                         ({"workflows": {1: 7, 2: 8}}, "failed")):
+            self.assertEqual(said(read(both, **kw)[0]), want, kw)
+        state, github = read([run(100, "failure"), run(101, "failure")], notes={101: SHUTDOWN})
+        self.assertEqual((said(state), github.workflow_reads), ("cancelled", []))    # one suite: no read
+        timed_out = [run(100, "timed_out", 1), run(101, "failure", 2)]
+        state, github = read(timed_out, workflows={1: 7, 2: 8}, notes={101: SHUTDOWN})
+        self.assertEqual((said(state), github.annotated), ("failed", [101]))
+        for other in ("cancelled", "success", "skipped"):        # nor does a better one stand for it
+            state, _github = read([run(100, other, 1), run(101, "failure", 2)], workflows={1: 7, 2: 8},
+                                  notes={101: SHUTDOWN})
+            self.assertEqual((said(state), state.ids), ("cancelled", {"test": 101}))
+
+    def test_a_third_workflows_failure_is_found_and_four_reads_is_still_the_most(self):
+        runs = [run(100, "failure", 1), run(101, "failure", 2), run(102, "failure", 3)]
+        three = {"workflows": {1: 7, 2: 8, 3: 9}, "notes": {101: SHUTDOWN, 102: SHUTDOWN}}
+        state, github = read(runs, **three)
+        self.assertEqual((state.failed, state.ids, github.annotated),
+                         (["test"], {"test": 100}, [102, 101, 100]))
+        # Every name asked about has its read first. A failure with none left stays one, and what
+        # is spare goes to the required check, not to the first by name.
+        more = [run(n, "failure", 3, name=f"a{n}") for n in range(1, 4)]
+        state, github = read([*more, *runs], **three)
+        self.assertEqual((state.ids["test"], sorted(github.annotated)), (101, [1, 2, 3, 102]))
+        pair = lambda n, name: [run(n, "failure", 1, name), run(n + 1, "failure", 2, name)]  # noqa: E731
+        state, github = read([*pair(1, "a"), *pair(3, "b"), run(9, "failure", 1, "c")],
+                             workflows={1: 7, 2: 8}, notes={n: SHUTDOWN for n in range(1, 5)},
+                             loop={**LOOP, "required_checks": ["b"]})
+        self.assertEqual((state.cancelled, state.failed), (["b"], ["a", "c"]))
+        self.assertEqual(len(github.annotated), 4)
+
     def test_a_run_that_is_not_finished_takes_no_read_from_one_that_is(self):
         # F5: four running ones were given the four reads, and none was used.
         running = [run(n, "failure", name=f"a{n}", status="in_progress") for n in range(1, 5)]

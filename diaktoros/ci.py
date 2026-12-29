@@ -137,18 +137,50 @@ def _workflow(loop: dict, run: dict, known: dict):
     return known[suite]
 
 
+def _suites(runs: list[dict]) -> list[dict]:
+    """Each check suite's latest run, oldest first by its own id: not by when it was first seen."""
+    runs = sorted(runs, key=lambda run: run["id"])
+    return sorted({_suite(run): run for run in runs}.values(), key=lambda run: run["id"])
+
+
+def _apart(loop: dict, runs: list[dict], known: dict) -> list[dict]:
+    """Each workflow's latest run, the one that stands first: the worst, then the newest."""
+    flows = {_workflow(loop, run, known): run for run in _suites(runs)}
+    return sorted(flows.values(), key=lambda run: (_rank(run), run["id"]), reverse=True)
+
+
 def _standing(loop: dict, runs: list[dict], known: dict) -> dict:
     """The one of a name's ``runs`` that speaks for it. A re-run replaces what it re-ran, in its
     own check suite or as a later run of the same workflow. A name is only unique within a
     workflow, so of two workflows' jobs the worse one stands, whichever ran last (#3525). Nothing
     is read unless an older suite's run is worse than the newest run."""
-    runs = sorted(runs, key=lambda run: run["id"])
-    # Each suite's latest, oldest first by its own id: not by when its suite was first seen.
-    latest = sorted({_suite(run): run for run in runs}.values(), key=lambda run: run["id"])
+    latest = _suites(runs)
     if all(_rank(run) <= _rank(latest[-1]) for run in latest):
         return latest[-1]
-    flows = {_workflow(loop, run, known): run for run in latest}
-    return max(flows.values(), key=lambda run: (_rank(run), run["id"]))
+    return _apart(loop, runs, known)[0]
+
+
+def _shut_down(loop: dict, asked: list[str], named: dict, latest: dict, known: dict) -> set[str]:
+    """The names of ``asked`` that failed only because a runner shut down. Where another workflow's
+    job of the name failed by itself, that one is put in ``latest`` instead: re-running the first
+    would not mend it. ``MAX_ANNOTATION_READS`` in all, one for each of ``asked`` and the rest in
+    their order; a failure there is no read left for stays a failure."""
+    spare, found = MAX_ANNOTATION_READS - len(asked), set()
+    for name in asked:
+        if not _runner_shutdown(loop, latest[name]["id"]):
+            continue
+        for other in _apart(loop, named[name], known) if len(_suites(named[name])) > 1 else ():
+            if _rank(other) < _rank(latest[name]) or other["id"] == latest[name]["id"]:
+                continue
+            if other.get("conclusion") == "failure" and spare > 0:
+                spare -= 1
+                if _runner_shutdown(loop, other["id"]):
+                    continue
+            latest[name] = other
+            break
+        else:
+            found.add(name)
+    return found
 
 
 def read(loop: dict, head: str) -> CIState | None:
@@ -171,6 +203,7 @@ def read(loop: dict, head: str) -> CIState | None:
     asked = sorted((name for name, run in latest.items() if run.get("status") == "completed"
                     and run.get("conclusion") == "failure"),
                    key=lambda name: (name not in required, name))[:MAX_ANNOTATION_READS]
+    shut_down = _shut_down(loop, asked, named, latest, known)
     state = CIState()
     for name, run in latest.items():
         state.ids[name] = run["id"]
@@ -178,7 +211,7 @@ def read(loop: dict, head: str) -> CIState | None:
             state.urls[name] = run["html_url"][:300]
         if run.get("status") != "completed":
             state.pending.append(name)
-        elif name in asked and _runner_shutdown(loop, run.get("id")):
+        elif name in shut_down:
             state.cancelled.append(name)
         elif run.get("conclusion") in FAILED_CONCLUSIONS:
             state.failed.append(name)
