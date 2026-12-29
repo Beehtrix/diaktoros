@@ -928,7 +928,7 @@ What it reads, and what it says:
     loop's `release_code` globs match (`set --release-code 'src/*'`); the notes name the globs. With
     none listed there is no such line. Both ends are downloaded from GitHub into a private temporary
     directory, nothing in them is run, and git does the counting: a moved file counts what changed in
-    it, and a binary file has no lines.
+    it, and a binary file has no lines. Commits made with no pull request count too.
   - **Issues resolved** are those closed as completed and still closed. "By a pull request in this
     release" is GitHub's own link from the issue to a merged pull request of the range.
   - **Reviews** are the reviewer's, from the ledger, with a verdict on record.

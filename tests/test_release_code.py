@@ -15,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from release_fixture import REPO, TAG, History, sha  # noqa: E402
 from diaktoros import (release_notes, release_notes_code as rc, release_notes_numbers,  # noqa: E402
-                       release_notes_public, trusted_fetch)
+                       release_notes_public, release_notes_text, trusted_fetch)
 
 LOOP = {"repo": REPO, "id": "w", "read_token": "reader-bot", "maintainers": ["boss"],
         "release_code": ["src/*"]}
@@ -118,11 +118,18 @@ class Code(unittest.TestCase):
 
 
 class Section(unittest.TestCase):
-    def facts(self, code, pulls=1):
+    def facts(self, code, pulls=1, direct=0, fail=(), cut=False):
+        """The facts of a range of ``pulls`` pull requests and ``direct`` commits with none, its
+        reads failing at ``fail``. ``cut``: the listing leaves out the target's own commit."""
         h = History()
         h.tag_object = sha(4242)
         for number in range(1, pulls + 1):
             h.pull(number, "a", author="boss")
+        for _ in range(direct):
+            h.commit("a commit of its own")
+        h.fail = dict.fromkeys(fail, "HTTP 502")
+        if cut:
+            h.order, h.total = h.commits[1:-1], len(h.commits) - 1
         data = release_notes.collect(LOOP, None, TAG, None, h.get)
         release_notes_numbers.add(None, data, h.query, code)
         return h, data, release_notes_public.release(data)
@@ -150,8 +157,42 @@ class Section(unittest.TestCase):
         self.assertIn("the lines of production code were not counted: ReadError", data["gaps"])
         self.assertNotIn("| Production code", text)
         code.reset_mock()
-        self.facts(code, pulls=0)
+        _h, data, text = self.facts(code, pulls=0)
         code.assert_not_called()
+        self.assertEqual(data["numbers"]["pulls"]["merged"], 0)
+        self.assertNotIn("By the numbers", text)
+        self.assertFalse([gap for gap in data["gaps"] if "production code" in gap])
+
+    FOUND = {"added": 3, "removed": 1, "paths": ["src/*"]}
+
+    def test_a_release_of_direct_commits_alone_has_its_lines_in_every_format(self):     # #3803 F1
+        _h, data, text = self.facts(mock.Mock(return_value=self.FOUND), pulls=0, direct=1)
+        self.assertEqual((data["numbers"]["code"], data["numbers"]["pulls"]["merged"]), (self.FOUND, 0))
+        for said in (text, release_notes_text.markdown(data)):
+            self.assertIn("\n| Pull requests merged | **0** |\n| Issues resolved | **0** |\n"
+                          "| Production code | **+3 / \u22121** lines in `src/*` |\n", said)
+            self.assertNotIn("Who opened", said)
+
+    def test_a_range_that_was_not_read_is_not_an_empty_one(self):                       # #3803 F2
+        # No page of it, and the target's commit read or not: an end is unknown, so the lines are a
+        # gap. Asked of the real count, which refuses before it downloads anything.
+        for fail in (("/compare/",), ("/compare/", "/commits/")):
+            with self.subTest(fail), mock.patch.object(trusted_fetch, "_fetch_tarball") as fetch:
+                _h, data, text = self.facts(lambda old, new: rc.changed(LOOP, old, new, ["src/*"]), fail=fail)
+                fetch.assert_not_called()
+                self.assertIn("the lines of production code were not counted: a commit at an end of the "
+                              "range is not known", data["gaps"])
+                self.assertEqual((data["numbers"]["pulls"], data["numbers"]["code"]), (None, None))
+                self.assertNotIn("By the numbers", text)
+        # Both ends known, but not what lies between: the lines are counted, and the pull requests
+        # are not said to be none.
+        code = mock.Mock(return_value=self.FOUND)
+        h, data, text = self.facts(code, pulls=2, cut=True)
+        self.assertEqual(data["pulls"] + data["direct"], [])
+        code.assert_called_once_with(sha(1), h.commits[-1]["sha"])
+        self.assertIsNone(data["numbers"]["pulls"])
+        self.assertIn("| Production code | **+3", text)
+        self.assertNotIn("Pull requests merged", text)
 
 
 if __name__ == "__main__":

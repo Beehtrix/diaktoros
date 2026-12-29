@@ -48,8 +48,13 @@ def add(db, data: dict, query, code=None) -> None:
     one GraphQL read as ``(payload, error)``, its error already redacted. ``code(old, new)`` is
     ``release_notes_code.changed`` for the loop's ``release_code``; None when it lists none."""
     start, end, gaps = data["since"].get("at"), data["to"].get("at"), []
-    out = {"window": None, "pulls": _pulls(data["pulls"]), "code": None, "issues": None, "reviews": None,
-           "shadow": None, "rulings": None}
+    ends = data["since"]["start"], data["to"]["sha"]
+    # Empty only when both ends are known to be one commit. A range that lists nothing but is not
+    # known to be empty was not read: its gaps say so.
+    empty = ends[0] != "" and ends[0] == ends[1]
+    read = empty or data["pulls"] or data["direct"]
+    out = {"window": None, "pulls": _pulls(data["pulls"]) if read else None, "code": None,
+           "issues": None, "reviews": None, "shadow": None, "rulings": None}
     if start is None or end is None or end < start:
         gaps.append("when the range starts or ends could not be read: issues, reviews and "
                     "rulings are not counted")
@@ -58,9 +63,9 @@ def add(db, data: dict, query, code=None) -> None:
         out["issues"] = _issues(data["repo"], start, end, {e["number"] for e in data["pulls"]},
                                 query, gaps)
         out.update(_challenges(db, data["repo"], start, end, gaps))
-    if code and data["pulls"] + data["direct"]:
+    if code and not empty:
         try:
-            out["code"] = code(data["since"]["start"], data["to"]["sha"])
+            out["code"] = code(*ends)
         except release_notes_code.Unread as exc:
             gaps.append(f"the lines of production code were not counted: {exc}")
     data["numbers"] = out
@@ -106,10 +111,11 @@ def lines(data: dict) -> list:
     if not numbers:
         return []
     pulls, issues, fought = numbers["pulls"], numbers["issues"], _challenge_rows(numbers)
-    if not (pulls["merged"] or fought or (issues or {}).get("completed")):
-        return []                                    # an empty range
+    if not ((pulls or {}).get("merged") or numbers["code"] or fought or (issues or {}).get("completed")):
+        return []                                    # an empty range, or one not read
     rows = [("Pull requests merged", f"**{pulls['merged']:,}**" + (
-        f", {pulls['reverted']:,} of them reverted in this release" if pulls["reverted"] else ""))]
+        f", {pulls['reverted']:,} of them reverted in this release" if pulls["reverted"] else ""))
+        ] if pulls else []
     if issues:
         rows.append(("Issues resolved", f"**{issues['completed']:,}**" + (
             f", {issues['by_pull']:,} of them by a pull request in this release"
@@ -119,7 +125,7 @@ def lines(data: dict) -> list:
         rows.append(("Production code", f"**+{code['added']:,} / \u2212{code['removed']:,}** lines in "
                                         + ", ".join(f"`{path}`" for path in code["paths"])))
     out = ["", "## By the numbers", "", *_table(rows)]
-    if pulls["merged"]:
+    if pulls and pulls["merged"]:
         out += ["", f"**Who opened the pull requests:** {_by(pulls)}."]
     if fought:
         out += ["", "### How the agents challenged each other", "", *_table(fought)]
