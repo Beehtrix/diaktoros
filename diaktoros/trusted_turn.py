@@ -771,7 +771,8 @@ def sandbox_config(model: str, api_mode: str = 'chat_completions',
 
     The sandbox speaks the seat's wire format to the local bridge and holds only a dummy key:
 
-    * ``chat_completions`` — ``provider: custom`` at ``http://127.0.0.1:18761/v1``;
+    * ``chat_completions`` — ``provider: custom`` at ``http://127.0.0.1:18761/v1``, with
+      ``model.reasoning_echo`` where the seat's own endpoint needs it (``client_identity``);
     * ``codex_responses`` / ``anthropic_messages`` — a named provider ``review-loop-seat`` with
       that ``api_mode`` (Hermes ignores ``api_mode: codex_responses`` on a *bare* custom endpoint
       that is not OpenAI's), at ``/v1`` (→ ``/v1/responses``) or ``/anthropic`` (→
@@ -798,8 +799,9 @@ def sandbox_config(model: str, api_mode: str = 'chat_completions',
                 + agent,
                 f'OPENAI_API_KEY={SANDBOX_KEY}\n', provider)
     if api_mode == 'chat_completions':
+        echo = '  reasoning_echo: true\n' if client_identity == 'reasoning_echo' else ''
         return ('model:\n  provider: custom\n  default: ' + name + f'\n  base_url: {base}/v1\n'
-                f'  api_key: {SANDBOX_KEY}\n' + tail, '', 'custom')
+                f'  api_key: {SANDBOX_KEY}\n' + echo + tail, '', 'custom')
     if api_mode == 'anthropic_messages' and client_identity == 'claude_code':
         return ('model:\n  provider: anthropic\n  default: ' + name +
                 f'\n  base_url: {base}/anthropic\n' + tail,
