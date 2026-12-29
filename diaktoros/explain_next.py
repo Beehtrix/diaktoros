@@ -154,10 +154,10 @@ def _shadow_fix_ended(c) -> tuple[str, str]:
     when retry re-arms it too, #2541), or a fix by hand."""
     state, _how, key = c.shadow_turn
     rearm, why, reconcile, rows = fixer_retry(c)
-    others = ", ".join(f"{turn or 'untagged'} ({was})" for turn, was in rows if turn != key)
+    others = ", ".join(f"{turn or 'untagged'} ({was})" for turn, was, _ in rows if turn != key)
     if state == "uncertain":
         kind, step = "operator", _reconcile_first(c, "its worker may have written")
-    elif any(turn == key for turn, _ in rows):
+    elif any(turn == key for turn, *_ in rows):
         kind, step = "fixer-retry", f"{rearm} re-arms it" + (
             f", and also re-arms {others}, which these findings do not need" if others else "")
     elif rows:
@@ -370,7 +370,7 @@ def fixer_retry(c, seat: str = "fixer") -> tuple[str, str, bool, tuple]:
     """``(command, "", False, rows)`` when ``retry`` would re-arm this head's ``seat`` turn (the
     fixer's by default), else ``("", why, blocked, ())``, ``blocked`` when a run is there but may
     have written (reconcile first): the ledger's own answer (``retry_action.plan``), so explain
-    never names a retry it refuses. ``rows``: the ``(turn_key, state, shown)`` of each row it
+    never names a retry it refuses. ``rows``: ``(turn_key, state, shown)`` for each row it
     re-arms, ``shown`` for the turn explain shows (#2410 review F2)."""
     import sqlite3
     from . import retry_action
