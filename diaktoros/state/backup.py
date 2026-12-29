@@ -677,8 +677,7 @@ def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
             else:
                 undo.append((path, None))
         if ledger and blanked is not None:
-            restore_undo.require_untouched(undo, staged, found)
-            restore_undo.blank_ledger([aside for _, aside in undo[-4:]], blanked)
+            restore_undo.blank_ledger(undo, staged, found, blanked)
         restore_undo.put_new(tmp, target)
 
 

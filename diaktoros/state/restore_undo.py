@@ -14,6 +14,8 @@ from .restore_checks import as_found, require_same, written_meanwhile
 
 FOREIGN = "another program wrote it"
 
+BLANK = 136        # the longest header of a ledger's files, the ``-shm``'s
+
 
 def require_links(staged: list[tuple[pathlib.Path, pathlib.Path, bool]]) -> None:
     """Fail, before any live file is moved, where a staged file or the live one it replaces
@@ -49,16 +51,22 @@ def require_untouched(undo: list, staged: list, found: dict | None, blanked=()) 
             require_same(path, aside, found, wal=path not in targets)
 
 
-def blank_ledger(asides: list, blanked: dict) -> None:
-    """Blank the headers of a ledger that was set aside, and of its sidecars: SQLite then refuses
-    every connection from before the restore ("file is not a database"). One could otherwise commit
-    to the deleted ledger, or write its old pages into the restored one, whose ``-wal`` it finds by
-    name (#3833). ``blanked`` keeps the bytes, for ``roll_back``."""
+def blank_ledger(undo: list, staged: list, found: dict | None, blanked: dict) -> None:
+    """Blank the headers of the ledger that ``undo`` ends with, and of its sidecars: SQLite then
+    refuses every connection from before the restore ("file is not a database"). One could
+    otherwise commit to the deleted ledger, or write its old pages into the restored one, whose
+    ``-wal`` it finds by name (#3833). ``blanked`` keeps the bytes, for ``roll_back``. Raises if the
+    ledger is not as ``found``, or if a commit reached its ``-wal`` before all were blank (#3838)."""
+    asides = [aside for _, aside in undo[-4:]]
+    was = asides[1].read_bytes() if asides[1] else None
+    require_untouched(undo, staged, found)
     for aside in filter(None, asides):
         with contextlib.suppress(PermissionError), aside.open("r+b") as file:
-            blanked[aside] = file.read(136)        # the longest of them, the ``-shm``'s
+            blanked[aside] = file.read(BLANK)
             file.seek(0)
             file.write(bytes(len(blanked[aside])))
+    if was is not None and asides[1].read_bytes()[BLANK:] != was[BLANK:]:
+        raise written_meanwhile(undo[-4][0])
 
 
 def _unblank(asides: list, blanked: dict) -> str:
@@ -67,7 +75,9 @@ def _unblank(asides: list, blanked: dict) -> str:
     try:
         for aside in filter(blanked.get, asides):
             with aside.open("r+b") as file:
-                file.write(blanked[aside])
+                if not any(file.read(BLANK)):      # a commit since has written its own
+                    file.seek(0)
+                    file.write(blanked[aside])
     except OSError as exc:
         from . import backup  # noqa: PLC0415 - it imports this module
         return (f"{exc}; its header is blank now, and the newest pre-restore backup in "

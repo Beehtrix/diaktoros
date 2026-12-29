@@ -583,6 +583,41 @@ class WrittenMeanwhile(Fixture):
                                          (5000, 4999))
                         self.assertEqual(con.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
 
+    def test_a_commit_while_the_old_ledger_is_blanked_stops_the_restore(self):
+        """#3838: it was reported, and in no file afterwards. ``at``: the header it comes before.
+        ``reset``: the commit starts the ``-wal`` over, so it does not grow, or was empty."""
+        backup.create(self.archive)
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("CREATE TABLE late (x)")
+            con.commit()
+            for row, (at, reset) in enumerate((at, reset) for at in range(3)
+                                                 for reset in ("", "RESTART", "TRUNCATE")):
+                with self.subTest(at=at, reset=reset):
+                    migrate.marker_path().unlink(missing_ok=True)
+                    con.execute("DELETE FROM late WHERE x < 0")
+                    con.commit()
+                    if reset:
+                        con.execute(f"PRAGMA wal_checkpoint({reset})").fetchall()
+                    real, opened = Path.open, []
+
+                    def late(path, mode="r", *a, real=real, opened=opened, at=at, row=row, **kw):
+                        if mode == "r+b":
+                            opened.append(path)
+                            if len(opened) == at + 1:
+                                con.execute("INSERT INTO late VALUES (?)", (row,))
+                                con.commit()
+                        return real(path, mode, *a, **kw)
+                    with mock.patch.object(Path, "open", late):
+                        code, text = self.restore()
+                    self.assertEqual(code, 2, text)
+                    self.assertIn(f"{self.db} was written while the restore ran", text)
+                    self.assertNotIn("could not be undone", text)
+                    with contextlib.closing(sqlite3.connect(self.db)) as new:
+                        self.assertEqual(new.execute("SELECT max(x) FROM late").fetchone(), (row,))
+                        self.assertEqual(new.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        self.assertEqual(self.litter(), [])
+
     def test_a_ledger_that_was_blanked_is_put_back_whole(self):
         backup.create(self.archive)
         with contextlib.closing(sqlite3.connect(self.db)) as con:
