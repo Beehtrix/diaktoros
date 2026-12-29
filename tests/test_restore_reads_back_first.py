@@ -8,7 +8,9 @@ Uses the ``test_backup`` fixture: a real temporary home, ledger, state files and
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
 import shutil
+import stat
 import sys
 import tarfile
 import tempfile
@@ -97,22 +99,44 @@ class ReadBackFirst(tb.Verify):
                 self.assertEqual(code, 0, text)
                 self.assertEqual(self.queue.read_bytes(), saved)
 
-    def test_the_private_copy_is_removed_and_a_file_that_is_no_backup_is_never_copied(self):
+    def test_the_private_copy_is_made_and_then_removed_whatever_the_restore_does(self):
         scratch = self.root / "scratch"
         scratch.mkdir()
-        good, bad = self.root / "good.tar.gz", self.root / "bad.tar.gz"
-        backup.create(good)
+        damaged, good = self.damaged_trailer(cut=6), self.root / "good.tar.gz"
+        real, seen = backup.verify, []
+
+        def verify(archive):
+            """The restore reads its own copy: in a private directory, with the given bytes."""
+            seen.append(archive)
+            self.assertEqual(archive.parent.parent, scratch)
+            self.assertEqual(stat.S_IMODE(archive.parent.stat().st_mode), 0o700)
+            self.assertEqual(archive.read_bytes(), given.read_bytes())
+            return real(archive)
+        full = mock.patch.object(backup, "_stage", side_effect=OSError(28, "No space left on device"))
+        for case, given, dry, failing, want in (
+                ("previewed", good, True, contextlib.nullcontext(), 0),
+                ("restored", good, False, contextlib.nullcontext(), 0),
+                ("refused in the preview", damaged, True, contextlib.nullcontext(), 2),
+                ("refused", damaged, False, contextlib.nullcontext(), 2),
+                ("failed while writing", good, False, full, 2)):
+            with self.subTest(case), mock.patch.object(tempfile, "tempdir", str(scratch)), \
+                    mock.patch.object(backup, "verify", verify), failing:
+                seen.clear()
+                code, text = self.run_cmd(cli.cmd_restore, file=str(given), dry_run=dry, force=True)
+                self.assertEqual(code, want, text)
+                self.assertEqual(len(seen), 1)
+                self.assertFalse(seen[0].exists())
+                self.assertEqual(list(scratch.iterdir()), [])
+                self.assertTrue(given.exists())
+
+    def test_a_file_that_is_no_backup_is_refused_by_its_own_name_and_never_copied(self):
+        bad = self.root / "bad.tar.gz"
         with tarfile.open(bad, "w:gz"):
             pass
-        with mock.patch.object(tempfile, "tempdir", str(scratch)):
-            for dry in (True, False):
-                code, text = self.run_cmd(cli.cmd_restore, file=str(good), dry_run=dry, force=True)
-                self.assertEqual(code, 0, text)
-                self.assertEqual(list(scratch.iterdir()), [])
-            with mock.patch.object(shutil, "copyfile") as copied:
-                code, text = self.run_cmd(cli.cmd_restore, file=str(bad), dry_run=False, force=True)
+        with mock.patch.object(shutil, "copyfile") as copied:
+            code, text = self.run_cmd(cli.cmd_restore, file=str(bad), dry_run=False, force=True)
         self.assertEqual(code, 2, text)
-        self.assertIn(f"{bad} is not a diaktoros backup", text)      # the name as it was given
+        self.assertIn(f"{bad} is not a diaktoros backup", text)
         copied.assert_not_called()
 
     def test_the_read_back_keeps_one_member_on_disk_at_a_time(self):
