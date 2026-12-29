@@ -131,6 +131,7 @@ a field is absent/blank.
 | `main_flake_rerun` | Rerun a flaky red main once | bool | `false` | [`main_flake_rerun`](configuration.md#write-policy-and-attribution) |
 | `pr_infra_rerun` | Rerun a PR's infrastructure failure once | bool | `true` | [`pr_infra_rerun`](configuration.md#write-policy-and-attribution) |
 | `ci_setup_steps` | Setup steps (exact names, comma-separated) | str | blank | [`ci_setup_steps`](configuration.md#write-policy-and-attribution) |
+| `release_signers` | Agents that sign pull requests (comma-separated) | str | blank | [`release_signers`](configuration.md#write-policy-and-attribution) |
 | `update_behind` | Bring a behind loop PR up to date | bool | `false` | [`update_behind`](configuration.md#write-policy-and-attribution) |
 | `change_proof` | Prove the changed tests | bool | `false` | [`change_proof`](configuration.md#write-policy-and-attribution) |
 | `change_proof_max` | Changed tests proved per head | str | blank | [`change_proof_max`](configuration.md#write-policy-and-attribution) |
@@ -169,7 +170,7 @@ The boolean reader recognizes actual booleans and case-insensitive `true/on/yes/
 Loop JSON booleans remain strict. The `set --attribution` CLI accepts only `on` or `off`.
 
 List fields are split on commas: `required_checks` and `ci_setup_steps` on commas outside
-parentheses, `prices` entries on commas, and `generated` and `ci_coverage` entries on `;;`.
+parentheses, `prices` entries and `release_signers` on commas, and `generated` and `ci_coverage` entries on `;;`.
 `ingress` and `merge_check` take any case.
 
 `settings` marks stored values `[set]` and others `[default]`. A display label is not proof

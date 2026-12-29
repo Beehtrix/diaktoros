@@ -917,7 +917,13 @@ What it reads, and what it says:
   the announcement or the website's data. A second part, how the agents challenged each other,
   holds the last three:
   - **Pull requests merged** is every one in the range, one that was later reverted too, by the
-    account that opened it.
+    account that opened it. Where agents share an account and sign their descriptions, that
+    account's are counted by signature too: list the names in `release_signers` (`set
+    --release-signer NAME`). A signature is a line of its own that is a dash and a listed name,
+    `— Robin` or `--Robin`, whatever its case; the last one counts, and a tool's footer may follow
+    it. It counts only on a pull request of the loop's own or its maintainers' accounts, and one
+    that may be quoted (in a code block, a comment or a quoted reply) is not read. A pull request
+    with none is unsigned: nothing is guessed from its branch or its wording.
   - **Issues resolved** are those closed as completed and still closed. "By a pull request in this
     release" is GitHub's own link from the issue to a merged pull request of the range.
   - **Reviews** are the reviewer's, from the ledger, with a verdict on record.
@@ -1159,6 +1165,7 @@ requires a toolchain.
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting) |
 | `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it) (default: the plugin setting, else none) |
+| `--release-signer` | `NAME` (repeatable) |  | an agent that signs its pull requests' descriptions with a line of its own, `— NAME` or `--NAME`: `release` counts the pull requests of an account several agents share by who signed them (#3488) (repeat it) (default: the plugin setting, else none) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as: a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (default: the plugin setting, else 5) |
 | `--shadow-escalate` | `on` \| `off` |  | on: a PR is not ready to merge while its shadow review is running, or after it requested changes; needs --shadow-every 1 or a --shadow-always-path (default: the plugin setting, else off) |
@@ -1384,6 +1391,7 @@ off.
 | `--operator-agent` | `OPERATOR_AGENT` (repeatable) |  | a GitHub login of an agent that posts as the operator's own account; its comments reach the seats as maintainer data, labelled operator agent (repeat it, or comma-separated) (default: the plugin setting) |
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting) |
 | `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it) (default: the plugin setting, else none) |
+| `--release-signer` | `NAME` (repeatable) |  | an agent that signs its pull requests' descriptions with a line of its own, `— NAME` or `--NAME`: `release` counts the pull requests of an account several agents share by who signed them (#3488) (repeat it) (default: the plugin setting, else none) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as: a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (default: the plugin setting, else 5) |
 | `--shadow-escalate` | `on` \| `off` |  | on: a PR is not ready to merge while its shadow review is running, or after it requested changes; needs --shadow-every 1 or a --shadow-always-path (default: the plugin setting, else off) |
@@ -1512,6 +1520,8 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--no-required-checks` |  |  | clear the list: every check gates again (one of `--required-check`, `--no-required-checks`) |
 | `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it); replaces the list (one of `--ci-setup-step`, `--no-ci-setup-steps`) |
 | `--no-ci-setup-steps` |  |  | clear the list: only GitHub's own steps and the checkout, setup-* and cache actions count as setup (one of `--ci-setup-step`, `--no-ci-setup-steps`) |
+| `--release-signer` | `NAME` (repeatable) |  | an agent that signs its pull requests' descriptions with a line of its own, `— NAME` or `--NAME`: `release` counts the pull requests of an account several agents share by who signed them (#3488) (repeat it); replaces the list (one of `--release-signer`, `--no-release-signers`) |
+| `--no-release-signers` |  |  | clear the list: `release` reads no signature (one of `--release-signer`, `--no-release-signers`) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as: a second reviewer model whose verdicts are recorded, never posted; 'off' turns them off (one of `--shadow-profile`, `--no-shadow`) |
 | `--no-shadow` |  |  | turn shadow reviews off (one of `--shadow-profile`, `--no-shadow`) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (needs a shadow profile) |
