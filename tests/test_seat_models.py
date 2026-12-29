@@ -1636,6 +1636,22 @@ class HermesAgreement(unittest.TestCase):
         answer = json.loads(run.stdout.decode().strip().splitlines()[-1])
         return answer.get("api_mode") or "error:" + str(answer.get("error"))
 
+    def test_a_seat_sends_the_id_this_hermes_repairs(self):
+        """#3636: with this Hermes's own tables, and the wire OpenCode serves the repaired id on."""
+        for provider, model, sent, wire in (
+                ("deepseek", "deepseek-chat", "deepseek-flash", "chat_completions"),
+                ("zai", "zai/glm-5.1", "glm-5.1", "chat_completions"),
+                ("xiaomi", "MiMo-V2.5-Pro", "mimo-v2.5-pro", "chat_completions"),
+                ("anthropic", "anthropic:claude-opus-4.6", "claude-opus-4-6", "anthropic_messages"),
+                ("opencode-zen", "anthropic/claude-opus-4.6", "claude-opus-4-6", "anthropic_messages"),
+                ("openrouter", "claude-opus-4.6", "claude-opus-4.6", "chat_completions")):
+            with self.subTest(provider, model=model):
+                keys = ("DEEPSEEK", "GLM", "XIAOMI", "ANTHROPIC", "OPENCODE_ZEN", "OPENROUTER")
+                write_profile(self.home, "sent", {"provider": provider, "default": model},
+                              {f"{name}_API_KEY": _DUMMY for name in keys})
+                seat = seat_model.resolve_profile("sent", "reviewer", self.settings)
+                self.assertEqual((seat.model, seat.proxy_model, seat.api_mode), (model, sent, wire))
+
     def test_doctor_agrees_with_the_pinned_hermes_resolver(self):
         """Hermes on the Messages wire ⇒ doctor lists the extra; elsewhere ⇒ never requires it.
         Hermes refusing the provider (an error, or a wire the proxy cannot speak) ⇒ doctor's
