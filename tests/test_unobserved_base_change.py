@@ -187,9 +187,9 @@ class MovedDuringARefresh(unittest.TestCase):
             with mock.patch.object(st, "locked", locked):
                 self.refresh()
             return len(seen)
-        for event in ("edited", "unread"):
+        for event in ("edited", "unread", "moved_and_closed"):
             steps = at(0, event)
-            self.assertGreater(steps, 5)
+            self.assertGreater(steps, 4)
             for step in range(2, steps + 1):
                 at(step, event)
                 self.assertNotEqual(merge_check.posted_state(self.fix.st, 184, C), "success",
@@ -228,13 +228,37 @@ class MovedDuringARefresh(unittest.TestCase):
                 merge_check.base_moved(self.fix.loop, self.fix.st, number, PUSHED, "parent")
         self.when_reading = many
         self.refresh()
-        self.assertEqual(self.posted, ["pending"])
-        self.refresh()                              # settled ones of PRs no longer open are dropped
-        merge_check.base_settled(self.fix.st, 1000, PUSHED)
+        self.assertEqual(set(self.posted), {"pending"})
+
+    def listed_as_closed(self):
+        """A refresh whose complete listing no longer shows the PR."""
+        other = {**self.fix.child, "number": 185, "head": {"ref": "x", "sha": PUSHED}}
+        with mock.patch.object(merge_check.ready, "collect_kinds",
+                               return_value=([other], {185: []}, "")):
+            self.refresh()
+
+    def moved_and_closed(self):
+        self.edited()
+        self.listed_as_closed()
+
+    def test_nor_does_the_pr_closing_and_reopening_meanwhile(self):
+        # The refresh read the PR before it moved, and writes after it was closed and reopened.
+        for posted in (False, True):
+            with self.subTest(posted=posted):
+                self.fresh()
+                if posted:
+                    self.refresh()
+                self.when_reading = self.moved_and_closed
+                self.refresh()
+                self.assertEqual(merge_check.posted_state(self.fix.st, 184, C), "pending")
+
+    def test_a_success_no_longer_on_record_is_taken_back_too(self):
+        # Listed as closed just before it was reopened and moved: its success is still on GitHub.
         self.refresh()
-        with self.fix.st.locked():
-            kept = merge_check._moves(self.fix.st)
-        self.assertEqual(("1000" in kept, "1001" in kept, "184" in kept), (False, True, True))
+        self.listed_as_closed()
+        self.assertIsNone(merge_check.posted_state(self.fix.st, 184, C))
+        self.edited()
+        self.assertEqual(self.posted, ["success", "success", "pending"])
 
     def test_another_edit_does_not_settle_a_move_whose_own_read_failed(self):
         self.refresh()

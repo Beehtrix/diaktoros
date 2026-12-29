@@ -272,7 +272,6 @@ def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None,
     if error:
         log(f"merge check not refreshed: {error}")
         return 0
-    _forget_moves(st, moves, {str(p["number"]) for p in prs})
     written = 0
     required = _blocked_counts(loop, prs, kinds, only)
     for pr in prs:
@@ -331,8 +330,10 @@ def _post_changed(loop: dict, st, number: int, head: str, state: str, summary: s
         # it (#1258): a pending mark made mid-refresh, for a PR the listing predates, is
         # kept. Compared by content, not by wall-clock stamps, so a clock stepped back
         # between the two reads cannot make a later mark look older (#1260).
+        # Nor what was posted for one whose base moved: its success may have to be taken back.
+        moved = _moves(st)
         memory = {k: v for k, v in memory.items()
-                  if k in open_numbers or k not in before or v != before[k]}
+                  if k in open_numbers or k not in before or v != before[k] or k in moved}
         st.kv_set(path, memory)
     log(f"#{number} @ {head[:7]}: merge check {state}")
     return True
@@ -344,7 +345,9 @@ def _post_changed(loop: dict, st, number: int, head: str, state: str, summary: s
 # and the retarget recorded. A refresh compares it with what it saw when its own reads began. A
 # posted success carries the move it was decided after; one that carries another is taken back by
 # the gate or, where that found the writer busy, by whoever was (off Linux the lock is one for
-# every PR, so that may be another PR's writer).
+# every PR, so that may be another PR's writer). A move is kept when its PR closes: it may be
+# reopened at the same head while a refresh that read it before the move has yet to write. The
+# next one replaces it, so the file holds one short row for each PR ever moved onto the base.
 
 MOVES = "merge-check-moves.json"     # {"<pr>": {"head", "from", "id", "open"}}
 
@@ -368,12 +371,13 @@ def _moved_summary(move: dict) -> str:
 
 def base_moved(loop: dict, st, number: int, head: str, left: str) -> None:
     """A PR came onto the loop's base from ``left`` at ``head``: a success posted there is taken
-    back, and none decided before this is posted from now on; until ``base_settled``, none at all."""
+    back, and none decided before this is posted from now on; until ``base_settled``, none at all.
+    One that is not on record is written over too (``mark_pending``)."""
     import uuid
     with st.locked():
         st.kv_set(st.dir / MOVES, {**_moves(st), str(number): {
             "head": head, "from": left, "id": uuid.uuid4().hex, "open": True}})
-    _take_back(loop, st)
+    mark_pending(loop, st, number, head, f"moved here from {left}")
 
 
 def base_settled(st, number: int, head: str) -> None:
@@ -384,17 +388,6 @@ def base_settled(st, number: int, head: str) -> None:
         if (moves.get(str(number)) or {}).get("head") == head and moves[str(number)].get("open"):
             moves[str(number)]["open"] = False
             st.kv_set(st.dir / MOVES, moves)
-
-
-def _forget_moves(st, before: dict, open_numbers: set[str]) -> None:
-    """Drop the settled moves of PRs the listing shows gone, as ``before`` it (never one that came
-    since, or is not settled)."""
-    with st.locked():
-        moves = _moves(st)
-        kept = {k: v for k, v in moves.items()
-                if k in open_numbers or v.get("open") or v != before.get(k)}
-        if kept != moves:
-            st.kv_set(st.dir / MOVES, kept)
 
 
 def _overtaken(st) -> list[tuple[int, dict]]:
