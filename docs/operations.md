@@ -866,7 +866,10 @@ Pre-write transient failures wait two, four and eight minutes between attempts;
 the fourth failure exhausts the automatic retry chain. Due work resumes through
 worker-enabled recovery (events, finishing work or an armed watchdog sweep), not an
 independent timer. A turn-budget kill fails immediately rather than automatically repeating
-the same over-budget turn. A separate case is a clean agent exit without any broker call.
+the same over-budget turn. A turn that used up its steps (its error starts `ran out of steps`:
+it was nudged near its step cap, exited non-zero and saw no provider error) is run once more, not
+three times; a fix turn answering a verdict instead gets
+[its one retry](concepts.md#a-fix-turns-note). A separate case is a clean agent exit without any broker call.
 The host classifies it as unpublished (no broker write was attempted) and retries it once
 with a nudge to publish. If that attempt also exits without calling the broker, it fails
 for operator review. This is not a retry path for a denied or uncertain write.

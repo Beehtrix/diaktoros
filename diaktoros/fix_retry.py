@@ -31,6 +31,8 @@ RETRY_KEY = 'nudged:'
 # How a turn the wall-clock budget killed ends (``turns._budget_kill_error``): out of time, not
 # steps, and the same budget would run out again, so it is never retried by itself.
 BUDGET_KILL = 'TimeoutExpired — killed at the'
+# How the ``error`` of a turn that used up its steps starts (``settle_steps``).
+STEPS = 'ran out of steps'
 # The retry's prompt, before "This round" (``turns._nudged``). Like the fixer's nudge
 # (``inference_proxy.FIXER_NUDGE``) it never asks for a partial push: that spends a verdict.
 RETRY_NUDGE = ("**The previous fix turn at this head ran out of steps before it pushed anything, "
@@ -103,6 +105,23 @@ def settle(turn) -> None:
     reran = not key and bool(dict(row).get('reran'))
     if (is_retry(key) or reran) and int(turn.observed.get('answered') or 0) > 0:
         turn.retry, turn.paced_until = False, None
+
+
+def settle_steps(turn) -> None:
+    """A turn of any seat that used up its steps is no transient failure: the same steps run out
+    again, each time for a whole turn's tokens. Hermes exits 1 for it as for a crash, so it is
+    told by the step-cap nudge, on a turn with no provider error and no ``error`` of its own (a
+    held account, a refusal). Its ``error`` then says so, and by it ``provider_refusal.attempts``
+    counts its attempts. The gate's own fix turn ends at once, since the sweep or the gate owes
+    it the retry that is told so (``owed``). Any other is run once more, unless the attempt
+    before it ended so too."""
+    row, seen = turn.row, turn.observed
+    if (row is None or not turn.retry or turn.error is not None or seen.get('provider_error')
+            or not int(seen.get('nudged') or 0) > 0):
+        return
+    again = row['retries'] and str(row['error'] or '').startswith(STEPS)
+    turn.error = f'{STEPS} (turn exited with status {turn.rc})'
+    turn.retry = not (again or row['seat'] == 'fixer' and not row['turn_key'])
 
 
 def owed(loop: dict, db, number: int, head: str, latest: dict) -> str | None:
