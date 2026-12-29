@@ -488,3 +488,14 @@ def pr_change(loop: dict, row, *, final: bool = False) -> PRChange:
     author = (pr.get('user') or {}).get('login') if isinstance(pr.get('user'), dict) else ''
     return PRChange(record, header + ''.join(diff_parts), partial,
                     author.lower() if isinstance(author, str) else '', description_section(body))
+
+
+def launch_change(loop: dict, row) -> PRChange:
+    """``pr_change`` for a turn that answers no verdict (a CI fix, a bounce). It never holds the
+    turn: what could not be read is said (``partial``). A moved head still ends it."""
+    try:
+        return pr_change(loop, row, final=True)
+    except ValueError as exc:
+        if str(exc) != 'PR unreadable':
+            raise
+        return PRChange('', '# The PR could not be read.\n', str(exc))

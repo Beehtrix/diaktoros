@@ -491,8 +491,8 @@ The watchdog can ask the fixer to repair a red required check without waiting fo
 
 A sweep considers open, non-draft PRs on the configured base by an allowlisted fixer who
 is not in `review_only`. It reads required-check results and queues at most one CI-fix
-turn per PR head. The host rechecks CI before launch and gives the fixer up to three
-failing job logs, including the failing step and bounded log tails, as untrusted data.
+turn per PR head. The host rechecks CI before launch and gives the fixer the PR's change, as in a
+fix round, and up to three failing job logs, including the failing step and bounded log tails, as untrusted data.
 GitHub serves each log through a redirect to its log storage; the host follows it over HTTPS
 only, and never sends the reader's token to the storage host.
 The fixer then asks for the next review. If the reviewer is still requested from before (no
