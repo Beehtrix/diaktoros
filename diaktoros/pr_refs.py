@@ -1,4 +1,4 @@
-"""The PR a commit names, read from its subject alone (#1635, #1699).
+"""The PR a commit names, read from its subject alone (#1635, #1699), and the repository a PR is in.
 
 A squash or rebase merge names its PR as ``title (#N)``; a merge commit as ``Merge pull request #N``.
 Nothing else is asked of GitHub, so a direct push whose subject ends in ``(#N)`` (an issue number,
@@ -24,3 +24,10 @@ def pr_number(subject: str) -> int:
     subject = subject or ""
     match = MERGE.match(subject) or SQUASH.search(subject)
     return int(match.group(1)) if match else 0
+
+
+def in_repo(part: dict | None, repo: str) -> bool:
+    """Whether GitHub says ``part`` (a PR's ``head`` or ``base``) is in ``repo``. A loop's ``repo`` is
+    lowercased, while GitHub's ``full_name`` keeps the owner's casing, so case never decides it."""
+    name = ((part or {}).get("repo") or {}).get("full_name")
+    return isinstance(name, str) and name.lower() == str(repo).lower()

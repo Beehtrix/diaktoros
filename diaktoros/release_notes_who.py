@@ -9,7 +9,9 @@ requests under the maintainer's account, and nothing read here tells the two apa
 author who is one of the loop's maintainers (or owns the repository) is a *maintainer's
 account*, said to be the maintainer or an agent working as them; any other author is an
 outside contributor; no login is unattributed. Nothing is inferred from a title, a branch
-name or a commit trailer.
+name or a commit trailer. Agents that share an account may sign their descriptions, and the loop
+may list their names (``release_signers``, #3488): ``signed`` is then the name, on a pull request
+of the loop's own or its maintainers' accounts, and nobody else's.
 
 From the ledger only counts leave: whether an issue fix opened the PR, and launched turns per
 seat on it. With no ledger, or an older one, attribution rests on the author and the
@@ -56,7 +58,8 @@ def attribute(loop: dict, db, entries: list, gaps: list) -> None:
             who, why = "outside", "the author is neither the loop's account nor a maintainer's"
         else:
             who, why = "unattributed", "no author was read"
-        entry.update(who=who, why=why, turns=turns.get(entry["number"], {}))
+        entry.update(who=who, why=why, turns=turns.get(entry["number"], {}),
+                     signed=entry["signed"] if login in agents | maintainers else None)
 
 
 def _ledger(db, repo: str, numbers: list, gaps: list) -> tuple[set, dict]:

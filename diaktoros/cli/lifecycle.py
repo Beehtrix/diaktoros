@@ -16,6 +16,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 
 from .. import (
     config,
@@ -687,15 +688,18 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
         print("\n".join(lines + [f"restore: REFUSED — {p}" for p in problems[:20]]
                          + ["nothing was written"]))
         return 2
+    # The same read-back as `backup --verify` (#1078), before a dry run's report and before a real
+    # restore's first write (#3534): what the preview refuses, the restore refuses.
+    unwritten = "dry run: nothing was written" if args.dry_run else "nothing was written"
+    with backup.nothing_written():
+        read, broken = backup.verify(archive)
+    if broken:
+        print("\n".join(lines + [f"restore: NOT RESTORABLE — {p}" for p in broken[:20]] + [unwritten]))
+        return 2
+    lines.append(f"restore: {read} member(s) read back; any ledger snapshot passed SQLite's "
+                 "integrity check")
     if args.dry_run:
-        read, broken = backup.verify(archive)    # the same read-back as `backup --verify` (#1078)
-        if broken:
-            print("\n".join(lines + [f"restore: NOT RESTORABLE — {p}" for p in broken[:20]]
-                             + ["dry run: nothing was written"]))
-            return 2
-        print("\n".join(lines + [f"restore: {read} member(s) read back; any ledger snapshot "
-                                 "passed SQLite's integrity check",
-                                 "dry run: nothing was written"]))
+        print("\n".join([*lines, unwritten]))
         return 0
     # Everything a restore writes that makes a loop an install (its files, then its routes,
     # shims and watchdog job) goes back with the host's install lock held, as one step no
@@ -752,11 +756,26 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
 
 
 def cmd_restore(args) -> int:
-    """``restore`` (#496): put a backup back, paused with migrate's marker; see ``backup``."""
+    """``restore`` (#496): put a backup back, paused with migrate's marker; see ``backup``.
+    Works on a private copy of the archive, so the bytes it checks are the bytes it puts back
+    whatever happens to the file it was given (#3534)."""
+    from ..state import backup
+    archive = pathlib.Path(args.file).expanduser()
+    try:
+        backup.read_manifest(archive)        # not a backup: refused by its own name, not copied
+        # A copy that cannot be removed afterwards does not turn a finished restore into a failure.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
+            return _restore_from(args, shutil.copyfile(archive, pathlib.Path(scratch) / "archive"))
+    except (backup.BackupError, OSError, sqlite3.Error, config.ConfigError) as exc:
+        print(f"cannot restore: {exc}")
+        return 2
+
+
+def _restore_from(args, archive: pathlib.Path) -> int:
+    """``cmd_restore`` on its private copy of the archive."""
     from ..state import backup
     from ..state import migrate
     from ..state import restore_checks
-    archive = pathlib.Path(args.file).expanduser()
     try:
         manifest = backup.read_manifest(archive)
         if args.dry_run:
@@ -775,9 +794,6 @@ def cmd_restore(args) -> int:
                 migrate.keep_left(left)
             return code
     except (migrate.MigrationBusy, migrate.RunsUnknown) as exc:
-        print(f"cannot restore: {exc}")
-        return 2
-    except (backup.BackupError, OSError, sqlite3.Error, config.ConfigError) as exc:
         print(f"cannot restore: {exc}")
         return 2
 

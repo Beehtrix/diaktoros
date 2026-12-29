@@ -12,7 +12,7 @@ import json
 import re
 from urllib.parse import quote
 
-from . import gh
+from . import gh, pr_refs
 
 SHA = re.compile(r"[0-9a-fA-F]{40}\Z")
 MAX_PARENT_DEPTH = 20
@@ -39,14 +39,10 @@ class Resolution:
     parents: tuple[int, ...] = ()
 
 
-def _repo(part: dict) -> str:
-    return ((part.get("repo") or {}).get("full_name") or "") if isinstance(part, dict) else ""
-
-
 def _fields(pr: dict, repo: str) -> tuple[str, str, str, str] | None:
     head, base = pr.get("head") or {}, pr.get("base") or {}
     if (not isinstance(head, dict) or not isinstance(base, dict)
-            or _repo(head) != repo or _repo(base) != repo):
+            or not pr_refs.in_repo(head, repo) or not pr_refs.in_repo(base, repo)):
         return None
     branch, head_sha = head.get("ref"), head.get("sha")
     base_ref, base_sha = base.get("ref"), base.get("sha")

@@ -477,6 +477,12 @@
         "default": "",
         "description": "The workflow steps, named exactly as GitHub shows them, that count as setup for the infrastructure rerun (pr_infra_rerun), besides GitHub's own (Set up job, Initialize containers) and the checkout, setup-* and cache actions, e.g. 'Install bubblewrap'. A failure in any other step, whatever its name, is a test failure and goes to the fixer (#670). Blank = not set here: the loop keeps its own list (default: none)"
       },
+      "release_signers": {
+        "label": "Agents that sign pull requests (comma-separated)",
+        "type": "str",
+        "default": "",
+        "description": "The agents that open pull requests from one shared account and sign the description with a line of its own, `— Name` or `--Name`, e.g. 'Robin, Wren'. `hermes dk release` counts that account's pull requests by who signed them (#3488). Only a signature on a pull request of the loop's own or its maintainers' accounts counts; one with none is counted as unsigned. Blank = not set here: the loop keeps its own list (default: none, and no signature is read)"
+      },
       "update_behind": {
         "label": "Bring a behind loop PR up to date",
         "type": "bool",
@@ -588,6 +594,7 @@
       "main_flake_rerun": false,
       "pr_infra_rerun": true,
       "ci_setup_steps": "",
+      "release_signers": "",
       "update_behind": false,
       "change_proof": false,
       "change_proof_max": "",
@@ -674,6 +681,7 @@
       "main_flake_rerun": "default",
       "pr_infra_rerun": "default",
       "ci_setup_steps": "default",
+      "release_signers": "default",
       "update_behind": "default",
       "change_proof": "default",
       "change_proof_max": "default",

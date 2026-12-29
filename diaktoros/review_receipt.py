@@ -7,7 +7,7 @@ import json
 import re
 import time
 
-from . import gh
+from . import gh, pr_refs
 from .state import ledger
 
 SHA = re.compile(r'[0-9a-f]{40}\Z')
@@ -82,9 +82,9 @@ def generation_for(pr, loop, number, head):
         raise ReceiptDenied('incomplete generation')
     ref, base_sha = base.get('ref'), base.get('sha')
     if (ref != loop.get('base') or not isinstance(base_sha, str) or not SHA.fullmatch(base_sha)
-            or (base.get('repo') or {}).get('full_name') != loop.get('repo')
+            or not pr_refs.in_repo(base, loop.get('repo'))
             or child.get('sha') != head or not SHA.fullmatch(head)
-            or ((child.get('repo') or {}).get('full_name') != loop.get('repo')
+            or (not pr_refs.in_repo(child, loop.get('repo'))
                 and not review_grant.fork_granted(loop, pr))):     # #2607: a granted fork's
         raise ReceiptDenied('stale or unresolvable generation')
     # This branch knows only the configured root base. In particular it does not
