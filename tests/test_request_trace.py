@@ -209,8 +209,11 @@ class Trace(unittest.TestCase):
         secret = {"type": "worker-prompt-text-snippet", "x": 1}
         cap = run_turn([responses(ASK, CALL), responses(ASK, secret), responses(ASK, CALL)],
                        [(10, 0), (10, 0), (10, 0)])
-        self.assertEqual([e.get("changed") for e in cap.trace.entries],
-                         [None, "other", "function_call"])
+        # An item of a type no client sends is replaced before it is traced (``inference_fields``)...
+        self.assertEqual([e.get("changed") for e in cap.trace.entries], [None, "user", "function_call"])
+        trace = request_trace.Trace("codex_responses")              # ...and is named here all the same
+        trace.see(responses(ASK, CALL))
+        self.assertEqual(trace.see(responses(ASK, secret))["changed"], "other")
         role = {"type": "message", "role": "worker-prompt-text-snippet"}
         cap = run_turn([responses(ASK, CALL), responses(ASK, role)], [(10, 0), (10, 0)])
         self.assertEqual(cap.trace.entries[1]["changed"], "other")

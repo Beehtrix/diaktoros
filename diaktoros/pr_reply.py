@@ -41,7 +41,7 @@ import os
 import sqlite3
 import time
 
-from . import config, fix_reply, gate, gh, unstick, util
+from . import config, fix_reply, fix_rescue, gate, gh, unstick, util
 from .run_supervisor import REARMABLE, views
 from .util import epoch, log, silence
 
@@ -141,9 +141,8 @@ def on_comment(loop: dict, number: int, login: str) -> None:
 
 def candidates(loop: dict, numbers: list[int]) -> list:
     """For each of the PRs ``numbers`` (the open ones), the newest fix turn (the verdict's own,
-    key ``""``) at each head, when that turn ended re-armable, however long ago. Per head: a
-    superseded turn at an old head, cancelled after the current head's turn ended, never hides
-    it (#2940 review F5); the callers keep the row at the PR's current head. Raises on a ledger that is there
+    ``fix_rescue.of_gate``) at each head, when that turn ended re-armable, however long ago. Per
+    head: a superseded turn at an old head, cancelled after the current head's turn ended, never hides it (#2940 review F5); the callers keep the row at the PR's current head. Raises on a ledger that is there
     but unreadable; none when there is no ledger."""
     if not numbers:
         return []
@@ -153,12 +152,13 @@ def candidates(loop: dict, numbers: list[int]) -> list:
     marks = ", ".join("?" * len(REARMABLE))
     try:
         con.row_factory = sqlite3.Row
+        con.create_function("of_gate", 1, fix_rescue.of_gate)
         return [dict(row) for row in con.execute(
             f"SELECT r.pr, r.head, r.id, r.state, r.updated FROM runs r WHERE r.repo=? "
-            f"AND r.seat='fixer' AND COALESCE(r.turn_key, '')='' AND r.state IN ({marks}) "
+            f"AND r.seat='fixer' AND of_gate(r.turn_key) AND r.state IN ({marks}) "
             f"AND r.pr IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM runs n "
             f"WHERE n.repo=r.repo AND n.pr=r.pr AND n.head=r.head AND n.seat='fixer' "
-            f"AND COALESCE(n.turn_key, '')='' AND n.updated>r.updated) "
+            f"AND of_gate(n.turn_key) AND n.updated>r.updated) "
             f"ORDER BY r.updated DESC",
             (loop["repo"], *REARMABLE, json.dumps([int(n) for n in numbers])))]
     finally:
