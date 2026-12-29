@@ -27,12 +27,15 @@ MISSING_BASELINE = ("the pre-retarget review list was unreadable when the retarg
 _UNREAD = object()
 
 
-def record(loop, st, number, head, base, *, watch=None):
+def record(loop, st, number, head, base, *, watch=None, left=None):
     """Quarantine a previously observed stacked child; return its hold if any.
 
     Caller must have verified the live PR. Never create a transition from an
-    untrusted webhook alone. A missing review-list baseline is a permanent
-    same-head hold: ordering old reviews against future reviews is unknowable.
+    untrusted webhook alone. ``left`` is the base GitHub's ``edited`` event says the PR
+    moved from at this head, for a child the watch state never saw there (#3630). It only adds a
+    hold, whatever was reviewed on this base before: that may predate the move. A missing
+    review-list baseline is a permanent same-head hold: ordering old reviews against future
+    reviews is unknowable.
     A complete baseline authorizes only the transition's one fresh isolated
     reviewer turn (``start_fresh_review``), never the old reviews themselves.
     """
@@ -40,6 +43,8 @@ def record(loop, st, number, head, base, *, watch=None):
     prior = st.transition_get(number)
     if isinstance(prior, dict) and prior.get("head") == head:
         return prior
+    if stacked is None and left and left != loop["base"]:
+        stacked = {"head": head, "base": left}
     if stacked is None or base != loop["base"]:
         return None
     reviews, error = gh.reviews_read(loop, number)
