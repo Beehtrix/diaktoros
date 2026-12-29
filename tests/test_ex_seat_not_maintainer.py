@@ -13,6 +13,7 @@ import test_token_file_settings as fixtures
 from test_token_file_settings import ADJ, READER
 
 from diaktoros import config, gh
+from diaktoros.cli import common as cli_common
 
 TRI, TRI2 = "tri-acct", "tri2-acct"
 
@@ -56,6 +57,30 @@ class ExSeatIsNoMaintainer(unittest.TestCase):
         self.assertEqual(self.maintainers(), {READER})
         self.assertNotIn(ADJ, self.loop_json()["tokens"])
 
+    def test_turning_adjudication_off_with_a_new_role_for_its_account(self):
+        # The command's other flags make the account a maintainer: it keeps its mapping, in the
+        # first of the two writes as well, so a refusal between them loses nothing.
+        write, tokens = cli_common._write_config, []
+
+        def written(loop, **kwargs):
+            path = write(loop, **kwargs)
+            tokens.append(sorted(self.loop_json()["tokens"]))
+            return path
+        self.with_adjudicator()
+        for role in ("--maintainer", "--operator-agent"):
+            with self.subTest(role), mock.patch.object(cli_common, "_write_config", written):
+                before = self.loop_file().read_bytes()
+                out = self.ok("set", "--loop", "widgets", "--adjudicator", "off", role, ADJ)
+                self.assertNotIn("token mapping", out)
+                self.assertEqual(self.maintainers(), {READER, ADJ})
+                self.assertEqual([ADJ in names for names in tokens], [True, True])
+                self.ok("set", "--loop", "widgets", "--adjudicator-profile", "arbiter")
+                self.loop_file().write_bytes(before)
+                tokens.clear()
+        self.ok("set", "--loop", "widgets", "--adjudicator", "off", "--maintainer", "owner")
+        self.assertEqual(self.maintainers(), {READER, "owner"})
+        self.assertNotIn(ADJ, self.loop_json()["tokens"])
+
     def test_identity_keeps_the_old_mapping_and_says_what_it_means(self):
         # `identity` promises that the old credential stays mapped until the operator removes it.
         self.with_adjudicator()
@@ -65,6 +90,18 @@ class ExSeatIsNoMaintainer(unittest.TestCase):
                           f"{TRI}={self.pat('tri')}")
         self.assertIn(ADJ, self.loop_json()["tokens"])
         self.assertIn(f"{ADJ} is in no seat now, but its token stays mapped", out)
+
+    def test_triage_shows_what_it_will_write(self):
+        self.install()
+        self.triage("--login", TRI, "--token", f"{TRI}={self.pat('tri')}")
+        change = ("--login", TRI2, "--token", f"{TRI2}={self.pat('tri2')}")
+        for extra in (("--dry-run",), ()):
+            out = self.triage(*change, *extra)
+            self.assertNotIn(f"{TRI} (the operator", out)
+            self.assertEqual(out.count(f"{TRI} is in no seat now: its token mapping is removed"), 1)
+        for extra in (("--dry-run",), ()):
+            out = self.ok("triage", "--loop", "widgets", "--disable", *extra)
+            self.assertEqual(out.count(f"{TRI2} is in no seat now: its token mapping is removed"), 1)
 
     def test_triage_turned_off_or_given_another_login(self):
         self.install()

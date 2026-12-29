@@ -704,13 +704,13 @@ def _install_shims(loop: dict, report: bool = True, pairs=None) -> bool:
         return False
 
 
-def _write_config(loop: dict, *, policy_change: bool = False, keep_old: bool = False) -> pathlib.Path:
+def _write_config(loop: dict, *, policy_change: bool = False, retire: bool = True) -> pathlib.Path:
     with config.push_policy_lock():
-        return _write_config_locked(loop, policy_change=policy_change, keep_old=keep_old)
+        return _write_config_locked(loop, policy_change=policy_change, retire=retire)
 
 
 def _write_config_locked(loop: dict, *, policy_change: bool = False,
-                         keep_old: bool = False) -> pathlib.Path:
+                         retire: bool = True) -> pathlib.Path:
     directory = config.config_dir()
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{loop['id']}.json"
@@ -730,7 +730,7 @@ def _write_config_locked(loop: dict, *, policy_change: bool = False,
         if current['repo'] != loop['repo']:
             raise config.ConfigError('repository changed during config update')
         loop = {**loop, 'unattended_fixer_push': current['unattended_fixer_push']}
-        loop = credentials.without_retired(current, loop, print, keep=keep_old)
+        loop = credentials.without_retired(current, loop, print) if retire else loop
     credentials.verify_newly_kept(loop, path)
     payload = json.dumps({k: v for k, v in loop.items() if v not in ({}, [], "")},
                          indent=2, sort_keys=True)

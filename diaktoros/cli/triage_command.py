@@ -49,6 +49,13 @@ def _triage_lines(loop: dict) -> list[str]:
             _auto_offer_line(triage)]
 
 
+def _retiring(loop: dict, updated: dict) -> tuple[dict, list[str]]:
+    """``updated`` as it will be written, so shown, without a login this takes out of triage
+    (#3645), and the lines that say so."""
+    lines: list[str] = []
+    return credentials.without_retired(loop, updated, lines.append), lines
+
+
 def _typed_maintainers(args, loop: dict) -> list[str] | None:
     """``--maintainer``: typed text, so split on commas and checked as ``set --maintainer``
     checks it (#2941 review, F8); ``--maintainer ''`` clears the list, and omitting it keeps the
@@ -250,10 +257,10 @@ def cmd_triage(args) -> int:
         if not old_name:
             print(f"[{loop['id']}] issue triage already off")
             return 0
-        updated = config.normalize({**loop, "triage": {}})
+        updated, retired = _retiring(loop, config.normalize({**loop, "triage": {}}))
         if args.dry_run:
             print(f"[{loop['id']}] dry run — would turn issue triage off: remove route {old_name}"
-                  + (" and its repo hook" if admin else "") + "; nothing written")
+                  + (" and its repo hook" if admin else "") + "; nothing written", *retired, sep="\n")
             return 0
         hook_lines = []
         if admin:
@@ -280,7 +287,7 @@ def cmd_triage(args) -> int:
             routes.restore_entries({old_name: None})
             route_intent.forget(loop, [old_name])
         print(f"[{loop['id']}] issue triage off: route {old_name} removed")
-        for line in hook_lines + [f"  {line}" for line in shims]:
+        for line in hook_lines + retired + [f"  {line}" for line in shims]:
             print(line)
         if not admin:
             print(f"  the repo hook posting to {old_name} (if any) is left: it now gets 404s — "
@@ -299,9 +306,8 @@ def cmd_triage(args) -> int:
     login = args.login or current.get("login")
     if login:
         block["login"] = login
-    # The maintainers and the issue-fix daily cap stand on their own (#1217): turning issue
-    # fixes off (--fix-label '') keeps them. --maintainer '' clears the list. The maintainers live
-    # at the loop's top level (#1222), so turning triage off keeps them too.
+    # The maintainers and the issue-fix daily cap stand on their own (#1217): --fix-label ''
+    # keeps them, and turning triage off keeps the maintainers (#1222). --maintainer '' clears.
     maintainers = _typed_maintainers(args, loop)
     if maintainers is None:
         return 2
@@ -347,7 +353,8 @@ def cmd_triage(args) -> int:
     except config.ConfigError as exc:
         print(f"refused: {exc}")
         return 2
-    for line in _triage_lines(updated):
+    updated, retired = _retiring(loop, updated)
+    for line in _triage_lines(updated) + retired:
         print(line)
     if args.dry_run:
         hook_note = ""

@@ -138,10 +138,7 @@ def _check(args, loop: dict):
         except config.ConfigError as exc:
             print(f"refused: {exc}")
             return 2
-        # Here, not only at the write: ``set`` writes its other changes from this loop (#3645).
-        retired = []
-        updated = credentials.without_retired(loop, updated, retired.append)
-        return {**plan, "off": True, "updated": updated, "retired": retired}
+        return {**plan, "off": True, "updated": updated}
 
     d = settings_form.settings_defaults(cli_common._SETTINGS)
     profile = (str(getattr(args, "adjudicator_profile", None) or "").strip()
@@ -164,6 +161,18 @@ def _check(args, loop: dict):
     return {**plan, "off": False, "updated": updated, "route": route, "profile": profile}
 
 
+def settled(plan, final: dict) -> dict:
+    """``final``, the loop as the whole ``set`` leaves it, without the account ``--adjudicator
+    off`` retires (#3645). What its other flags make of that account counts, so the plan's own
+    write, the first of two, keeps or drops the same mapping."""
+    if plan and plan["off"]:
+        plan["retired"] = []
+        final = credentials.without_retired(plan["loop"], final, plan["retired"].append)
+        plan["updated"] = {**plan["updated"], "tokens": {
+            name: raw for name, raw in plan["updated"]["tokens"].items() if name in final["tokens"]}}
+    return final
+
+
 def _commit(plan) -> int:
     """Write a plan from ``_check`` (0 or None: nothing to change). On: the route is written
     the way ``init --adjudicator-route`` writes it (ownership check, intent record, shim) and the
@@ -183,13 +192,15 @@ def _commit(plan) -> int:
 
 def _committed(plan: dict) -> int:
     """``_commit``'s writes, on or off, with the host's install lock held."""
+    if "retired" not in plan:       # no other setting changes with it
+        settled(plan, plan["updated"])
     loop, updated, old_route = plan["loop"], plan["updated"], plan["old_route"]
     path = config.config_dir() / f"{loop['id']}.json"
     if plan["off"]:
         with route_rebind.rebinding(loop):      # what a rollback restores, read under it (#2996 F5)
             previous_config, previous_route = path.read_bytes(), routes.route(old_route)
             try:
-                cli_common._write_config(updated)
+                cli_common._write_config(updated, retire=False)     # ``settled`` did
                 routes.remove_route(old_route)
                 route_intent.forget(loop, [old_route])
             except Exception as exc:

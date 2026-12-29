@@ -267,8 +267,8 @@ def cmd_identity(args) -> int:
     raw["seats"] = seats_cfg
     try:
         updated = config.normalize(raw)
-        # The checks every other identity write runs: the reader and the seats stay distinct
-        # accounts (a shared one leaves the broker denying every write), each mapped and private.
+        # As every identity write: distinct accounts (the broker denies a shared one), each mapped
+        # and private.
         credentials.verify_credentials(updated, {"read", seat} if seat != "read" else {"read"})
         credentials.verify_seats(updated, {seat} & set(config.SEAT_KEYS))
         account = gh.principal(updated, login)
@@ -289,7 +289,8 @@ def cmd_identity(args) -> int:
         print(f"[{lid}] dry run: {seat} {old or '(none)'} → {login} ({kind}); resolved on GitHub as "
               f"{account.get('login')} (id {account.get('id')}); nothing written")
         return 0
-    cli_common._write_config(updated, keep_old=True)
+    cli_common._write_config(updated, retire=False)
+    credentials.without_retired(loop, updated, print, keep=True)
     print(f"[{lid}] {seat}: {old or '(none)'} → {login} ({kind}); resolved on GitHub as "
           f"{account.get('login')} (id {account.get('id')})")
     if old and old.lower() != login.lower() and seat in ("reviewer", "fixer"):
