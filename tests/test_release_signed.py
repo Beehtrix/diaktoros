@@ -139,6 +139,11 @@ class Signature(unittest.TestCase):
             for above in ("", "\u2014 Wren\n\n"):
                 with self.subTest(quote, above=above):
                     self.assertEqual(signer(f"{above}{quote}\n\u2014 Robin", NAMES), name)
+        # A block that starts below the comment does (F2 of the review of #3830), unlike what only looks like one.
+        for line, name in (("# A heading", "Robin"), ("---", "Robin"), ("- an item", "Robin"), ("1. one", "Robin"),
+                           ("2. two", None), ("    # text", None), ("#text", None), ("--> # text", None)):
+            with self.subTest(line):
+                self.assertEqual(signer(f"> q <!-- a\nb -->\n{line}\n\u2014 Robin", NAMES), name)
         # Nor does a code block above it close the one that a signature may be in.
         self.assertIsNone(signer(f"- {FENCE}\n<b>\n  <!-- a -->\n- {FENCE}\n\u2014 Robin", NAMES))
         # Read once, however many signatures the quote holds (review of #3830, F1).

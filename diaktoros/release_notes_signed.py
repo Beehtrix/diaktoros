@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 
-from .md_fences import RAW, TAG, unfenced
+from .md_fences import BREAK, ITEM, RAW, TAG, indent, interrupts, unfenced
 from .release_notes_bare import _LINE_END, _QUOTE, _closes
 
 _SIGNED = re.compile(r" {0,3}(?:\u2014|--)[ \t]*(\S(?:.*\S)?)[ \t]*")
@@ -106,10 +106,13 @@ def _uncommented(token) -> str:
 
 def _quoted(shown: list, blocks: list) -> list:
     """For each line, whether the paragraph that it goes on from has a block quote. A comment inside a
-    paragraph does not end it, though its lines are blank in ``shown`` (#3829)."""
+    paragraph does not end it, though its lines are blank in ``shown`` (#3829); a heading, a break or a
+    list item does."""
     quoted = [False]
     for line, block in zip(shown, blocks, strict=True):
-        quoted.append(bool((line + block).strip() and (quoted[-1] or _QUOTE.match(line))))
+        ends = not (line + block).strip() or indent(block) < 4 and (
+            BREAK.match(block) or (item := ITEM.match(block)) and interrupts(item, 0, [], []))
+        quoted.append(bool(_QUOTE.match(line) or quoted[-1] and not ends))
     return quoted
 
 
