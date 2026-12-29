@@ -585,8 +585,8 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
     a cut or damaged tail fails here even when every member reads) and opens each ledger snapshot
     with SQLite's integrity check. Returns ``(members read, problems)``; no problems means the
     archive is restorable as far as its bytes go. Whether it is *safe* to restore here is
-    ``restore_checks.unsafe``'s question, which ``restore --dry-run`` asks too. A manifest that does not read
-    raises ``BackupError``."""
+    ``restore_checks.unsafe``'s question. ``restore`` asks both, dry run or not. A manifest
+    that does not read raises ``BackupError``."""
     manifest = read_manifest(archive)
     problems: list[str] = []
     read = 0
@@ -611,6 +611,7 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
                     why = _ledger_problem(copy)
                     if why:
                         problems.append(f"{entry['path']}: {why}")
+                copy.unlink()        # one member's room at a time: every restore needs it (#3534)
         _read_stream_to_end(archive)
     except (OSError, EOFError, tarfile.TarError, zlib.error) as exc:
         problems.append(f"the archive cannot be read to its end ({type(exc).__name__}: {exc})")
