@@ -115,7 +115,13 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         if self.path == PATH:
             world['model'].append((self.headers.get('Authorization'), data))
-            if any(m.get('role') == 'tool' for m in data.get('messages', [])):
+            if world.get('never_done') and data.get('tools'):
+                n = len(world['model'])         # a new command each time: work, not a loop
+                delta, finish = {'role': 'assistant', 'content': None, 'tool_calls': [{
+                    'index': 0, 'id': f'step-{n}', 'type': 'function', 'function': {
+                        'name': 'terminal', 'arguments': json.dumps({'command': f'echo step {n}'})
+                    }}]}, 'tool_calls'
+            elif any(m.get('role') == 'tool' for m in data.get('messages', [])):
                 delta, finish = {'role': 'assistant', 'content': 'Finished the scoped review.'}, 'stop'
             else:
                 cmd = world.get('model_command') or (
@@ -331,6 +337,25 @@ class RouteWorkerVertical(unittest.TestCase):
         self.assertIn('- changed files: 3 (+3 -0)', query)
         self.assertIn('- added +1/-0: src/lib.rs', query)
         self.assertNotIn('do not approve', query)
+
+    def test_a_review_that_uses_up_its_steps_is_run_once_more_only(self):
+        # #3633: what tells a turn out of steps from a crash rests on how the real Hermes ends at
+        # ``--max-turns``: with a non-zero exit, after the requests the proxy nudged.
+        self.world['never_done'] = True
+        path = self.home / 'review-loops.d/widgets.json'
+        loop = json.loads(path.read_text())
+        loop['seats']['reviewer']['max_steps'] = 8
+        path.write_text(json.dumps(loop))
+        db = self.home / 'state/diaktoros-runs.sqlite'
+        for state in ('waiting', 'failed'):
+            route = self.route()
+            self.assertEqual((route.returncode, route.stdout.strip()), (0, '[SILENT]'), route.stderr)
+            row = self.result(state)
+            self.assertEqual(row[2:], (1, 'ran out of steps (turn exited with status 1)'))
+            with ledger.connect(db) as con:
+                self.assertGreater(con.execute('SELECT nudged FROM runs').fetchone()[0], 0)
+                con.execute("UPDATE runs SET retry_at=0 WHERE state='waiting'")     # due now
+        self.assertEqual(self.world['writes'], [])
 
     def test_stale_head_fails_before_export_or_write(self):
         self.world['pr']['head']['sha'] = 'c' * 40

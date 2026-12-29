@@ -418,10 +418,25 @@ for name in (routing_names(requested) if secrets is not None else ()):
     if name in secrets:
         os.environ[name] = secrets[name]
 
+def sent_model(provider):
+    """The id Hermes sends this provider (#3636): its agent repairs the configured one for the
+    provider it runs on (a vendor prefix, a retired alias, the case). The sandbox's Hermes cannot,
+    because the only provider it sees is the bridge, and the proxy forces the id it is given."""
+    try:
+        from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
+        if provider in _AGGREGATOR_PROVIDERS:       # AIAgent leaves these as typed
+            return model
+        return normalize_model_for_provider(model, provider) or model
+    except Exception:       # a Hermes that cannot say: as typed, which is what was always sent
+        return model
+
 def resolve():
     if requested == "claude-subscription-directsdk-experimental":
         os.environ["PATH"] = "/usr/local/bin:/usr/bin:/bin:" + os.path.join(os.environ["HOME"], ".local/bin")
     runtime = rp.resolve_runtime_provider()
+    sent = sent_model(str(runtime.get("provider") or ""))
+    if sent != model and str(runtime.get("provider") or "").startswith("opencode-"):
+        runtime = rp.resolve_runtime_provider(target_model=sent)      # its model picks the wire
     key = runtime.get("api_key")
     key = key() if callable(key) else key
     return runtime, key, callable(runtime.get("api_key"))
@@ -467,7 +482,7 @@ if mode == "refresh" and stale and digest(key) == stale:
 base_url = str(runtime.get("base_url") or "")
 key = key if isinstance(key, str) else ""
 oauth = provider in oauth_providers or requested in oauth_providers
-scheme, headers, identity, wire_model = "bearer", {}, "", model
+scheme, headers, identity, wire_model = "bearer", {}, "", sent_model(provider)
 if api_mode == "anthropic_messages":
     try:
         from agent import anthropic_adapter as aa
@@ -486,7 +501,7 @@ if api_mode == "anthropic_messages":
             if style == "kimi":
                 headers.update(aa._attribution_headers())
         if not aa._is_nous_portal_endpoint(base_url):
-            wire_model = aa.normalize_model_name(model)
+            wire_model = aa.normalize_model_name(wire_model)
     except Exception as exc:
         done(kind="unsupported", model=model, requested=requested,
              error="cannot derive the Anthropic wire headers from this Hermes (" + text(exc) + ")")
@@ -503,10 +518,19 @@ else:
             headers = codex_cloudflare_headers(key, base_url=base_url)
         except Exception:
             headers = {}
+    if api_mode == "chat_completions":
+        # Some endpoints refuse a tool call sent back with no reasoning, so Hermes fills it in there
+        # (Kimi, by host or provider only). The sandbox's Hermes sees neither: it is told (#3637).
+        try:
+            from agent.message_sanitization import needs_reasoning_echo
+            echo = cfg.get("reasoning_echo") or needs_reasoning_echo(provider, model, base_url)
+        except Exception:       # a Hermes that cannot say: the profile's own word is left
+            echo = cfg.get("reasoning_echo")
+        identity = "reasoning_echo" if echo else ""
     if api_mode == "codex_responses":
         try:
             from agent.model_metadata import strip_codex_context_variant_suffix
-            wire_model = strip_codex_context_variant_suffix(model) or model
+            wire_model = strip_codex_context_variant_suffix(wire_model) or wire_model
         except Exception:
             pass
 
