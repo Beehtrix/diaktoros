@@ -47,6 +47,15 @@ class StepCap(Fixer):
         self.assertTrue(any("the sweep queues one retry" in o for o in self.notified),
                         self.notified)
 
+    def test_a_fix_turn_past_its_one_rerun_also_says_it_ran_out_of_steps(self):
+        self.assertEqual(self.run_fix(lambda: 1, key=tfr.RETRY, observed=OUT)[0][:2],
+                         ("failed", ENDED), "the verdict's retry")
+        _, run_id = self.run_fix(lambda: 0, key="")
+        with ledger.connect(self.sup.db) as con:
+            con.execute("UPDATE runs SET state='waiting', reran=1 WHERE id=?", (run_id,))
+        self.assertEqual(self.run_fix(lambda: 1, again=run_id, observed=OUT)[0][:2],
+                         ("failed", ENDED), "the gate's row after its re-run")
+
     def test_only_the_provider_error_keeps_the_four_attempts_near_the_cap(self):
         with mock.patch.object(config, "provider_breaker_failures", return_value=0):
             self.assertEqual(self.attempts(DOWN)[:2], (run_supervisor.MAX_RETRIES, "failed"))

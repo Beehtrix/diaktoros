@@ -420,7 +420,7 @@ class Worker(tsm.Base):
         row, _ = self.run_fix(lambda: 1, again=run_id, observed={"answered": 0})
         self.assertEqual(row[:2], ("waiting", "turn exited with status 1"))
         row, _ = self.run_fix(lambda: 1, again=run_id)
-        self.assertEqual(row[:2], ("failed", "turn exited with status 1"))
+        self.assertEqual(row[:2], ("failed", "ran out of steps (turn exited with status 1)"))
 
     def test_a_re_run_that_failed_before_its_launch_is_still_the_re_run(self):
         # The adjudicator's ruling at 9e271e5 (shadow F3): the re-run's launch read fails, which
@@ -433,7 +433,7 @@ class Worker(tsm.Base):
         self.assertFalse(self.launched)
         row, _ = self.run_fix(lambda: 1, again=run_id)
         self.assertIn(run_supervisor.PUBLISH_NUDGE.strip(), self.prompt)
-        self.assertEqual(row[:2], ("failed", "turn exited with status 1"))
+        self.assertEqual(row[:2], ("failed", "ran out of steps (turn exited with status 1)"))
         self.assertEqual(self.owed(), "")
         self.assertTrue(any("unstick --loop demo --pr 7" in o and "one retry" not in o
                             for o in self.notified), self.notified)
@@ -470,7 +470,7 @@ class Worker(tsm.Base):
         self.assertEqual(self.sup.submit("d-plain", "acme/widgets", 7, tsm.HEAD, "fixer"),
                          "rearmed")
         row, _ = self.run_fix(lambda: 1, again=run_id)
-        self.assertEqual(row[:2], ("failed", "turn exited with status 1"))
+        self.assertEqual(row[:2], ("failed", "ran out of steps (turn exited with status 1)"))
 
     def test_a_reply_with_no_usage_is_still_an_answer(self):
         # Review of #2867 round 3, F5: the provider reported no usage, so no output tokens.
