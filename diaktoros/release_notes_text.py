@@ -10,16 +10,11 @@ from __future__ import annotations
 from collections import Counter
 
 from .release_notes_entry import HIGHLIGHT_LABEL, KINDS
+from .release_notes_numbers import lines as number_lines
+from .release_notes_who import WHO
 
 HEADINGS = {"breaking": "Breaking changes", "feature": "Features", "fix": "Fixes",
             "docs": "Documentation", "internal": "Internal changes", "other": "Other changes"}
-# Who made a change: its heading, and how the announcement says it.
-WHO = {"agent": ("The loop's agents", "by the loop's agents"),
-       "marked": ("Agent-marked", "marked agent-authored"),
-       "bot": ("Bots", "by bots"),
-       "maintainer": ("Maintainers' accounts", "under maintainers' accounts"),
-       "outside": ("Outside contributors", "by outside contributors"),
-       "unattributed": ("Unattributed", "unattributed")}
 FOLDED = "internal"       # listed in full, inside a block a reader opens
 ONE = {"breaking": "breaking change", "feature": "feature", "fix": "fix",
        "docs": "documentation", "internal": "internal change", "other": "other change"}
@@ -164,6 +159,7 @@ def markdown(data: dict) -> str:
         out += ["", f"## Highlights ({len(picked)})",
                 f"Chosen by the `{HIGHLIGHT_LABEL}` label. Each is listed again under its kind "
                 "below, and counted there.", "", *map(_line, picked)]
+    out += number_lines(data)
     for kind in KINDS:
         rows = [e for e in changes if e["kind"] == kind]
         if not rows:

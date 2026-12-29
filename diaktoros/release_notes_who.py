@@ -25,6 +25,13 @@ from .state.ledger import read_only
 
 IN_BATCH = 500      # PR numbers per ``IN (...)`` read
 AGENT_LABEL = "agent-authored"
+# Who made a change: its heading, and how the announcement says it.
+WHO = {"agent": ("The loop's agents", "by the loop's agents"),
+       "marked": ("Agent-marked", "marked agent-authored"),
+       "bot": ("Bots", "by bots"),
+       "maintainer": ("Maintainers' accounts", "under maintainers' accounts"),
+       "outside": ("Outside contributors", "by outside contributors"),
+       "unattributed": ("Unattributed", "unattributed")}
 
 
 def attribute(loop: dict, db, entries: list, gaps: list) -> None:

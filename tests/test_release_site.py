@@ -30,8 +30,12 @@ class Site(unittest.TestCase):
         self.h, self.methods = History(), set()
 
     def request(self, loop, path, method="GET", body=None, login=None):
-        self.methods.add((method, body))
-        data, error = self.h.get(path)
+        if path == "/graphql":                               # the figures', not this format's
+            self.methods.add((method, "query"))
+            data, error = self.h.query(body["query"], body["variables"])
+        else:
+            self.methods.add((method, body))
+            data, error = self.h.get(path)
         return mock.Mock(data=data, error=error)
 
     def run_cli(self, *argv) -> str:
