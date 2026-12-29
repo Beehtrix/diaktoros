@@ -156,6 +156,65 @@ def _answering_runs(row, verdicts: list):
         run in rounds and rounds[run] <= sum(submitted <= at for submitted in asked))
 
 
+def _unposted_answers(row) -> list[dict]:
+    """The answers a fix turn pushed with that the run ledger does not know to be a PR comment
+    (#3629), oldest first, as ``fixer_answers.parse_answers_comment`` gives a posted one: GitHub
+    refused them, the POST's outcome is unknown, or it could not be recorded. The review was asked
+    for all the same, since the push stands, and this may be their only copy: so a ledger that
+    cannot be read puts the turn off, as ``ruled_round.after`` does, and so does none at all for a
+    turn the ledger itself queued (a trial or a self-test has none: ``id``)."""
+    import sqlite3
+    from .. import util
+    from . import views
+    try:
+        con = views.read_only_connect(run_supervisor.production_ledger(), strict=True)
+        if con is None:
+            if dict(row).get('id'):
+                raise run_supervisor.RetryableError("the run ledger is gone")
+            return []
+        try:
+            rows = con.execute(
+                "SELECT r.id, a.base, a.head, a.body, a.created, a.state, r.turn_key FROM fixer_answers a "
+                "JOIN runs r ON r.id=a.run_id WHERE a.repo=? AND a.pr=? AND a.head!=a.base "
+                "AND a.state!='posted' ORDER BY a.created", (row['repo'], row['pr'])).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as exc:
+        raise run_supervisor.RetryableError(
+            f"the run ledger is unreadable: {type(exc).__name__}") from exc
+    return [{'run': run, 'base': base, 'head': head, 'body': body, 'created_at': util.iso_at(created),
+             'merge': str(key or '').startswith(run_supervisor.CONFLICT_KEY),
+             'how': ("which could not be posted as a PR comment" if state == 'denied' else
+                     "whose PR comment the host could not confirm") + ", read from the host's ledger"}
+            for run, base, head, body, created, state, key in rows]
+
+
+def _answer_items(loop: dict, row, comments, verdicts: list, answered: set) -> list[tuple]:
+    """``pr_record``'s items for the fixer's published answers: ``verdicts`` as
+    ``_answering_runs`` takes them, ``answered`` the heads they were given at."""
+    from .. import attribution, fixer_answers
+    items = []
+    posted = [found for found in (fixer_answers.parse_answers_comment(comment, loop) for comment in
+                                  (comments if isinstance(comments, list) else [])) if found]
+    shown = {(found['base'], found['head']) for found in posted}
+    unposted = _unposted_answers(row) if row and dict(row).get('seat') != 'fixer' else []
+    belongs = _answering_runs(row, verdicts) if row and (posted or unposted) else None
+    for found in posted + [one for one in unposted if (one['base'], one['head']) not in shown]:
+        if found['base'] in answered or belongs and belongs(found['run'], found['created_at']):
+            what = (f"fixer's merge of the base into {found['base'][:12]} (a merge only: it "
+                    "answers no finding)" if found['merge'] else
+                    f"fixer's answers to the verdict at {found['base'][:12]}"      # #1907
+                    if found['base'] in answered else
+                    f"fixer's answers at {found['base'][:12]}, a head with no verdict of its own")
+            how = found.get('how') or "published through the broker"
+            items.append((found['created_at'], None,
+                          f"{what}, pushed as {found['head'][:12]} "
+                          f"({found['created_at'] or 'undated'}; the fixer "
+                          f"model's own words, {how})",
+                          attribution.unsign(found['body'])))
+    return items
+
+
 def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None) -> str:
     """The reviewer verdicts and the fixer's published answers, as the host read them. ``seen``
     receives the ids of the reviewer reviews the record shows, after both caps (#2402).
@@ -164,9 +223,11 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
     own login *and* the host's marker), and only those answering a verdict in ``reviews``, or sent
     back before a review (``_answering_runs``) — so a retargeted PR's fresh record does not
     inherit answers to verdicts it no longer counts, and a human's comment is never presented as
-    the fixer's side.
+    the fixer's side. Answers no comment here carries are read from the ledger
+    (``_unposted_answers``) and held to the same rule, whether or not GitHub's comments could be
+    read; not for the fixer, whose record shows no answers.
     """
-    from .. import attribution, fixer_answers, gate, gh, review_readback
+    from .. import attribution, gate, gh, review_readback
     items, verdicts = [], []
     answered = set()
     for review in reviews if isinstance(reviews, list) else []:
@@ -180,21 +241,7 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
                               f"{str(review.get('commit_id') or '?')[:12]} "
                               f"({review.get('submitted_at') or 'undated'})",
                               review_readback.unmark(attribution.unsign(review.get('body')))))
-    belongs = _answering_runs(row, verdicts) if row and comments else None
-    for comment in comments if isinstance(comments, list) else []:
-        found = fixer_answers.parse_answers_comment(comment, loop)
-        if found and (found['base'] in answered
-                      or belongs and belongs(found['run'], found['created_at'])):
-            what = (f"fixer's merge of the base into {found['base'][:12]} (a merge only: it "
-                    "answers no finding)" if found['merge'] else
-                    f"fixer's answers to the verdict at {found['base'][:12]}"      # #1907
-                    if found['base'] in answered else
-                    f"fixer's answers at {found['base'][:12]}, a head with no verdict of its own")
-            items.append((found['created_at'], None,
-                          f"{what}, pushed as {found['head'][:12]} "
-                          f"({found['created_at'] or 'undated'}; the fixer "
-                          "model's own words, published through the broker)",
-                          attribution.unsign(found['body'])))
+    items += _answer_items(loop, row, comments, verdicts, answered)
     items.sort(key=lambda item: item[0])
     dropped, items = max(len(items) - RECORD_ITEMS, 0), items[-RECORD_ITEMS:]
     if not items:

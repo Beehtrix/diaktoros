@@ -9,6 +9,9 @@ answers used to end the run ``uncertain`` with the reviewer seat held until an o
 - An answer naming no ID: a 5xx, or no answer at all (#1924). A review that did land may be
   missing from the PR's review list for a while, so the list is read over about three minutes.
 
+A 4xx (``gh.refused``) is neither: GitHub refused the POST, so nothing is read back and the claim
+is released (``ReviewRefused``).
+
 What the reads find:
 
 - **found**: the reviewer's review at this head (the same ID, or, with no ID, the same body),
@@ -27,7 +30,7 @@ import secrets
 import time
 
 from . import gh, review_receipt
-from .review_receipt import ReviewedPrIneligible, ReviewPostUnconfirmed
+from .review_receipt import ReviewedPrIneligible, ReviewPostUnconfirmed, ReviewRefused
 
 # Seconds before each read of the review by the ID its POST named: about a minute in all.
 BY_ID_WAITS = (0, 3, 7, 15, 35)
@@ -72,9 +75,12 @@ def post_and_confirm(loop, scope, ledger, verdict, body, state, principal_id, lo
                           body={'commit_id': scope.head, 'event': verdict, 'body': body})
     except Exception:
         response = None
+        gh._LAST.status = None                       # no answer: never an earlier call's status
     review_id = response.get('id') if isinstance(response, dict) else None
     if type(review_id) is int and review_id > 0:
         _by_id(loop, endpoint, scope.number, review_id, reader, want)
+    elif gh.refused(gh.last_status()):
+        raise ReviewRefused(gh.last_error())
     else:
         review_id = _listed(loop, scope.number, reader, want, _post_failure())
     final = gh.api(loop, path, login=reader)

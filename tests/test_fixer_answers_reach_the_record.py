@@ -58,19 +58,28 @@ class Record(unittest.TestCase):
             with self.subTest(seat):
                 self.assertIn("F1: fixed, see tests/test_x.py",
                               self.record(seat, [verdict(11, H1)], [comment]))
-        for unreadable in ("not a database", None):         # what the ledger says is then unknown
-            with self.subTest(unreadable=unreadable):
-                self.sup.db.unlink()
-                if unreadable:
-                    self.sup.db.write_text(unreadable * 100)
-                record = self.record("reviewer", [verdict(11, H1)], [comment])
-                self.assertIn("F1: fault 11", record)
-                self.assertNotIn("F1: fixed", record)
-                self.sup.db.touch()
+        self.sup.db.unlink()            # a trial, with no ledger: what one would say is unknown
+        record = self.record("reviewer", [verdict(11, H1)], [comment])
+        self.assertIn("F1: fault 11", record)
+        self.assertNotIn("F1: fixed", record)
 
     def test_answers_of_a_bounce_before_the_first_review(self):
         comment = self.answers(H1, key="bounce:0:1", text="No test: the change only renames a flag")
         self.assertIn("No test: the change only renames a flag", self.record("reviewer", [], [comment]))
+
+    def test_answers_that_could_not_be_posted_go_by_the_same_rule(self):
+        # #3629 reads these from the ledger: their only copy, whatever head they were written at.
+        for key, verdict_id, reviews in (("", 11, [verdict(11, H1)]), ("bounce:0:1", None, [])):
+            with self.subTest(key=key):
+                self.answers(MERGED, key=key, verdict_id=verdict_id)
+                with ledger.connect(self.sup.db) as con:
+                    con.execute("DELETE FROM fixer_answers")
+                    con.execute("INSERT INTO fixer_answers(run_id,repo,pr,base,head,body,state,"
+                                "created,updated) SELECT id,repo,pr,head,?,'F1: fixed, unposted',"
+                                "'denied',?,0 FROM runs WHERE turn_key=?", (H2, 1796126400, key))
+                self.assertIn("F1: fixed, unposted", self.record("reviewer", reviews, []))
+                self.assertNotIn("F1: fixed", self.record("reviewer", [], []) if verdict_id
+                                 else self.record("fixer", [], []))
 
     def test_answers_to_a_verdict_that_no_longer_counts_stay_out(self):
         # A same-head retarget: its reviews are dropped, and so are the answers to them.

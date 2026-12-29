@@ -894,7 +894,7 @@ reviewer-filed issue whose outcome is unknown) prohibits retry, as does current
 uncertainty or an operator-reconciliation/post-write quarantine history. It is not webhook replay.
 Even a broker record marked denied or nothing is a record, not permission to re-arm, except a
 fixer's answers comment or a reviewer-filed issue marked denied: authorization failed before any
-POST, so nothing was written; a re-armed fixer's answers replace its denied record.
+POST, or GitHub refused it (a 4xx), so nothing was written; a re-armed fixer's answers replace its denied record.
 
 ### Reconcile an uncertain run only after inspection
 

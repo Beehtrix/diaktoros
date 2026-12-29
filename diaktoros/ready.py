@@ -158,7 +158,8 @@ def assess_kinds(loop: dict, st, pr: dict, reviews, ci_state,
 
     try:
         for entry in gate_failures.open_for(loop, number):
-            add(FAILURE, "open gate failure: " + explain.gate_failure_line(entry)[:200])
+            if explain.blocks_prs(entry):
+                add(FAILURE, "open gate failure: " + explain.gate_failure_line(entry)[:200])
     except Exception as exc:
         add(PENDING, f"gate-failure ledger unreadable: {type(exc).__name__}")
     why.extend(_held_for_a_ruling(loop, st, number, head, reviews, latest))

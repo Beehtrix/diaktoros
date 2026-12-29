@@ -766,7 +766,8 @@ SEAT_PROVIDER = 'review-loop-seat'
 
 
 def sandbox_config(model: str, api_mode: str = 'chat_completions',
-                   client_identity: str = '', reasoning_effort: str = '') -> tuple[str, str, str]:
+                   client_identity: str = '', reasoning_effort: str = '',
+                   context_length: int = 0) -> tuple[str, str, str]:
     """``(config.yaml, .env, --provider)`` for the sandboxed Hermes of one seat.
 
     The sandbox speaks the seat's wire format to the local bridge and holds only a dummy key:
@@ -789,7 +790,9 @@ def sandbox_config(model: str, api_mode: str = 'chat_completions',
         raise TurnDenied('unsupported reasoning effort')
     agent = f'agent:\n  reasoning_effort: {reasoning_effort}\n' if reasoning_effort else ''
     tail = 'plugins:\n  enabled: []\nmemory:\n  memory_enabled: false\n' + agent
-    name = json.dumps(model)
+    # Its context window, when the profile states it (#3635): this Hermes cannot ask the provider,
+    # and would compress for the 256K it assumes of a model it does not know.
+    name = json.dumps(model) + (f'\n  context_length: {context_length}' if context_length else '')
     if api_mode == 'chat_completions' and client_identity == 'directsdk':
         provider = 'review-loop-directsdk-wire'
         return ('model:\n  provider: ' + provider + '\n  default: ' + name +
@@ -811,12 +814,12 @@ def sandbox_config(model: str, api_mode: str = 'chat_completions',
 
 
 def _write_sandbox_home(home: Path, model: str, api_mode: str, client_identity: str,
-                        reasoning_effort: str) -> str:
+                        reasoning_effort: str, context_length: int = 0) -> str:
     """Create the sandbox's Hermes home: its ``config.yaml``, the directsdk wire plugin when that
     client identity is used, and its ``.env``. Returns the provider the turn runs Hermes with."""
     home.mkdir(mode=0o700)
     config_text, env_text, provider = sandbox_config(model, api_mode, client_identity,
-                                                     reasoning_effort)
+                                                     reasoning_effort, context_length)
     (home / 'config.yaml').write_text(config_text)
     (home / 'config.yaml').chmod(0o600)
     if client_identity == 'directsdk':
@@ -907,13 +910,14 @@ def _private_work_root(loop: dict, work_root) -> Path:
     return parent
 
 
-def _write_home(native: bool, home: Path, model: str, api_mode: str, client_identity: str,
-                reasoning_effort: str):
-    """Write the sandbox's disposable HOME (native or bwrap layout); returns the provider."""
+def _write_home(native: bool, home: Path, credential, *seat):
+    """Write the sandbox's disposable HOME (native or bwrap layout) for ``seat``, the arguments of
+    ``_write_sandbox_home`` up to the context window; returns the provider."""
+    window = getattr(credential, 'provider_settings', {}).get('context_length', 0)
     if native:
         from . import native_turn
-        return native_turn.write_home(home, model, api_mode, client_identity, reasoning_effort)
-    return _write_sandbox_home(home, model, api_mode, client_identity, reasoning_effort)
+        return native_turn.write_home(home, *seat, window)
+    return _write_sandbox_home(home, *seat, window)
 
 
 def _stage_review(root: Path, review_diff: str | None) -> Path | None:
@@ -1156,7 +1160,8 @@ def run_turn(loop: dict, scope: broker_ipc.RunScope, *, source: Path, venv: Path
         root = Path(tmp)
         native = sys.platform == 'darwin'
         code, home, client = _stage_source(root, source, scope)
-        provider = _write_home(native, home, model, api_mode, client_identity, reasoning_effort)
+        provider = _write_home(native, home, credential, model, api_mode, client_identity,
+                               reasoning_effort)
         review = _stage_review(root, review_diff)
         checkout, prefetched, not_exported = _stage_checkout(
             loop, scope, root, merged=merged, progress=progress,

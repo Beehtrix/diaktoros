@@ -505,6 +505,9 @@ SETTINGS_SCHEMA: dict = {
     "release_signers": {"label": "Agents that sign pull requests (comma-separated)", "type": "str",
                         "default": "",
                         "description": "The agents that open pull requests from one shared account and sign the description with a line of its own, `— Name` or `--Name`, e.g. 'Robin, Wren'. `hermes dk release` counts that account's pull requests by who signed them (#3488). Only a signature on a pull request of the loop's own or its maintainers' accounts counts; one with none is counted as unsigned. Blank = not set here: the loop keeps its own list (default: none, and no signature is read)"},
+    "release_code": {"label": "Production code (globs, comma-separated)", "type": "str",
+                     "default": "",
+                     "description": "Globs that name this repository's production code, e.g. 'src/*, bin/*' (`*` also crosses `/`). `hermes dk release` counts the lines added and removed in the files they match, between the two ends of the release (#3488), and names the globs beside the figure. Blank = not set here: the loop keeps its own list (default: none, and no lines are counted)"},
     "update_behind": {"label": "Bring a behind loop PR up to date", "type": "bool", "default": False,
                       "description": "On: when a loop PR falls behind its base (GitHub reports it once the base requires branches to be up to date), the host merges the base into it as the fixer seat, if no turn of the PR is queued or running and the merge is clean (#1785). When the head before was approved and ready to merge but for being behind, and the base's new commits touch nothing the PR changed, the approval carries over to the merged head, which still needs green CI; otherwise the new head is reviewed as usual. Needs unattended fixer pushes. Off: a behind loop PR waits for a person or the fixer."},
     "change_proof": {"label": "Prove the changed tests", "type": "bool", "default": False,
@@ -799,6 +802,9 @@ def _apply_checks(overlaid, d, settings) -> None:  # noqa: ANN001
     if _form_value(settings, "release_signers") is not None:         # #3488
         overlaid["release_signers"] = lists.check_release_signers(
             lists.split_human_paths(d["release_signers"]), "settings")
+    if _form_value(settings, "release_code") is not None:
+        overlaid["release_code"] = lists.check_release_code(
+            lists.split_human_paths(d["release_code"]), "settings")
     if _form_value(settings, "human_paths") is not None:
         overlaid["human_paths"] = lists.check_human_paths(
             lists.split_human_paths(d["human_paths"]), "settings")

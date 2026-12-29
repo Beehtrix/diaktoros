@@ -316,7 +316,8 @@ class Worker(Base):
                             "retries=?", (retries,))
                 run_id = con.execute("SELECT id FROM runs").fetchone()[0]
             settings = {k: str(root) for k in ("source", "venv", "runtime", "rust")}
-            with mock.patch("diaktoros.seat_model.load_runtime", return_value=settings), \
+            with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=sup.db), \
+                 mock.patch("diaktoros.seat_model.load_runtime", return_value=settings), \
                  mock.patch("diaktoros.seat_model.resolve_seat"), \
                  mock.patch.object(config, "by_repo",
                                    return_value={**self.loop, "state_dir": str(root / "state")}), \
@@ -434,7 +435,8 @@ class Worker(Base):
                 staged.append(scope.role)
                 return trusted_turn._stage_pr(loop, scope, root / "export", [])
             settings = {k: str(root) for k in ("source", "venv", "runtime", "rust")}
-            with mock.patch("diaktoros.seat_model.load_runtime", return_value=settings), \
+            with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=sup.db), \
+                 mock.patch("diaktoros.seat_model.load_runtime", return_value=settings), \
                  mock.patch("diaktoros.seat_model.resolve_seat"), \
                  mock.patch.object(config, "by_repo",
                                    return_value={**self.loop, "state_dir": str(root / "state")}), \
