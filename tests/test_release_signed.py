@@ -31,19 +31,27 @@ class Signature(unittest.TestCase):
                            ("Text.\n\u2014 Night Heron", "Night Heron"),
                            ("\u2014 Robin" + FOOTER, "Robin"),
                            ("\u2014 Robin\n\nLater.\n\n\u2014 Wren", "Wren"),        # the last
-                           ("\u2014 Robin\n\n\u2014 Somebody", "Robin"),        # not a listed name
-                           (f"{FENCE}\ncode\n{FENCE}\n\u2014 Robin", "Robin"),
-                           ("<!-- a template's -->\n> quoted\n\n\u2014 Robin", "Robin"),
-                           ("Use `x` here.\n\u2014 Robin\n\nand `y`", "Robin"),
+                           ("\u2014 Robin\n\n\u2014 Somebody", "Robin")):       # not a listed name
+            with self.subTest(body):
+                self.assertEqual(signer(body, NAMES), name)
+
+    def test_what_else_the_description_holds_does_not_hide_it(self):
+        for body, name in ((f"{FENCE}\ncode\n{FENCE}\n\u2014 Robin", "Robin"),
                            # #3624: a code block after it, or an example in one, is passed over.
                            (f"\u2014 Robin\n\n{FENCE}\ncode\n{FENCE}", "Robin"),
+                           (f"\u2014 Robin\n\n{FENCE}\nnever closed", "Robin"),
                            (f"\u2014 Wren\n\n{FENCE}md\n\u2014 Robin\n{FENCE}\nText.", "Wren"),
                            ("\u2014 Wren\n\n~~~~\n~~~\n\u2014 Robin\n~~~\n~~~~", "Wren"),
-                           ("Mentions `<pre>` and `<!--`.\n\n\u2014 Robin", "Robin"),
-                           ("<details>\ntext\n\n</details>\n\n\u2014 Robin", "Robin"),
-                           ("<pre>\ntext\n</pre>\n\n\u2014 Robin", "Robin"),
+                           ("\u2014 Wren\n\n> \u2014 Robin", "Wren"),
+                           ("> A quote, and a stray `.\n\nText.\n\u2014 Robin", "Robin"),
+                           ("<!-- a template's -->\n> quoted\n\n\u2014 Robin", "Robin"),
+                           ("<!--\na template's\n-->\n\u2014 Robin", "Robin"),
                            ("\u2014 Robin\n<!-- a tool's mark -->", "Robin"),
-                           ("<pre><code>x</code></PRE>\n\n\u2014 Robin", "Robin")):
+                           ("Use `x` here.\n\u2014 Robin\n\nand `y`", "Robin"),
+                           ("Mentions `<pre>` and `<!--`.\n\n\u2014 Robin", "Robin"),
+                           ("<details><summary>s</summary>\n\ntext\n\n</details>\n\n\u2014 Robin", "Robin"),
+                           ("An <IMG src=x> and\n<br/>\n\n\u2014 Robin\n\n<sub>a tool</sub>", "Robin"),
+                           ("Said by <login> at <time>.\n\n<seat>\n\n\u2014 Robin", "Robin")):
             with self.subTest(body):
                 self.assertEqual(signer(body, NAMES), name)
 
@@ -57,19 +65,24 @@ class Signature(unittest.TestCase):
 
     def test_one_that_may_be_quoted_is_not_read(self):
         for body in (f"{FENCE}\n\u2014 Robin\n{FENCE}", f"{FENCE}\n\u2014 Robin", "~~~\n\u2014 Robin\n~~~\nText.",
-                     f"{FENCE}\na\n{FENCE}\n\n{FENCE}md\n\u2014 Robin", "<!--\n\u2014 Robin\n-->", "<!--\n\u2014 Robin",
-                     "~~~~\n~~~\n\u2014 Robin\n~~~\n~~~~",                 # a fence inside a fence
+                     f"{FENCE}\na\n{FENCE}\n\n{FENCE}md\n\u2014 Robin", "~~~~\n~~~\n\u2014 Robin\n~~~\n~~~~",
+                     f"{FENCE}\n{FENCE} not a close\n\u2014 Robin", f"- a\n  {FENCE}\n  \u2014 Robin\n  {FENCE}",
+                     "<!--\n\u2014 Robin\n-->", "<!--\n\u2014 Robin", "text <!-- open\n\u2014 Robin\n-->",
                      "> A reply:\n\u2014 Robin", "- > A reply:\n  more\n\u2014 Robin", "> \u2014 Robin",
-                     "`a span\n\u2014 Robin\nthat ends` here", "<pre>\n\u2014 Robin\n</pre>",
-                     # #3623: raw HTML with no end holds the rest, blank lines too.
-                     "<pre>\n\u2014 Robin", "<script>\n\n\u2014 Robin", "a <PRE>\n\nb\n\n\u2014 Robin",
-                     "<div>\n\u2014 Robin",
-                     # Only its own end tag ends one (review of #3622, F2).
-                     "<pre>\n</code>\n\n\u2014 Robin", "<pre>\n<code>x</code>\n\n\u2014 Robin",
-                     "<Script>\n</style></pre>\n\n\u2014 Robin","</pre>\n<pre>\n\n\u2014 Robin",
-                     f"\u2014 Robin\n\n{FENCE}\nnever closed", f"{FENCE}\n{FENCE} not a close\n\u2014 Robin"):
+                     "`a span\n\u2014 Robin\nthat ends` here"):
             with self.subTest(body):
                 self.assertIsNone(signer(body, NAMES))
+
+    def test_below_a_tag_that_may_hold_text_nothing_is_a_signature(self):
+        # #3623 and the reviews of #3622: which end tag ends what was got wrong three times, so no
+        # end tag is looked for.
+        for above in ("<pre>", "<script>\n", "a <PRE>\n\nb\n", "<pre>\n</code>\n", "<pre>\n</pre-foo>\n",
+                      "<pre>\n<!-- </pre> -->\n", "<pre>\n<code>x</code>\n", "<Script>\n</style></pre>\n",
+                      "</pre>\n<pre>\n", "<blockquote>\n", "a <code>b", "a <q>b\n", "<plaintext>\n", "<svg>\n",
+                      "<![CDATA[\n", "<?php\n", "<!DOCTYPE\n", "<pre>\ntext\n</pre>\n", "<div>", "<details>"):
+            with self.subTest(above):
+                self.assertIsNone(signer(f"{above}\n\u2014 Robin", NAMES))
+                self.assertIsNone(signer(f"{above}\n\u2014 Robin\n</pre></code>", NAMES))
 
 
 class Counted(unittest.TestCase):

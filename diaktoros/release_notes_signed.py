@@ -6,66 +6,49 @@ of the names the loop lists (``release_signers``), since a tool's footer can fol
 name after a dash is prose. Whose account it is, is for the caller: an outside contributor's
 signature is theirs to write and means nothing here (``release_notes_who``).
 
-A signature may be quoted: an example in a code block, a comment, raw HTML, a quoted reply. As in
-``release_notes_bare``, one that might be is left out, never taken. Fenced code blocks are passed
-over whole (#3624), and a description with one left open has no signature. Of the rest, the lines
-after a signature must close nothing that was opened before it, and the lines before it must leave
-nothing open.
+A signature may be quoted: an example in a code block, a comment, raw HTML, a quoted reply. The
+description is read as Markdown shows it by ``md_fences``, which leaves out code and comments and
+marks raw HTML. What a tag encloses is not followed: below one that quotes, hides or shows code
+(``_HOLDS``), closed or not, nothing is read as a signature (#3623). A signature lost that way is one
+more "unsigned"; one taken from an example would be somebody's. Any other tag only lays text out,
+or is a placeholder such as ``<login>``, which is no HTML.
 """
 from __future__ import annotations
 
 import re
 
+from .md_fences import RAW, unfenced
 from .release_notes_bare import _LINE_END, _QUOTE, _closes
 
 _SIGNED = re.compile(r" {0,3}(?:\u2014|--)[ \t]*(\S(?:.*\S)?)[ \t]*")
-_FENCE = re.compile(r"[ \t]*(`{3,}(?!.*`)|~{3,})(.*)")
-# ``[`]`` and not a bare backtick after a ``!``: Hermes's install scanner reads that as a command.
-_SPAN = re.compile(r"(`+)(?![`]).*?(?<![`])\1(?![`])")
-# HTML that holds text as it is until its own end tag, however many blank lines are in it. Any
-# other tag that begins a line starts raw HTML up to the next blank line.
-_HOLDS = re.compile(r"<(/?)(pre|script|style|textarea|code)\b", re.I)
-_TAG = re.compile(r" {0,3}</?[A-Za-z]")
+# HTML's elements, old ones too, whose text is a quote, code or input, struck out, or not shown as
+# text.
+_HOLDS = set("""blockquote q cite code pre samp kbd tt var xmp listing plaintext del s strike ins script
+style template noscript noembed noframes title head textarea button select option optgroup datalist
+output iframe object embed applet audio video canvas map svg math""".split())
+_TAG = re.compile(r"</?([\w-]+)")
 
 
 def signer(body: str, names) -> str | None:
     """The one of ``names``, as listed, that signed ``body``, ignoring case; else None."""
     listed = {name.casefold(): name for name in names or ()}
-    lines = _unfenced(_LINE_END.split(body)) if listed else []
-    for at in range(len(lines) - 1, -1, -1):
-        found = _SIGNED.fullmatch(lines[at])
+    raw = _LINE_END.split(body) if listed else []
+    shown = unfenced(raw)
+    for at in range(len(raw) - 1, -1, -1):
+        found = _SIGNED.fullmatch(shown[at])
         name = listed.get(found.group(1).casefold()) if found else None
         if name:
-            return None if _may_be_open(lines[:at]) else name
-        if not _closes(lines[at]):
-            return None                     # it may close what a line above it is in
+            return None if _held(raw[:at], shown[:at]) else name
     return None
 
 
-def _unfenced(lines: list) -> list:
-    """``lines`` with each fenced code block as one blank line; none when a fence is left open, or
-    might be: then what is inside a block and what is outside can't be told."""
-    kept, fence = [], ""
-    for line in lines:
-        found = _FENCE.fullmatch(line)
-        if not fence:
-            fence = found.group(1) if found else ""
-            kept.append("" if fence else line)
-        elif found and found.group(1).startswith(fence) and not found.group(2).strip():
-            fence = ""
-    return [] if fence else kept
-
-
-def _may_be_open(before: list) -> bool:
-    """Whether something ``before`` opened may still hold the line after it: a comment, HTML that
-    holds its text, or the paragraph of a block quote or of raw HTML."""
-    text = _SPAN.sub("", "\n".join(before))
-    ended = {found.group(2).lower(): bool(found.group(1)) for found in _HOLDS.finditer(text)}
-    if text.rfind("<!--") > text.rfind("-->") or not all(ended.values()):    # each by its own tag
+def _held(raw: list, shown: list) -> bool:
+    """Whether what is above a line may still hold it: a tag of ``_HOLDS``, or, in the paragraph it
+    goes on from, a block quote or a code span that crosses lines."""
+    if any(RAW in line and _HOLDS & {tag.lower() for tag in _TAG.findall(source)}
+           for source, line in zip(raw, shown, strict=True)):
         return True
-    for line in reversed(before):
-        if not line.strip(" \t"):
-            return False
-        if _QUOTE.match(line) or _TAG.match(line):
-            return True
-    return False
+    start = len(shown)
+    while start and shown[start - 1].strip():
+        start -= 1
+    return any(map(_QUOTE.match, shown[start:])) or not _closes("\n".join(shown[start:]))
