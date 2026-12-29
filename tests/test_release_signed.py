@@ -34,7 +34,15 @@ class Signature(unittest.TestCase):
                            ("\u2014 Robin\n\n\u2014 Somebody", "Robin"),        # not a listed name
                            (f"{FENCE}\ncode\n{FENCE}\n\u2014 Robin", "Robin"),
                            ("<!-- a template's -->\n> quoted\n\n\u2014 Robin", "Robin"),
-                           ("Use `x` here.\n\u2014 Robin\n\nand `y`", "Robin")):
+                           ("Use `x` here.\n\u2014 Robin\n\nand `y`", "Robin"),
+                           # #3624: a code block after it, or an example in one, is passed over.
+                           (f"\u2014 Robin\n\n{FENCE}\ncode\n{FENCE}", "Robin"),
+                           (f"\u2014 Wren\n\n{FENCE}md\n\u2014 Robin\n{FENCE}\nText.", "Wren"),
+                           ("\u2014 Wren\n\n~~~~\n~~~\n\u2014 Robin\n~~~\n~~~~", "Wren"),
+                           ("Mentions `<pre>` and `<!--`.\n\n\u2014 Robin", "Robin"),
+                           ("<details>\ntext\n\n</details>\n\n\u2014 Robin", "Robin"),
+                           ("<pre>\ntext\n</pre>\n\n\u2014 Robin", "Robin"),
+                           ("\u2014 Robin\n<!-- a tool's mark -->", "Robin")):
             with self.subTest(body):
                 self.assertEqual(signer(body, NAMES), name)
 
@@ -51,7 +59,11 @@ class Signature(unittest.TestCase):
                      f"{FENCE}\na\n{FENCE}\n\n{FENCE}md\n\u2014 Robin", "<!--\n\u2014 Robin\n-->", "<!--\n\u2014 Robin",
                      "~~~~\n~~~\n\u2014 Robin\n~~~\n~~~~",                 # a fence inside a fence
                      "> A reply:\n\u2014 Robin", "- > A reply:\n  more\n\u2014 Robin", "> \u2014 Robin",
-                     "`a span\n\u2014 Robin\nthat ends` here", "<pre>\n\u2014 Robin\n</pre>"):
+                     "`a span\n\u2014 Robin\nthat ends` here", "<pre>\n\u2014 Robin\n</pre>",
+                     # #3623: raw HTML with no end holds the rest, blank lines too.
+                     "<pre>\n\u2014 Robin", "<script>\n\n\u2014 Robin", "a <PRE>\n\nb\n\n\u2014 Robin",
+                     "<div>\n\u2014 Robin", "</pre>\n<pre>\n\n\u2014 Robin",
+                     f"\u2014 Robin\n\n{FENCE}\nnever closed", f"{FENCE}\n{FENCE} not a close\n\u2014 Robin"):
             with self.subTest(body):
                 self.assertIsNone(signer(body, NAMES))
 
