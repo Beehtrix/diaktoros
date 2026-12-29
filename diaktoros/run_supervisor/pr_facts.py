@@ -171,15 +171,17 @@ def _unposted_answers(row) -> list[dict]:
     refused them, the POST's outcome is unknown, or it could not be recorded. The review was asked
     for all the same, since the push stands, and this may be their only copy: so an unreadable
     ledger puts the turn off (``_ledger_rows``)."""
-    from .. import util
-    rows = _ledger_rows(row, "SELECT r.id, a.base, a.head, a.body, a.created, a.state, r.turn_key "
-                             "FROM fixer_answers a JOIN runs r ON r.id=a.run_id WHERE a.repo=? AND a.pr=? "
+    from .. import finding_status, util
+    rows = _ledger_rows(row, "SELECT r.id, a.base, a.head, a.body, a.statuses, a.created, a.state, "
+                             "r.turn_key FROM fixer_answers a JOIN runs r ON r.id=a.run_id "
+                             "WHERE a.repo=? AND a.pr=? "
                              "AND a.head!=a.base AND a.state!='posted' ORDER BY a.created")
-    return [{'run': run, 'base': base, 'head': head, 'body': body, 'created_at': util.iso_at(created),
+    return [{'run': run, 'base': base, 'head': head, 'created_at': util.iso_at(created),
+             'body': finding_status.with_line(body, finding_status.stored(statuses)),
              'merge': str(key or '').startswith(run_supervisor.CONFLICT_KEY),
              'how': ("which could not be posted as a PR comment" if state == 'denied' else
                      "whose PR comment the host could not confirm") + ", read from the host's ledger"}
-            for run, base, head, body, created, state, key in rows]
+            for run, base, head, body, statuses, created, state, key in rows]
 
 
 def _answer_items(loop: dict, row, comments, verdicts: list, answered: set) -> list[tuple]:
