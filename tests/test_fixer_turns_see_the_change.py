@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_bounce as tb  # noqa: E402
 from diaktoros import ci, ci_fix, ci_infra, gh  # noqa: E402
-from diaktoros.run_supervisor import Supervisor, turns  # noqa: E402
+from diaktoros.run_supervisor import Supervisor, pr_facts, turns  # noqa: E402
 
 FILES = [{"filename": "src/pager.py", "status": "modified", "additions": 1, "deletions": 1,
           "patch": "@@ -1 +1 @@\n-last = None\n+last = cursor.last_page"},
@@ -50,14 +50,27 @@ class SeesTheChange(tb.Home):
 
     def test_a_change_that_cannot_be_read_is_said_and_holds_neither_the_turn_nor_its_push(self):
         # A bounce with no file list has no reason left (``bounce.reason``): it ends before this.
-        for key, why, kw in (("cifix:", "HTTP 502", {"files": None, "error": "HTTP 502"}),
-                             ("cifix:", "PR unreadable", {"pr": None}),
-                             ("bounce:0:1", "PR unreadable", {"pr": None})):
+        for key, why, kw in (("cifix:", r"file list \(HTTP 502\)", {"files": None, "error": "HTTP 502"}),
+                             ("cifix:", "read this pull request", {"pr": None}),
+                             ("bounce:0:1", "read this pull request", {"pr": None})):
             with self.subTest(key=key, why=why):
                 self.setUp()
                 launch = self.launched(key, **kw)
-                self.assertRegex(launch.prompt, f"could not read all of it: .*{why}")
+                self.assertRegex(launch.prompt, f"could not read .*{why}|could not {why}")
                 self.assertEqual("Keeps the last page." in launch.prompt, "pr" not in kw)
+                self.assertNotIn("the broker refuses a push from this turn", launch.prompt)
+                self.assertFalse(launch.scope.partial_view)
+
+    def test_a_change_too_large_for_the_diff_still_names_its_files_and_patches(self):
+        for key in ("bounce:0:1", "cifix:"):
+            with self.subTest(key), mock.patch.object(pr_facts, "DIFF_BYTES", 150):
+                self.setUp()
+                launch = self.launched(key)
+                self.assertIsNotNone(launch.change, "no diff is staged at /opt/review/pr.diff")
+                self.assertNotIn("src/pager.py", launch.change.diff)
+                for fact in ("src/pager.py", "src/cursor.py", "+last = cursor.last_page",
+                             "left out: 1 changed file(s)", "say what you could not see"):
+                    self.assertTrue(fact in launch.prompt, f"{fact!r} is not in the prompt")
                 self.assertNotIn("the broker refuses a push from this turn", launch.prompt)
                 self.assertFalse(launch.scope.partial_view)
 

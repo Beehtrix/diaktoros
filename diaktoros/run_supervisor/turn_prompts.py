@@ -28,14 +28,8 @@ def conflict_prompt(loop: dict, row, merged: dict) -> str:
 
 def own_change(change) -> str:
     """What the PR changes, for a fixer turn that answers no verdict (a CI fix, a bounce): the
-    description and record a fix round gets. Of one the host could not read whole, the record is
-    left out: its words for that are about a broker rule these turns do not have."""
-    if change is None:
-        return ''
-    if change.partial:
-        return (f"{change.description}\n\n## The PR's change\n\nThe host could not read all of it: {change.partial}. "
-                f"What it could read is at `{pr_facts.REVIEW_DIFF}`.")
-    return change.description + '\n\n' + change.record
+    description and record a fix round gets (``pr_facts.launch_change``)."""
+    return '' if change is None else change.description + '\n\n' + change.record
 
 
 def ci_fix_prompt(loop: dict, row, state, names: list[str], change=None) -> str:
