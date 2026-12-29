@@ -201,7 +201,7 @@ that head only: once the gate has acted on it, or a review of that head has been
 it proves nothing. Otherwise the request is reviewed, never
 sent back, and frees no fixer seat.
 
-The bounce turn is told why and shown the open findings with its own statuses. It pushes the missing
+The bounce turn is told why and shown the PR's change and the open findings with its own statuses. It pushes the missing
 work and requests the review again, which goes through the same check. If it finds nothing to
 change, it posts its answers with nothing pushed. While a bounce turn at the head is queued, paced
 or running, the gate queues no review of that head for any request, whoever sent it (only

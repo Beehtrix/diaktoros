@@ -686,10 +686,11 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
             # Every check failed before any test ran (#670; review of #3092, F2): the host
             # re-runs it; no turn is spent, and a test failure here later is admitted afresh.
             raise ValueError(ci_fix.INFRA_ENDED)
-        prompt = turn_prompts.ci_fix_prompt(loop, row, state, names)
+        change = pr_facts.launch_change(loop, row)
+        prompt = turn_prompts.ci_fix_prompt(loop, row, state, names, change)
         return _Launch(prompt, broker_ipc.RunScope(
             row["repo"], row["pr"], row["head"], row["seat"], head["ref"], row['id'],
-            str(self.db), row['generation'], ci_fix=True))
+            str(self.db), row['generation'], ci_fix=True), change=change)
 
     def _prepare_verdict_launch(self, turn: _Turn, head: dict) -> _Launch | None:
         """A review, a fix answering changes requested, or a ruling: the seat sees the PR's
