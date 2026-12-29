@@ -862,6 +862,13 @@ def cmd_review(args) -> int:
     return result["code"]
 
 
+def _print_gate_failures(report: dict) -> None:
+    """The gate failures the report's `blocked:` lines leave out: open, holding no PR (#3628)."""
+    for text in report.get("gate_failures") or ["no unresolved gate failure recorded for this PR"]:
+        if text not in report["blockers"]:
+            print(f"  {'gates:':<12}{text}")
+
+
 def cmd_explain(args) -> int:
     """Why one PR is not moving, and the one event that would move it.
 
@@ -948,8 +955,7 @@ def cmd_explain(args) -> int:
         print(f"  {'github:':<12}{report['github']}")
         for text in report.get("gate_decisions") or ["no gate decision recorded for this PR"]:
             print(f"  {'decided:':<12}{text}")
-        if not report.get("gate_failures"):
-            print(f"  {'gates:':<12}no unresolved gate failure recorded for this PR")
+        _print_gate_failures(report)
         _print_ledger_runs(loop, args.pr, f"  {'run:':<12}", limit=6)
         _print_shadows(loop, args.pr, f"  {'shadow:':<12}")
         _print_shadow_note(report, f"  {'shadow:':<12}")

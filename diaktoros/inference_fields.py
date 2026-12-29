@@ -8,7 +8,8 @@ sends for a seat, by lists of what may pass and not of what may not: a field, to
 in no list is left out, and the turn goes on without it (``clean`` says what it left out).
 
 - **Fields** (``FIELDS``): the conversation, the client's own tools, and how to generate. No
-  plugins, search options, provider routing, stored prompts or responses, or remote servers.
+  plugins, search options, provider routing, stored prompts or responses, or remote servers. What
+  the operator's own profile sets (#3635) is not the sandbox's: the proxy adds it afterwards.
 - **Tools**: those the client runs itself. A hosted one (``web_search``, ``mcp``,
   ``code_execution_…``) is one the provider runs.
 - **Messages, items and their parts** (``MEMBERS``, ``INLINE``): text, tool calls and results,
@@ -74,10 +75,9 @@ def clean(payload: dict, mode: str) -> list[str]:
         del payload[name]
         out('field', name)
     _tools(payload, mode, out)
-    if mode == 'codex_responses':
-        if payload.get('store') not in (None, False):
-            out('field', 'store')
-        payload['store'] = False            # the API's own default is to keep the response
+    if mode == 'codex_responses' and payload.get('store') not in (None, False):
+        del payload['store']                # ``bounded_request`` says false, whoever asks
+        out('field', 'store')
     for name in ('messages', 'input', 'system'):
         if isinstance(payload.get(name), list):
             payload[name] = [_item(item, mode, out) for item in payload[name]]

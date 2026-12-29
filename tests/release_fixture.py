@@ -39,6 +39,7 @@ class History:
         self.listing_order = None      # a fixed order for the closed list, when set
         self.issues: list = []         # closed issues, as GraphQL gives them (``issue``)
         self.tip_date = "2026-12-01T00:00:00Z"      # every commit's date after the base's
+        self.tag_object = sha(1)       # an annotated tag's own id is not its commit's
         self.old = 0                   # closed PRs last updated before the tag, after the rest
 
     # -- building ---------------------------------------------------------------------------
@@ -103,7 +104,7 @@ class History:
         if rest == "":
             return {"default_branch": self.default_branch}, ""
         if rest == f"/git/ref/tags/{TAG}":
-            return {"object": {"sha": sha(1)}}, ""
+            return {"object": {"sha": self.tag_object}}, ""
         if rest.startswith("/git/ref/tags/"):
             return None, "HTTP 404"
         if rest.startswith("/commits/tags/"):

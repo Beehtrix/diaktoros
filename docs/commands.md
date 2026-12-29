@@ -924,6 +924,11 @@ What it reads, and what it says:
     it. It counts only on a pull request of the loop's own or its maintainers' accounts, and one
     that may be quoted (in a code block, a comment or a quoted reply) is not read. A pull request
     with none is unsigned: nothing is guessed from its branch or its wording.
+  - **Production code** is the lines added and removed between the range's two ends, in the files the
+    loop's `release_code` globs match (`set --release-code 'src/*'`); the notes name the globs. With
+    none listed there is no such line. Both ends are downloaded from GitHub into a private temporary
+    directory, nothing in them is run, and git does the counting: a moved file counts what changed in
+    it, and a binary file has no lines. Commits made with no pull request count too.
   - **Issues resolved** are those closed as completed and still closed. "By a pull request in this
     release" is GitHub's own link from the issue to a merged pull request of the range.
   - **Reviews** are the reviewer's, from the ledger, with a verdict on record.
@@ -931,12 +936,12 @@ What it reads, and what it says:
     has the other verdict. With no review at that head there is nothing to disagree with.
   - **Rulings** are the adjudicator's, and of them those made over a shadow review.
 
-  All but the pull requests are counted by time, and the notes say between which: from the commit
+  All but the pull requests and the code are counted by time, and the notes say between which: from the commit
   the range starts at to the target's own commit. GitHub closes an issue a moment after the merge
   that does it, so issues are counted one minute later at both ends. A figure that could not be
-  read is left out and is in the gaps, never a 0: no ledger, one that starts after the range does,
-  a review with no verdict on record, an issue listing cut short. A loop with no shadow or no
-  adjudicator just has no such line.
+  read is left out and is in the gaps, never a 0 or a part of the total: a range read in part, no
+  ledger, one that starts after the range does, a review with no verdict on record, an issue
+  listing cut short. A loop with no shadow or no adjudicator just has no such line.
 - **Gaps** lists everything that could not be read: a page that failed, a commit whose pull
   request could not be asked about, a release that could not be read, a missing or older
   ledger. A commit the closed list does not match is asked about on its own, whatever its
@@ -1166,6 +1171,7 @@ requires a toolchain.
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting) |
 | `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it) (default: the plugin setting, else none) |
 | `--release-signer` | `NAME` (repeatable) |  | an agent that signs its pull requests' descriptions with a line of its own, `— NAME` or `--NAME`: `release` counts the pull requests of an account several agents share by who signed them (#3488) (repeat it) (default: the plugin setting, else none) |
+| `--release-code` | `GLOB` (repeatable) |  | a glob naming the repository's production code, such as 'src/*' (`*` crosses `/`): `release` counts the lines added and removed in the files it matches (#3488) (repeat it) (default: the plugin setting, else none) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as: a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (default: the plugin setting, else 5) |
 | `--shadow-escalate` | `on` \| `off` |  | on: a PR is not ready to merge while its shadow review is running, or after it requested changes; needs --shadow-every 1 or a --shadow-always-path (default: the plugin setting, else off) |
@@ -1392,6 +1398,7 @@ off.
 | `--required-check` | `REQUIRED_CHECK` (repeatable) |  | a check run or status context that gates an approval, exactly as GitHub names it (repeat it; none = every check gates) (default: the plugin setting) |
 | `--ci-setup-step` | `NAME` (repeatable) |  | a workflow step, named exactly as GitHub shows it, that counts as setup: a PR job that failed there before any test ran is infrastructure, rerun once (#670); a step not listed is a test step, whatever its name (repeat it) (default: the plugin setting, else none) |
 | `--release-signer` | `NAME` (repeatable) |  | an agent that signs its pull requests' descriptions with a line of its own, `— NAME` or `--NAME`: `release` counts the pull requests of an account several agents share by who signed them (#3488) (repeat it) (default: the plugin setting, else none) |
+| `--release-code` | `GLOB` (repeatable) |  | a glob naming the repository's production code, such as 'src/*' (`*` crosses `/`): `release` counts the lines added and removed in the files it matches (#3488) (repeat it) (default: the plugin setting, else none) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as: a second reviewer model whose verdicts are recorded, never posted (default: the plugin setting, else none) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (default: the plugin setting, else 5) |
 | `--shadow-escalate` | `on` \| `off` |  | on: a PR is not ready to merge while its shadow review is running, or after it requested changes; needs --shadow-every 1 or a --shadow-always-path (default: the plugin setting, else off) |
@@ -1452,7 +1459,8 @@ not rerun every profile/credential preflight; the handler normalizes the result 
 checks changed reader/adjudicator credentials and observer destinations. `--token` cannot
 rotate a working-seat credential, or the current reader's without naming that reader with
 `--read-token`.
-An empty adjudicator login removes only PR-comment attribution; it does not disable adjudication.
+An empty adjudicator login removes only PR-comment attribution (and that login's token mapping, as
+`--adjudicator off` does); it does not disable adjudication.
 Moving the reader or the adjudicator's login (or remapping its credential) is refused while that
 identity has a run in flight, exactly as [`identity`](#identity) refuses it: any run of the loop
 for the reader (shadows included), an adjudicator run for the adjudicator. `--adjudicator off`
@@ -1522,6 +1530,8 @@ accepts these combinations, and the handler applies flags in order (unmute wins 
 | `--no-ci-setup-steps` |  |  | clear the list: only GitHub's own steps and the checkout, setup-* and cache actions count as setup (one of `--ci-setup-step`, `--no-ci-setup-steps`) |
 | `--release-signer` | `NAME` (repeatable) |  | an agent that signs its pull requests' descriptions with a line of its own, `— NAME` or `--NAME`: `release` counts the pull requests of an account several agents share by who signed them (#3488) (repeat it); replaces the list (one of `--release-signer`, `--no-release-signers`) |
 | `--no-release-signers` |  |  | clear the list: `release` reads no signature (one of `--release-signer`, `--no-release-signers`) |
+| `--release-code` | `GLOB` (repeatable) |  | a glob naming the repository's production code, such as 'src/*' (`*` crosses `/`): `release` counts the lines added and removed in the files it matches (#3488) (repeat it); replaces the list (one of `--release-code`, `--no-release-code`) |
+| `--no-release-code` |  |  | clear the list: `release` counts no lines (one of `--release-code`, `--no-release-code`) |
 | `--shadow-profile` | `SHADOW_PROFILE` |  | the Hermes profile shadow reviews run as: a second reviewer model whose verdicts are recorded, never posted; 'off' turns them off (one of `--shadow-profile`, `--no-shadow`) |
 | `--no-shadow` |  |  | turn shadow reviews off (one of `--shadow-profile`, `--no-shadow`) |
 | `--shadow-every` | `SHADOW_EVERY` |  | shadow one in this many reviewer turns, 1-1000 (needs a shadow profile) |
@@ -2572,8 +2582,9 @@ usage: hermes dk ready [options]
 The loop never merges.
 
 A PR is listed when it is approved at its head, that approval is not stale, the required
-checks are green, GitHub reports it mergeable, and nothing holds it (draft, open gate failure,
-human-paths hold, escalation, shadow-review hold (with `shadow.escalate`),
+checks are green, GitHub reports it mergeable, and nothing holds it (draft, open gate failure
+of any gate but triage's, which is about an issue, human-paths hold, escalation,
+shadow-review hold (with `shadow.escalate`),
 same-head retarget hold). An issue whose fix waits for this PR to merge does not hold the PR itself.
 A retarget hold blocks only while its fresh review is
 still owed; a host-receipted approval at that head lifts it. Anything unreadable
@@ -3163,7 +3174,7 @@ fresh run as usual.
 - **Not started yet** (pending, blocked, waiting, claimed): cancelled at once, unless it already
   holds any write-ahead record: a review receipt, a push intent or confirmation, a ruling, a
   dispute, a CI-fix or conflict-resolution decline, a fixer's answers comment (not one refused
-  before its POST, #2320), a triage result, an issue fix, or a reviewer-filed issue whose
+  before its POST, #2320, or by GitHub), a triage result, an issue fix, or a reviewer-filed issue whose
   outcome is unknown. Then it ends `uncertain` instead and is never replayed, and the output
   says `after it may have written`. Inspect and reconcile it; don't `retry` it.
 - **Launching or running:** the worker that owns the turn stops it, within a few seconds. It

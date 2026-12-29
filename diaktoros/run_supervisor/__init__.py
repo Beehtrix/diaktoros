@@ -612,7 +612,7 @@ def unpublished_before(row) -> bool:
     broker, or an earlier one did (``reran``, written when the re-run was granted, so a
     pre-launch failure of the re-run that overwrites ``error`` does not lose it, #2789; an
     operator's retry clears it)."""
-    return UNPUBLISHED in (row['error'] or '') or bool(dict(row).get('reran'))
+    return UNPUBLISHED in (row['error'] or '') or bool((dict(row).get('reran') or 0) & 1)
 
 
 def write_records(con, run_id: str) -> str | None:

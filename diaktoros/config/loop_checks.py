@@ -17,6 +17,7 @@ def _check_lists_and_modes(loop: dict, where: str) -> None:
     loop["required_checks"] = lists.check_required_checks(loop["required_checks"], where)
     loop["ci_setup_steps"] = lists.check_ci_setup_steps(loop.get("ci_setup_steps"), where)
     loop["release_signers"] = lists.check_release_signers(loop.get("release_signers"), where)
+    loop["release_code"] = lists.check_release_code(loop.get("release_code"), where)
     loop["human_paths"] = lists.check_human_paths(loop["human_paths"], where)
     loop["generated"] = lists.check_generated(loop["generated"], where)
     loop["toolchains_waived"] = toolchains.check_waived(loop.get("toolchains_waived"), where)

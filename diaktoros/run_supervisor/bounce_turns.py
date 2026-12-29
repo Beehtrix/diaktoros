@@ -7,7 +7,7 @@ as ``self.<step>``.
 from __future__ import annotations
 
 from .. import bounce
-from . import turn_prompts
+from . import pr_facts, turn_prompts
 from .turns import _Launch, _Turn
 
 
@@ -27,9 +27,11 @@ class BounceTurns:
         why = bounce.reason(loop, row['pr'], self.db, bounce.round_of(row['turn_key']))
         if not why:
             raise ValueError(bounce.NOTHING_LEFT)
-        return _Launch(turn_prompts.bounce_prompt(loop, row, st, why, self.db), broker_ipc.RunScope(
+        change = pr_facts.launch_change(loop, row)
+        prompt = turn_prompts.bounce_prompt(loop, row, st, why, self.db, change)
+        return _Launch(prompt, broker_ipc.RunScope(
             row["repo"], row["pr"], row["head"], row["seat"], head["ref"], row['id'],
-            str(self.db), row['generation'], bounce=True))
+            str(self.db), row['generation'], bounce=True), change=change)
 
     def _bounce_failed_at_claim(self, row) -> None:
         """A bounce whose claim-time read failed for good never reaches a worker's end: its

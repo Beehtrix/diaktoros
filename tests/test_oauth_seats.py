@@ -928,6 +928,18 @@ def messages_reply(request):
                  ("message_stop", {"type": "message_stop"})])
 
 
+def chat_reply(request):
+    """Chat completions: a tool call with no reasoning beside it, then a final message."""
+    if any(m.get("role") == "tool" for m in request["body"]["messages"]):
+        said, stop = {"content": "FIXTURE_DONE"}, "stop"
+    else:
+        said, stop = {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {
+            "name": "terminal", "arguments": json.dumps({"command": "echo TOOL-RAN"})}}]}, "tool_calls"
+    chunk = {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": [
+        {"index": 0, "delta": {"role": "assistant", **said}, "finish_reason": stop}]}
+    return f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+
+
 @_home_guard.needs_real_hermes(_bwrap_works(), reason="bubblewrap or Hermes checkout unavailable")
 class RealHermesWireFormats(unittest.TestCase):
     """The sandboxed Hermes, configured by ``sandbox_config``, completes a tool turn in each mode."""
@@ -1032,6 +1044,15 @@ class RealHermesWireFormats(unittest.TestCase):
                    if isinstance(message.get("content"), list) for block in message["content"]
                    if block.get("type") == "tool_result"]
         self.assertIn("TOOL-RAN", json.dumps(results))
+
+    def test_a_tool_call_without_reasoning_goes_back_with_some_where_the_endpoint_needs_it(self):
+        """#3637: Kimi answers 400 to a tool call sent back with no ``reasoning_content``. Hermes
+        fills it in where it knows the endpoint wants it, and the turn's Hermes has to be told."""
+        requests = self.turn("chat_completions", "reasoning_echo", "m", "m", "/v1/chat/completions",
+                             chat_reply, self.refreshing())
+        back = [m.get("reasoning_content") for request in requests for m in request["body"]["messages"]
+                if m.get("tool_calls")]
+        self.assertTrue(back and all(back), back)
 
 
 # -- 6. selftest names the wire format and the auth kind ------------------------------------------

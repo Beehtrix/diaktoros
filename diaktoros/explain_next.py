@@ -7,8 +7,8 @@ It reads only ``c``, so it decides nothing ``explain`` did not already read.
 """
 from __future__ import annotations
 
-from . import (behind_declined, config, explain, explain_red_ci, explain_ruling, gate, pr_hold,
-               review_asks, ruled_round, transition)
+from . import (behind_declined, config, explain, explain_red_ci, explain_ruling, fix_rescue, gate,
+               pr_hold, review_asks, ruled_round, transition)
 
 
 def next_step(c) -> tuple[str, str]:
@@ -273,12 +273,11 @@ def redelivery_outcome(c) -> tuple[str, str | None, str]:
     itself applies (``intake.redelivery_refusal``), not retry's, which offers different rows (#1514
     review): ``(outcome, gate_state, shown_key)``.
 
-    The verdict turn the gate submits carries no turn key, so the outcome is decided on that row
-    alone: ``rearmed`` when it is re-armed, ``enqueued`` when there is none (a fresh verdict turn
-    starts, #1659), ``""`` when it is refused. ``gate_state`` is that row's state (None without
-    one); ``shown_key`` is the turn key of the newest fixer row at the head — the one ``explain``
-    shows (``views.turn_state``), which may be a shadow-fix, CI-fix or conflict turn (#1615).
-    An unreadable ledger, or one with no fixer row at this head, answers ``("", None, "")``."""
+    Decided on the verdict's own turn alone (``fix_rescue.renewed_key``): ``rearmed`` when it is
+    re-armed, ``enqueued`` when there is none (a fresh one starts, #1659), ``""`` when refused.
+    ``gate_state``: that row's state, None without one. ``shown_key``: the turn key of the newest
+    fixer row at the head, the one ``explain`` shows, ``""`` when it is that one (#1615).
+    No ledger to read, or no fixer row at this head: ``("", None, "")``."""
     import sqlite3
     from .run_supervisor import REARMABLE, intake, views
     try:
@@ -290,13 +289,16 @@ def redelivery_outcome(c) -> tuple[str, str | None, str]:
             shown = views.newest_turn(con, c.repo, c.number, c.head, "fixer")
             if shown is None:
                 return "", None, ""
+            key = fix_rescue.renewed_key(c.loop, config.host_path("ledger"), c.number, c.head,
+                                         c.latest or {}) or ""
             prior = con.execute("SELECT * FROM runs WHERE repo=? AND pr=? AND head=? AND seat='fixer' "
-                                "AND turn_key=''", (c.repo, c.number, c.head)).fetchone()
+                                "AND turn_key=?", (c.repo, c.number, c.head, key)).fetchone()
+            other = "" if shown["turn_key"] == key else shown["turn_key"]
             if prior is None:
-                return "enqueued", None, shown["turn_key"]
+                return "enqueued", None, other
             rearms = prior["state"] in REARMABLE and intake.redelivery_refusal(
                 con, prior, admitted=True, production=True, seat="fixer") is None
-            return ("rearmed" if rearms else ""), prior["state"], shown["turn_key"]
+            return ("rearmed" if rearms else ""), prior["state"], other
         finally:
             con.close()
     except (sqlite3.Error, OSError):
@@ -316,7 +318,7 @@ def turn_name(key: str) -> str:
     after it ran out of steps (#2789)."""
     from . import bounce, ci_fix, fix_retry
     from .run_supervisor import CONFLICT_KEY, SHADOW_FIX_KEY
-    if not key:
+    if fix_rescue.of_gate(key):
         return "the verdict turn"
     if fix_retry.is_retry(key):
         return "the verdict turn's retry (its first turn ran out of steps)"
@@ -331,8 +333,7 @@ def retry_effect(c, when: str = "") -> str:
     after its verb: "re-arms it" when the turn ``explain`` shows is among the rows the retry plan
     re-arms (``fixer_retry``), else those rows by name and that the turn shown is not one of
     them — the same shape as ``redelivery_effect``, one wording for the blocker and the step.
-    The shown turn may be the verdict turn itself (no key) while retry re-arms only another turn
-    at its head, so the verdict turn is compared by its key like any other (#2410 review F2)."""
+    The shown turn may be the verdict turn itself (no key) while retry re-arms only another."""
     rows = c.fixer_rearm[3] if len(c.fixer_rearm) > 3 else ()
     key = str(c.fixer_key or "")
     if not rows or any(k == key for k, _ in rows):
@@ -388,7 +389,8 @@ def fixer_retry(c, seat: str = "fixer") -> tuple[str, str, bool, tuple]:
     except (sqlite3.Error, OSError) as exc:
         return "", f"the run ledger cannot be read: {exc}", False, ()
     if plan["head"] == c.head and plan["rearmable"]:
-        rows = tuple((str(row["turn_key"] or ""), row["state"]) for row in plan["rearmable"])
+        rows = tuple(("" if fix_rescue.of_gate(row["turn_key"]) else row["turn_key"], row["state"])
+                     for row in plan["rearmable"])
         return f"`hermes dk retry --loop {c.loop['id']} --pr {c.number} --seat {seat}`", "", False, rows
     blocked = next(iter(plan["blocked"].values()), "")
     return "", plan["message"] or blocked or "nothing at this head", bool(blocked), ()

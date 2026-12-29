@@ -91,8 +91,8 @@ REFRESH_SKEW = 60
 PATH = '/v1/chat/completions'          # the chat-completions local path (historical name)
 UPSTREAM_SUFFIX = '/chat/completions'  # the chat-completions upstream suffix (historical name)
 
-_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$")
-# ``\Z``, not ``$``: ``$`` also matches before a final newline, and a kept value goes into an
+_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}\Z")
+# ``\Z``, not ``$``: ``$`` also matches before a final newline, and a kept name or value goes into an
 # outbound header, where a newline is a ValueError that drops the agent's connection (#2280).
 _SAFE_VALUE = re.compile(r'^[A-Za-z0-9._:/=+-]{1,128}\Z')
 # Never taken from the sandbox, and never accepted as a host "extra" header either: the proxy
@@ -164,8 +164,10 @@ class Credential:
     """One upstream credential: the token, how it authenticates, host-chosen extra headers."""
     token: str = field(repr=False)
     scheme: str = 'bearer'                # 'bearer' | 'x-api-key'
-    headers: tuple = ()                   # ((name, value), ...) — non-credential, host-chosen
+    headers: tuple = field(default=(), repr=False)   # ((name, value), ...), host-chosen
     expires_at: float | None = None       # epoch seconds, when the provider says
+    # What the seat's profile sets for this endpoint (``SeatInference.provider_settings``).
+    provider_settings: dict = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self):
         if (not isinstance(self.token, str) or not self.token or '\r' in self.token or
@@ -174,7 +176,7 @@ class Credential:
         for name, value in self.headers:
             if (not isinstance(name, str) or not _TOKEN.match(name) or
                     name.lower() in _RESERVED or not isinstance(value, str) or
-                    len(value) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+                    len(value) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in value)):
                 raise ValueError('invalid host header')
 
     def auth_header(self) -> tuple[str, str]:
@@ -188,6 +190,7 @@ class StaticCredential:
 
     def __init__(self, credential: Credential):
         self._credential = credential
+        self.provider_settings = credential.provider_settings
 
     def current(self) -> Credential:
         return self._credential
@@ -211,6 +214,7 @@ class RefreshingCredential:
 
     def __init__(self, initial: Credential, refresh, *, skew: int = REFRESH_SKEW, clock=time.time):
         self._credential = initial
+        self.provider_settings = initial.provider_settings
         self._refresh = refresh
         self._skew = skew
         self._clock = clock
@@ -505,10 +509,16 @@ def _finite(number: str) -> float:
     return value
 
 
+# A turn gets one answer, now. A profile that asks for more is not sent that, or no request would pass.
+_ONE_ANSWER = ('n', 'best_of', 'background')
+
+
 def bounded_request(body: bytes, model: str, contract: Contract,
-                    codex_backend: bool = False, deepseek: bool = False, note=None) -> bytes:
-    """Validate one sandbox body for ``contract``; force the model and the output cap, and leave out
-    what would have the provider do more than answer (``inference_fields``), saying so to ``note``."""
+                    codex_backend: bool = False, deepseek: bool = False,
+                    fields: dict | None = None, note=None) -> bytes:
+    """Validate one sandbox body for ``contract``. What would have the provider do more than answer is
+    left out of it (``inference_fields``), saying so to ``note``; then the model, the output cap and
+    the profile's own request ``fields`` (#3635), which are the operator's to choose, are forced."""
     from . import inference_fields      # the host's alone: the sandbox's copy has this file only
     try:
         payload = json.loads(body, parse_constant=_finite, parse_float=_finite)
@@ -516,6 +526,13 @@ def bounded_request(body: bytes, model: str, contract: Contract,
         raise ProxyError('invalid JSON request') from exc
     if not isinstance(payload, dict):
         raise ProxyError('request must be a JSON object')
+    left_out = inference_fields.clean(payload, contract.mode)
+    if left_out and note:
+        note(left_out)
+    payload.update({k: v for k, v in (fields or {}).items()
+                    if k not in contract.token_fields and k not in _ONE_ANSWER})
+    if contract.mode == 'codex_responses':
+        payload['store'] = False            # whoever asks: the API's own default is to keep the response
     present = [name for name in contract.token_fields if name in payload]
     if len(present) > 1:
         raise ProxyError('ambiguous output token limits')
@@ -539,9 +556,6 @@ def bounded_request(body: bytes, model: str, contract: Contract,
                 if limit <= 1024:
                     raise ProxyError('thinking budget does not fit the output cap')
                 thinking['budget_tokens'] = limit - 1
-    left_out = inference_fields.clean(payload, contract.mode)
-    if left_out and note:
-        note(left_out)
     payload['model'] = model
     if not present and contract.default_field:
         payload[contract.default_field] = contract.cap
@@ -949,6 +963,8 @@ class InferenceCapability:
             headers.setdefault('session_id', self.session)
             headers.setdefault('x-client-request-id', cache_key or self.session)
         headers.update(self.contract.fixed)
+        taken = {name.lower() for name, _ in credential.headers}      # however the profile spells it
+        headers = {name: value for name, value in headers.items() if name.lower() not in taken}
         headers.update(credential.headers)
         headers['Content-Type'] = 'application/json'
         headers['Accept'] = 'text/event-stream, application/json'
@@ -985,6 +1001,12 @@ class InferenceCapability:
         payload['prompt_cache_key'] = self.session
         return json.dumps(payload).encode('utf-8'), self.session
 
+    def bounded(self, body: bytes) -> bytes:
+        """One sandbox body, policy-checked for this turn's seat (``bounded_request``)."""
+        return bounded_request(body, self.model, self.contract, self.codex_backend, self.deepseek,
+                               getattr(self.credential, 'provider_settings', {}).get('body'),
+                               self.note_left_out)
+
     def saw(self, body: bytes) -> None:
         """Note one validated request, as the agent sent it: its last step and the turn's
         thinking level (its first request's)."""
@@ -993,10 +1015,6 @@ class InferenceCapability:
             if not self._thinking_seen:
                 self._thinking_seen = True
                 self.thinking = thinking_level(body, self.contract)
-
-    def bounded(self, body: bytes) -> bytes:
-        return bounded_request(body, self.model, self.contract, self.codex_backend, self.deepseek,
-                               self.note_left_out)
 
     def note_left_out(self, what: list[str]) -> None:
         """Say in the worker's log what was cut from the turn's requests, each once. Hermes sends

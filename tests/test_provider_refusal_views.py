@@ -27,6 +27,7 @@ HEAD = "a" * 40
 REFUSED = provider_refusal.error("safety filter: flagged for possible cybersecurity risk")
 FINAL = provider_refusal.final("safety filter: flagged", "widgets", "reviewer", 8)
 CRASH = "turn exited with status 1"
+STEPS = "ran out of steps (turn exited with status 1)"
 
 
 class Ledger(unittest.TestCase):
@@ -54,6 +55,14 @@ class Attempts(Ledger):
         self.assertIn(f"attempt 2 of {1 + provider_refusal.RETRIES}", note)
         self.assertNotIn(f"of {MAX_RETRIES}", note)
         self.assertIn("the model provider refused the turn", note)
+
+    def test_a_turn_out_of_steps_counts_the_one_attempt_it_has_left(self):
+        for retries, said in ((1, "attempt 2 of 2"), (2, "attempt 3 of 3")):    # 2: a failed read first
+            with self.subTest(retries=retries):
+                self.run_row("waiting", STEPS, retries=retries, head=str(retries) * 40)
+                note = views.turn_note(self.db, REPO, 8, str(retries) * 40, "reviewer")
+                self.assertIn(said, note)
+                self.assertIn(STEPS, note)
 
     def test_any_other_wait_keeps_the_supervisors_limit(self):
         self.run_row("waiting", CRASH)

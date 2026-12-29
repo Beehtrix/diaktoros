@@ -64,15 +64,18 @@ CHAT, RESPONSES, MESSAGES = HERMES
 class Through(unittest.TestCase):
     setUp, socket_dir = oauth.ModeContracts.setUp, oauth.ModeContracts.socket_dir
 
-    def sent(self, mode: str, *bodies: dict) -> tuple[list, list, list]:
+    def sent(self, mode: str, *bodies: dict, profile: dict | None = None) -> tuple[list, list, list]:
         """What the provider got for each of ``bodies``, the host's own cap apart; what the
-        capability says it left out; and the lines of the worker's log."""
+        capability says it left out; and the lines of the worker's log. ``profile``: the request
+        fields the seat's own profile sets (#3635)."""
         logged: list = []
+        credential = StaticCredential(Credential("KEY"))
+        credential.provider_settings = {"body": profile or {}}
         contract = CONTRACTS[mode]
         with Upstream(lambda h, r: send_json(h)) as up, mock.patch.object(util, "log", logged.append), \
                 InferenceCapability(self.socket_dir(), up.url("/v1" + contract.upstream_suffix.removeprefix("/v1")),
                                     model="m", quota=len(bodies), api_mode=mode,
-                                    credential=StaticCredential(Credential("KEY"))) as cap:
+                                    credential=credential) as cap:
             for body in bodies:
                 self.assertEqual(post(cap, body)[0], 200)
             left = list(cap.left_out)
@@ -107,6 +110,21 @@ class Through(unittest.TestCase):
         for store, left in (({}, []), ({"store": None}, []), ({"store": True}, ["field 'store'"])):
             got, said, _logged = self.sent(RESPONSES, {**body, **store})
             self.assertEqual((got[0]["store"], said), (False, left))
+
+    def test_what_the_profile_sets_is_sent_whatever_the_sandbox_asks(self):
+        # #3635: the operator's choice, in no list of what the sandbox may ask for.
+        profile = {"provider": {"data_collection": "deny"}, "plugins": [{"id": "own"}], "top_p": 0.5}
+        asked = {"provider": {"data_collection": "allow"}, "plugins": [{"id": "web"}], "top_p": 1}
+        for mode in (CHAT, RESPONSES):
+            with self.subTest(mode):
+                body = HERMES[mode][0]
+                got, left, _logged = self.sent(mode, {**body, **asked}, body, profile=copy.deepcopy(profile))
+                self.assertEqual(got, [{**body, **profile}] * 2)
+                self.assertEqual(sorted(left), ["field 'plugins'", "field 'provider'"])    # the sandbox's
+
+    def test_a_profile_cannot_have_a_responses_request_kept_either(self):
+        body = HERMES[RESPONSES][0]
+        self.assertEqual(self.sent(RESPONSES, body, profile={"store": True})[:2], ([body], []))
 
     def test_only_tools_the_client_runs_are_offered(self):
         hosted = [{"type": "web_search"}, {"type": "web_search_20250305", "name": "web_search"}, {"type": "web_fetch"},

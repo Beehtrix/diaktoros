@@ -158,7 +158,7 @@ def _file_as_reader(loop: dict, *, repo: str, number: int, head: str, title: str
             # The reader's credential is missing or unreadable: refused before any request.
             raise broker.BrokerNotSent(broker._denied("no credential to send the issue write with", why).args[0])
         status = gh.last_status()       # the response's own status; None when no answer arrived
-        if result is None and status is not None and 400 <= status < 500 and status != 408:
+        if result is None and gh.refused(status):
             # GitHub rejected the request (no Issues write, a bad label): no issue was created.
             raise broker.BrokerNotSent(broker._denied("GitHub refused the issue write", why).args[0])
         raise broker._denied("GitHub issue write did not return a successful response", why)
