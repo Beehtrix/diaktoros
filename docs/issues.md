@@ -559,3 +559,4 @@ stall alerts.
   deterministic branch. No automated reconciliation of a partial push/open/request sequence exists.
 - Adjudicator/triage gate failures are reported but are not automatically re-driven like
   reviewer/fixer gate failures. Use repository Recent Deliveries only after inspecting state.
+  A triage gate failure is about an issue, so it holds no PR's merge check (#3628).
