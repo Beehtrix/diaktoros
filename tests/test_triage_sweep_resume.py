@@ -21,11 +21,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_triage_sweep as tts  # noqa: E402
 from diaktoros import gh  # noqa: E402
 
-PRS = [tts.issue(900 + n, pr=True) for n in range(gh.REVIEW_PAGE_SIZE)]
-ISSUE = tts.issue(8, age=7200.0)                # older than every PR before it, as listed
+PRS: list = []                  # filled in ``setUp``: an age counts from when a test runs, and in a
+ISSUE: dict = {}                # suite over an hour an import is older than the ages here (#3518)
 
 
 class Base(tts.SweepBase):
+    def setUp(self):
+        super().setUp()
+        PRS[:] = [tts.issue(900 + n, pr=True) for n in range(gh.REVIEW_PAGE_SIZE)]
+        ISSUE.update(tts.issue(8, age=7200.0))      # older than every PR before it, as listed
+
     def run_sweep(self, left_after_page1: float, page2=None, budget: float = 20.0, page1=PRS,
                   listing=None):
         """One sweep; page 1 (``page1``) leaves ``left_after_page1`` seconds. ``page2(path)``

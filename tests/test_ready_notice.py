@@ -22,8 +22,6 @@ from diaktoros import config  # noqa: E402
 from diaktoros import watch_mode  # noqa: E402
 from scripts import watchdog  # noqa: E402
 
-NOW = time.time()
-
 
 def entry(n):
     return {"number": n, "title": "t", "after": [], "note": ""}
@@ -41,7 +39,7 @@ class ReadyNotice(unittest.TestCase):
                      "seats": {"reviewer": {"route": "w-review"}, "fixer": {"route": "w-fix"}}}
         self.st = state_mod.state_for(self.loop)
         watch = self.st.watch()
-        watch["armed_since"] = NOW - 86400
+        watch["armed_since"] = time.time() - 86400
         self.st.watch_save(watch)
         self.notices: list = []
 

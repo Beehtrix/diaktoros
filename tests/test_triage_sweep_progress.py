@@ -22,11 +22,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_triage_sweep as tts  # noqa: E402
 from diaktoros import gh  # noqa: E402
 
-LISTING = ([tts.issue(900 + n, pr=True) for n in range(134)]
-           + [tts.issue(8, age=7200.0)])                # older than every PR before it
+LISTING: list = []              # filled in ``setUp``: an age counts from when a test runs (#3518)
 
 
 class SlowPlaces(tts.SweepBase):
+    def setUp(self):
+        super().setUp()
+        LISTING[:] = [*(tts.issue(900 + n, pr=True) for n in range(134)),
+                      tts.issue(8, age=7200.0)]        # older than every PR before it
 
     def run_sweep(self, took: dict):
         """One sweep; ``took`` maps a read (``1``, ``2`` or ``"places"``) to the seconds it takes.

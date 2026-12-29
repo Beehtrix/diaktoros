@@ -49,12 +49,13 @@ class Fixture(unittest.TestCase):
         github_app.forget()
         self.addCleanup(github_app.forget)
         self.mints, self.expires, self.slow = 0, LATER, {}
+        self.slow_s = 10.0                        # how long a slow mint is asked to hang
 
         def as_app(loop, login, path, method="GET", body=None):
             if path == f"/repos/{REPO}/installation":
                 return gh.Response({"id": 9}, "", 200, {})
             if login in self.slow:                    # a mint that hangs until released
-                self.slow[login].wait(10)
+                self.slow[login].wait(self.slow_s)
             self.mints += 1
             return gh.Response({"token": f"ghs_{self.mints}_" + "x" * 380,
                                 "expires_at": self.expires}, "", 201, {})
@@ -344,37 +345,43 @@ with mock.patch.object(github_app, "_as_app", side_effect=as_app):
     def test_threads_wait_for_a_token_within_their_own_bounds(self):
         # Review of #1781, F6: the bounded flock wait ran under one process-wide lock, so a
         # thread for another App, or with a shorter budget, waited behind a slow mint unbounded.
-        release = threading.Event()
-        self.slow[BOT] = release
+        # Here BOT's mint is held until both have an answer, so neither waited for it. That is the
+        # proof, and never how long they took (#3615): this allowed the other App's mint one
+        # second, and a runner took 1.45. So it takes longer than that here, and the held mint is
+        # asked to hang no time at all, as if this thread had been away past any limit on it.
+        minting, release, said = threading.Event(), threading.Event(), {}
+
+        class Held:
+            def wait(self, _seconds):
+                minting.set()
+                release.wait()
         self.addCleanup(release.set)
-        minting = threading.Thread(target=gh.token, args=(self.loop, BOT), daemon=True)
-        minting.start()
-        time.sleep(0.2)                               # it holds BOT's lock, mid-mint
-        results = {}
+        self.slow_s = 0.0
+        self.slow = {BOT: Held(), OTHER: mock.Mock(wait=lambda _seconds: time.sleep(1.2))}
+        minter = threading.Thread(target=gh.token, args=(self.loop, BOT), daemon=True)
+        minter.start()
+        self.assertTrue(minting.wait(30))             # it holds BOT's lock, mid-mint
+        started, took = time.monotonic(), {}
 
-        def other_app():
-            with gh.gate_scope(time.monotonic() + 0.3):
-                start = time.monotonic()
-                results["other"] = (gh.token(self.loop, OTHER), time.monotonic() - start)
-
-        def same_app():
-            with gh.gate_scope(time.monotonic() + 0.2):
-                start = time.monotonic()
+        def ask(login, budget):
+            with gh.gate_scope(time.monotonic() + budget):
                 try:
-                    gh.token(self.loop, BOT)
-                    results["same"] = ("token", time.monotonic() - start)
+                    said[login] = gh.token(self.loop, login)[:4]
                 except gh.GateBudgetExceeded:
-                    results["same"] = ("budget", time.monotonic() - start)
-        threads = [threading.Thread(target=f, daemon=True) for f in (other_app, same_app)]
+                    said[login] = "budget"
+            took[login] = time.monotonic() - started
+        threads = [threading.Thread(target=ask, args=asked, daemon=True)
+                   for asked in ((OTHER, 20), (BOT, 0.2))]
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join(5)
-        self.assertLess(results["other"][1], 1)       # another App never waits for this one
-        self.assertEqual(results["same"][0], "budget")
-        self.assertLess(results["same"][1], 1)        # a gate stops within its own budget
+            thread.join(30)
+        self.assertEqual(said, {OTHER: "ghs_", BOT: "budget"})
+        self.assertGreater(took[OTHER], 1)            # the slow machine this has to pass on
+        self.assertTrue(minter.is_alive())
+        self.assertEqual(self.mints, 1)               # OTHER's: BOT's own is still not made
         release.set()
-        minting.join(5)
+        minter.join(30)
 
     def test_a_401_recorded_while_a_thread_reads_the_shared_token_is_never_undone(self):
         # Review of #1781, F8: a thread read the shared token and checked it against the
