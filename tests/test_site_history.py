@@ -9,6 +9,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fixer_gating as fg  # noqa: E402
 import test_history as th  # noqa: E402
+from diaktoros import history  # noqa: E402
 
 SITE = Path(__file__).resolve().parents[1] / "docs" / "site"
 spec = importlib.util.spec_from_file_location("publish_history", SITE / "publish-history.py")
@@ -79,6 +81,47 @@ class Publish(Fixture):
         self.assertIn(f"https://github.com/{fg.REPO}/pull/7#issuecomment-55", data["markdown"])
         self.assertIn("## Round 2 @", data["markdown"])
         self.assertEqual([f["outcome"] for f in data["findings"]], ["fixed", "overruled"])
+
+    def test_only_text_that_is_public_is_published(self):
+        # A fixer's note to its next turn, why a turn waited, and an answer that was never posted
+        # were published whole: the publisher listed what to withhold, and they were not on it.
+        private, link = "PRIVATE words", f"https://github.com/{fg.REPO}/pull/7#issuecomment-1"
+        for kind, text, linked, shown in (
+                ("note", f"note for the next fix turn (host only, not posted): {private}", "",
+                 "note for the next fix turn (host only, not posted)"),
+                ("wait", f"waiting (retry 1) until 12:30: held: {private}", "", "waiting (retry 1) until 12:30"),
+                ("turn", f"turn failed (m · 3k tok) — {private}", "", "turn failed (m · 3k tok)"),
+                ("shadow", f"APPROVE (m) — {private}", "", "APPROVE (m)"),
+                ("dispute", f"dispute: {private}", "", "dispute"),
+                ("decline", f"decline (scope): {private}", "", "decline (scope)"),
+                ("answers", f"answers (denied): {private}", "", "answers (denied)"),
+                ("ruling", f'ruling REJECT (k) — "{private}"', "", "ruling REJECT (k)"),
+                ("filed", f"filed (denied): {private}", "", "filed (denied)"),
+                ("shadow-filed", f"filed (denied): {private}", "", "filed (denied)"),
+                ("review", f"APPROVED (review 1) — {private}", "", "APPROVED (review 1)"),
+                ("tomorrow's kind", private, "", "tomorrow's kind"),
+                ("tomorrow's kind", private, link, "tomorrow's kind"),      # a link proves nothing of it
+                ("note", f"note: {private}", link, "note")):
+            with self.subTest(kind=kind, linked=bool(linked)):
+                event = pub._event({"at": 1, "kind": kind, "text": text, "link": linked})
+                self.assertEqual((event["text"], event["withheld"]), (shown, True))
+        for kind, text, linked in (("answers", "answers (posted): said", "#issuecomment-1"), ("filed", "filed #3: a title", "issue:3"),
+                                   ("ruling", 'ruling ACCEPT (k) — "said"', link), ("review", "APPROVED (review 1) — said", link),
+                                   ("review", "APPROVED (review 1)", ""), ("turn", "turn succeeded (m)", ""),
+                                   ("comment", "comment: said", link), ("commit", "commit abc: a subject", ""),
+                                   ("write", "pushed abc: a subject", ""), ("operator", "operator retry", "")):
+            with self.subTest(kind=kind, public=True):
+                event = pub._event({"at": 1, "kind": kind, "text": text, "link": linked})
+                self.assertEqual((event["text"], "withheld" in event), (text, False))
+
+    def test_every_kind_the_command_can_make_is_listed_once(self):
+        # A new kind is withheld whole until somebody decides what of it is public.
+        source = "".join((Path(pub.ROOT) / "diaktoros" / name).read_text()
+                         for name in ("history.py", "history_sources.py"))
+        made = {kind for kind, _columns in [*history._TABLES.values(), *history._OWN_HEAD.values()]}
+        made |= set(re.findall(r'"kind": "([a-z-]+)"', source)) | {"issue-fix"}
+        self.assertEqual(made, pub.PUBLIC | pub.POSTED | pub.HOST_ONLY)
+        self.assertEqual(len(made), len(pub.PUBLIC) + len(pub.POSTED) + len(pub.HOST_ONLY))
 
     def test_republishing_a_pr_replaces_its_index_line(self):
         out = self.out()
