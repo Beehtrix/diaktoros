@@ -112,6 +112,17 @@ class WatchdogLastRun(unittest.TestCase):
         self.assertEqual(check.status, doctor.UNKNOWN, check.detail)
         self.assertIn("no last_run", check.detail)
 
+    def test_missing_last_run_advice_names_the_watchdog_script(self):
+        # #3570: the watchdog is a script, not a `hermes dk` subcommand
+        self.cron_store(minutes=15)
+        self.watch_file(None)
+        check = cron_checks.check_watchdog_last_run(self.loop)
+        self.assertEqual(check.status, doctor.UNKNOWN, check.detail)
+        self.assertNotIn("hermes dk watchdog", check.fix)
+        script = doctor.scripts_dir() / "watchdog.py"
+        self.assertTrue(script.is_file(), script)
+        self.assertIn(f"python3 {script} --loop {self.loop['id']}", check.fix)
+
     def test_unparseable_last_run_is_unknown(self):
         self.cron_store(minutes=15)
         self.watch_file("not-a-timestamp")
