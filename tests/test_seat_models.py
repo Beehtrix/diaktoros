@@ -1615,6 +1615,17 @@ class HermesAgreement(unittest.TestCase):
         self.settings = {"source": str(self.source), "venv": str(self.venv),
                          "runtime": str(self.root), "rust": str(self.root)}
 
+    def test_a_seat_knows_where_this_hermes_echoes_reasoning(self):
+        """#3637: by this Hermes's own rule, for the provider and address it resolves."""
+        moon = {"moon": {"base_url": "https://api.moonshot.ai/v1", "api_key": _DUMMY}}
+        for provider, entries, told in (("kimi-coding", {}, "reasoning_echo"), ("moon", moon, "reasoning_echo"),
+                                        ("openrouter", {}, "")):
+            with self.subTest(provider):
+                write_profile(self.home, "echo", {"provider": provider, "default": "kimi-k2.6"},
+                              {"KIMI_API_KEY": _DUMMY, "OPENROUTER_API_KEY": _DUMMY}, {"providers": entries})
+                seat = seat_model.resolve_profile("echo", "reviewer", self.settings)
+                self.assertEqual((seat.api_mode, seat.client_identity), ("chat_completions", told))
+
     def truth(self, profile: pathlib.Path, env: dict) -> str:
         user = self.root / "user-home"
         user.mkdir(exist_ok=True)

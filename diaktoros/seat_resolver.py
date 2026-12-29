@@ -503,6 +503,15 @@ else:
             headers = codex_cloudflare_headers(key, base_url=base_url)
         except Exception:
             headers = {}
+    if api_mode == "chat_completions":
+        # Some endpoints refuse a tool call sent back with no reasoning, so Hermes fills it in there
+        # (Kimi, by host or provider only). The sandbox's Hermes sees neither: it is told (#3637).
+        try:
+            from agent.message_sanitization import needs_reasoning_echo
+            echo = cfg.get("reasoning_echo") or needs_reasoning_echo(provider, model, base_url)
+        except Exception:       # a Hermes that cannot say: the profile's own word is left
+            echo = cfg.get("reasoning_echo")
+        identity = "reasoning_echo" if echo else ""
     if api_mode == "codex_responses":
         try:
             from agent.model_metadata import strip_codex_context_variant_suffix
