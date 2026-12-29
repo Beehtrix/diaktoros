@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 import unittest
@@ -501,6 +502,60 @@ class WrittenMeanwhile(Fixture):
                 with contextlib.closing(sqlite3.connect(ledger)) as again:
                     self.assertEqual(again.execute("SELECT count(*) FROM late").fetchone()[0],
                                      rows + 1)
+
+    def test_what_is_written_through_an_open_file_once_it_is_set_aside_is_not_lost(self):
+        """Review of #3802, F7: a commit through a connection from before the restore, and a
+        write to a plain file, just before the restored ledger goes in."""
+        with contextlib.closing(sqlite3.connect(self.db)) as con, self.queue.open("a") as queue:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("CREATE TABLE late (x)")
+            con.commit()
+            backup.create(self.archive)
+            row = lambda: (con.execute("INSERT INTO late VALUES (1)"), con.commit())  # noqa: E731
+            line = lambda: (queue.write("LATE"), queue.flush())                       # noqa: E731
+            for write, named in ((row, f"{self.db}-wal"), (line, self.queue)):
+                with self.subTest(named):
+                    migrate.marker_path().unlink(missing_ok=True)
+                    real, done = os.link, []
+
+                    def link(src, dst, *a, real=real, done=done, write=write, **kw):
+                        if Path(dst) == self.db and not done:
+                            self.assertFalse(self.db.exists())
+                            done.append(write())
+                        return real(src, dst, *a, **kw)
+                    with mock.patch.object(os, "link", link):
+                        code, text = self.restore()
+                    self.assertEqual((len(done), code), (1, 2), text)
+                    self.assertIn(f"{named} was written while the restore ran", text)
+                    self.assertEqual(self.litter(), [])
+            self.assertTrue(self.queue.read_text().endswith("LATE"))
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            self.assertEqual(con.execute("SELECT count(*) FROM late").fetchone(), (1,))
+
+    def test_a_ledger_another_program_has_open_refuses_before_any_write(self):
+        """It could commit to the old ledger for as long as it runs, also after the restore."""
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
+        backup.create(self.archive)
+        reader = ("import sqlite3, sys; con = sqlite3.connect(sys.argv[1]); "
+                  "con.execute('SELECT * FROM sqlite_master').fetchall(); print(1, flush=True); input(); "
+                  "con.close()")
+        with subprocess.Popen([sys.executable, "-c", reader, str(self.db)], text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+            other.stdout.readline()
+            before = self.install()
+            code, text = self.restore()
+            other.communicate("\n")            # and SQLite removes its ``-wal`` and ``-shm``
+        self.assertEqual(code, 2, text)
+        self.assertIn(f"another program has {self.db} open", text)
+        self.assertIn("nothing was written", text)
+        for undo in self.undo_archives():
+            undo.unlink()
+        self.assertEqual({path: data for path, data in before.items()
+                          if not path.endswith(("-wal", "-shm"))}, self.install())
+        self.assertIsNone(migrate.migrating())
+        code, text = self.restore()                 # it closed the ledger
+        self.assertEqual(code, 0, text)
 
     def test_a_ledger_in_use_and_not_written_is_restored_and_undone(self):
         """Its ``-wal`` alone does not refuse the restore: the undo backup holds those rows. Nor
