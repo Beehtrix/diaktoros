@@ -252,15 +252,15 @@ def on_edited(payload: dict, loop: dict, st, pr: dict) -> None:
     left = (((payload.get("changes") or {}).get("base") or {}).get("ref") or {}).get("from")
     if (left and (pr.get("base") or {}).get("ref") == loop["base"]
             and (st.transition_get(number) or {}).get("head") != seen):     # not a redelivery
-        merge_check.mark_pending(loop, st, number, seen, f"moved here from {left}",
-                                 over=merge_check.SUCCESS)
+        merge_check.base_moved(loop, st, number, seen, left)
     live = gh.pr(loop, number)
-    if (isinstance(live, dict) and live.get("number") == number and
-            live.get("state") == "open" and
-            (live.get("base") or {}).get("ref") == loop["base"]):
-        head = (live.get("head") or {}).get("sha")
-        if transition.record(loop, st, number, head, loop["base"],
-                             left=left if seen == head else None):
+    if isinstance(live, dict) and live.get("number") == number:
+        head, moved = (live.get("head") or {}).get("sha"), None
+        if live.get("state") == "open" and (live.get("base") or {}).get("ref") == loop["base"]:
+            moved = transition.record(loop, st, number, head, loop["base"],
+                                      left=left if seen == head else None)
+        merge_check.base_settled(st, number, seen)
+        if moved:
             status, detail = transition.start_fresh_review(loop, st, number, live=live)
             log(f"#{number} retarget: fresh review {status} ({detail})")
             silence(f"base retarget: fresh review {status} — {detail}")

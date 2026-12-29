@@ -265,15 +265,13 @@ def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None,
     from . import config
     if not config.merge_check_on(loop):
         return 0
-    import time
     with st.locked():                   # what the store held before the listing (#1260)
-        before = st.kv_get(st.dir / FILE, {})
+        before, moves = st.kv_get(st.dir / FILE, {}), _moves(st)
     before = before if isinstance(before, dict) else {}
     prs, kinds, error = ready.collect_kinds(loop, st, only, reads)
     if error:
         log(f"merge check not refreshed: {error}")
         return 0
-    path = st.dir / FILE
     written = 0
     required = _blocked_counts(loop, prs, kinds, only)
     for pr in prs:
@@ -284,35 +282,116 @@ def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None,
         state, summary = decide(kinds.get(number) or [], required.get(number, True))
         if state is None:
             continue                                   # not a loop PR: no check
-        digest = _digest(state, summary)
-        with _writer(st, number):
-            with st.locked():
-                memory = st.kv_get(path, {})
-                memory = memory if isinstance(memory, dict) else {}
-                last = memory.get(str(number)) if isinstance(memory.get(str(number)), dict) else {}
-            if last.get("head") == head and last.get("digest") == digest:
-                continue
-            run_id = last.get("run_id") if last.get("head") == head else None
-            run_id, why = post(loop, number, head, state, summary, run_id=run_id)
-            if why:
-                log(f"#{number} @ {head[:7]}: merge check not posted ({why})")
-                continue
-            with st.locked():
-                memory = st.kv_get(path, {})
-                memory = memory if isinstance(memory, dict) else {}
-                memory[str(number)] = {"head": head, "state": state, "digest": digest,
-                                       "at": time.time(), **({"run_id": run_id} if run_id else {})}
-                # Drop only what the listing shows gone and was already there, unchanged, before
-                # it (#1258): a pending mark made mid-refresh, for a PR the listing predates, is
-                # kept. Compared by content, not by wall-clock stamps, so a clock stepped back
-                # between the two reads cannot make a later mark look older (#1260).
-                open_numbers = {str(p["number"]) for p in prs}
-                memory = {k: v for k, v in memory.items()
-                          if k in open_numbers or k not in before or v != before[k]}
-                st.kv_set(path, memory)
-        written += 1
-        log(f"#{number} @ {head[:7]}: merge check {state}")
+        written += _write(loop, st, number, head, state, summary, moves, before,
+                          {str(p["number"]) for p in prs}, log)
     return written
+
+
+def _write(loop: dict, st, number: int, head: str, state: str, summary: str, moves: dict,
+           before: dict, open_numbers: set[str], log) -> int:
+    """Post one PR's decided check when it changed: how many it wrote. ``moves``: the base moves
+    known when the reads behind ``state`` began; a success decided without a later one, or while
+    one is not settled, is posted as pending (#3822)."""
+    written = 0
+    while True:
+        with _writer(st, number):
+            move = _moved(st, number, head)
+            if state == SUCCESS and move and (move.get("open") or move != moves.get(str(number))):
+                state, summary = PENDING, _moved_summary(move)
+            written += _post_changed(loop, st, number, head, state, summary, before,
+                                     open_numbers, log)
+        # A move recorded while this held the PR found it taken, and left the check to it: look
+        # again now that it is let go.
+        if state != SUCCESS or _moved(st, number, head) == move:
+            return written
+
+
+def _post_changed(loop: dict, st, number: int, head: str, state: str, summary: str, before: dict,
+                  open_numbers: set[str], log) -> bool:
+    """Post one PR's check unless it is what was last posted, and record it; the caller is the
+    PR's ``_writer``."""
+    import time
+    path, digest = st.dir / FILE, _digest(state, summary)
+    with st.locked():
+        memory = st.kv_get(path, {})
+        memory = memory if isinstance(memory, dict) else {}
+        last = memory.get(str(number)) if isinstance(memory.get(str(number)), dict) else {}
+    if last.get("head") == head and last.get("digest") == digest:
+        return False
+    run_id = last.get("run_id") if last.get("head") == head else None
+    run_id, why = post(loop, number, head, state, summary, run_id=run_id)
+    if why:
+        log(f"#{number} @ {head[:7]}: merge check not posted ({why})")
+        return False
+    with st.locked():
+        memory = st.kv_get(path, {})
+        memory = memory if isinstance(memory, dict) else {}
+        memory[str(number)] = {"head": head, "state": state, "digest": digest,
+                               "at": time.time(), **({"run_id": run_id} if run_id else {})}
+        # Drop only what the listing shows gone and was already there, unchanged, before
+        # it (#1258): a pending mark made mid-refresh, for a PR the listing predates, is
+        # kept. Compared by content, not by wall-clock stamps, so a clock stepped back
+        # between the two reads cannot make a later mark look older (#1260).
+        memory = {k: v for k, v in memory.items()
+                  if k in open_numbers or k not in before or v != before[k]}
+        st.kv_set(path, memory)
+    log(f"#{number} @ {head[:7]}: merge check {state}")
+    return True
+
+
+# -- a base move at the same head (#3822) --------------------------------------------------------
+#
+# The gate records the move before it reads or writes GitHub, and settles it once the PR was read
+# and the retarget recorded. A refresh compares it with what it saw when its own reads began.
+
+MOVES = "merge-check-moves.json"     # {"<pr>": {"head", "from", "id", "open"}}
+MOVES_KEPT = 200
+
+
+def _moves(st) -> dict:
+    """The recorded base moves by PR number; the caller holds the state lock."""
+    found = st.kv_get(st.dir / MOVES, {})
+    return {k: v for k, v in found.items() if isinstance(v, dict)} if isinstance(found, dict) else {}
+
+
+def _moved(st, number: int, head: str) -> dict | None:
+    """The base move recorded for this PR at ``head``, or None."""
+    with st.locked():
+        move = _moves(st).get(str(number))
+    return move if move and move.get("head") == head else None
+
+
+def _moved_summary(move: dict) -> str:
+    return _waiting(f"moved here from {move.get('from')}")
+
+
+def base_moved(loop: dict, st, number: int, head: str, left: str) -> None:
+    """A PR came onto the loop's base from ``left`` at ``head``: no success decided before that is
+    posted from now on, and one that is posted is taken back, by this or by the refresh that holds
+    the PR now. Until ``base_settled``, none is posted at all."""
+    import uuid
+    with st.locked():
+        moves = _moves(st)
+        moves.pop(str(number), None)                # the newest last
+        moves[str(number)] = {"head": head, "from": left, "id": uuid.uuid4().hex, "open": True}
+        st.kv_set(st.dir / MOVES, dict(list(moves.items())[-MOVES_KEPT:]))
+    mark_pending(loop, st, number, head, f"moved here from {left}", over=SUCCESS)
+
+
+def base_settled(st, number: int, head: str) -> None:
+    """The move at ``head`` was read on GitHub, and the retarget recorded where it is one: a
+    refresh that starts now decides with it."""
+    with st.locked():
+        moves = _moves(st)
+        if (moves.get(str(number)) or {}).get("head") == head and moves[str(number)].get("open"):
+            moves[str(number)]["open"] = False
+            st.kv_set(st.dir / MOVES, moves)
+
+
+def _waiting(why: str) -> str:
+    """The summary of a check marked pending before the PR is read. A bullet, so a commit status
+    reads "Waiting: review queued; …" (#1258), not twice."""
+    return f"Waiting.\n\n- {why}; the full check follows once the loop reads this head"
 
 
 def posted_state(st, number: int, head: str) -> str | None:
@@ -346,7 +425,7 @@ def mark_pending(loop: dict, st, number: int, head: str, why: str, over: str = "
         path = st.dir / FILE
         with _writer(st, number, wait=False) as mine:
             if not mine:
-                return False     # a refresh is posting this PR now: it writes the real state
+                return False     # a refresh is posting this PR now, and ``_write`` sees a move
             if posted_state(st, number, head) != (over or None):
                 return False                           # already posted for this head
             run_id = None
@@ -354,9 +433,7 @@ def mark_pending(loop: dict, st, number: int, head: str, why: str, over: str = "
                 with st.locked():
                     run_id = st.kv_get(path, {})[str(number)].get("run_id")
             # Only what is known without reading the PR: the next refresh gives the real reasons.
-            # A bullet, so a commit status reads "Waiting: review queued; …" (#1258), not twice.
-            summary = (f"Waiting.\n\n- {why}; the full check follows once the loop reads this "
-                       "head")
+            summary = _waiting(why)
             run_id, failed = post(loop, number, head, PENDING, summary, run_id=run_id)
             if failed:
                 return False
