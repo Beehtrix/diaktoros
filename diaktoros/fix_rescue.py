@@ -81,6 +81,38 @@ def owed(loop: dict, db, number: int, head: str, latest: dict) -> bool | None:
     return True
 
 
+RENEWED_KEY = "verdict:"      # and the GitHub review id of the change request the turn answers
+
+
+def renewed_key(loop: dict, db, number: int, head: str, review: dict) -> str:
+    """The turn key for a change request made at a head whose fix turn has already answered an
+    earlier one there without a push, a dispute (#3631). Under the gate's own key (``""``) the
+    ledger would answer ``duplicate succeeded`` and nobody would answer this verdict. ``""`` when
+    that turn did not succeed, or does not name another review as the one it answered
+    (``runs.verdict_id``). A renewed turn still out reads the newest verdict at its launch, so its
+    key is this verdict's too."""
+    try:
+        con = views.read_only_connect(db)
+        if con is None:
+            return ""
+        try:
+            rows = con.execute(
+                "SELECT COALESCE(turn_key, ''), state, verdict_id FROM runs WHERE repo=? AND pr=? "
+                "AND head=? AND seat='fixer' AND (COALESCE(turn_key, '')='' OR turn_key LIKE ?) "
+                "ORDER BY created", (loop["repo"], number, head, RENEWED_KEY + "%")).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError):
+        return ""
+    first = next((row for row in rows if not row[0]), None)
+    if first is None or first[1] != "succeeded" or first[2] in (None, review.get("id")):
+        return ""
+    for key, state, answered in rows:
+        if key and (state in run_supervisor.NOT_ENDED or answered == review["id"]):
+            return key
+    return f"{RENEWED_KEY}{review['id']}"
+
+
 def queue(loop: dict, number: int, head: str) -> str:
     """Queue the owed fix turn at ``head`` under the gate's own key: the ledger's outcome
     (``gate.SCHEDULED_OUTCOMES`` when it scheduled one). Raises as ``enqueue_isolated`` does."""
