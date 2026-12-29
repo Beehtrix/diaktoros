@@ -319,7 +319,8 @@ def _when_partial(fixer: bool, verdict: bool) -> str:
     the fixer answers instead of pushing (the broker enforces both). A turn that answers no
     ``verdict`` (a CI fix, a bounce) has no such rule."""
     if not verdict:
-        return "say what you could not see, and check it in `/work`"
+        return ("the host could not read all of it or could not fit it here, so say what you could "
+                "not see, and check it in `/work`")
     if fixer:
         return ("the broker refuses a push from this turn; publish your answers instead "
                 "(`request_review --answers-file <file>`, no push), saying what was unavailable "

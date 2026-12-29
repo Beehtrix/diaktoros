@@ -50,7 +50,7 @@ class SeesTheChange(tb.Home):
 
     def test_a_change_that_cannot_be_read_is_said_and_holds_neither_the_turn_nor_its_push(self):
         # A bounce with no file list has no reason left (``bounce.reason``): it ends before this.
-        for key, why, kw in (("cifix:", r"file list \(HTTP 502\)", {"files": None, "error": "HTTP 502"}),
+        for key, why, kw in (("cifix:", r"file list \(HTTP 502\).*could not read all of it", {"files": None, "error": "HTTP 502"}),
                              ("cifix:", "read this pull request", {"pr": None}),
                              ("bounce:0:1", "read this pull request", {"pr": None})):
             with self.subTest(key=key, why=why):
@@ -69,7 +69,7 @@ class SeesTheChange(tb.Home):
                 self.assertIsNotNone(launch.change, "no diff is staged at /opt/review/pr.diff")
                 self.assertNotIn("src/pager.py", launch.change.diff)
                 for fact in ("src/pager.py", "src/cursor.py", "+last = cursor.last_page",
-                             "left out: 1 changed file(s)", "say what you could not see"):
+                             "left out: 1 changed file(s)", "say what you could not see, and check it"):
                     self.assertTrue(fact in launch.prompt, f"{fact!r} is not in the prompt")
                 self.assertNotIn("the broker refuses a push from this turn", launch.prompt)
                 self.assertFalse(launch.scope.partial_view)
