@@ -179,6 +179,17 @@ class RefusedAnswers(answers.Base):
                                      self.fake.reviews)
         self.assertNotIn("src/fix.py:3 — fixed", own)       # the fixer's record shows no answers
 
+    def test_the_fixers_status_of_each_finding_is_shown_with_them(self):
+        # #3820: the comment would have carried the host's line; the ledger keeps it beside the text.
+        self.handed_off(*FORBIDDEN)
+        line = "**Fixer's status of each finding** (host-checked against the open findings): F1 "
+        for stored, shown in (('{"F1": "not-fixed"}', line + "not fixed"), ('{"F1": 7}', "")):
+            with ledger.connect(self.db) as con:
+                con.execute("UPDATE fixer_answers SET statuses=?", (stored,))
+            record = self.record()
+            self.assertIn("src/fix.py:3 — fixed", record)
+            self.assertEqual((shown in record, line in record), (True, bool(shown)), stored)
+
     def test_a_ledger_that_cannot_be_read_puts_the_review_off(self):
         folder = Path(self.db).parent
         (folder / "garbage").write_text("not a database, though it is a file")
