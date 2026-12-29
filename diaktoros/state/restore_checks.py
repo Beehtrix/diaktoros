@@ -285,10 +285,12 @@ def written_meanwhile(path: pathlib.Path) -> Exception:
                               "live install; run restore again")
 
 
-def require_same(path: pathlib.Path, at: pathlib.Path, found: dict | None) -> None:
+def require_same(path: pathlib.Path, at: pathlib.Path, found: dict | None, *,
+                 wal: bool = False) -> None:
     """Raise ``written_meanwhile`` unless what is ``at`` (``path``, or where it was set aside) is
-    what was at ``path`` before the undo backup (``found``: each target's ``as_found`` then)."""
-    if found is not None and as_found(at, wal=path.name.endswith("-wal")) != found[path]:
+    what was at ``path`` before the undo backup (``found``: each target's ``as_found`` then).
+    ``wal``: it is a ledger's."""
+    if found is not None and as_found(at, wal=wal) != found[path]:
         raise written_meanwhile(path)
 
 

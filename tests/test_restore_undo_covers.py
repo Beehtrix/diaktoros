@@ -329,6 +329,94 @@ class WrittenMeanwhile(Fixture):
                 self.assertEqual((self.home / aside).read_text(), "ORIGINAL")
                 (self.home / aside).unlink()
 
+    def fail_after(self, target: Path, write) -> tuple[int, str]:
+        """Restore, failing at the queue, with ``write`` run once ``target`` has been put in."""
+        real, done = os.link, []
+
+        def link(src, dst, *a, **kw):
+            real(src, dst, *a, **kw)
+            if Path(dst) == target and not done:
+                done.append(write())
+        with mock.patch.object(os, "link", link), tb.swap_fails_once(self.queue, []):
+            result = self.restore()
+        self.assertEqual(len(done), 1)
+        return result
+
+    def test_rows_committed_to_the_restored_ledger_outlive_the_rollback(self):
+        """Review of #3802, F5. They are in a new ``-wal``, or, once that is written back, in the
+        ledger file; with a live ledger there before, or none."""
+        good = self.root / "good.tar.gz"
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("PRAGMA journal_mode=WAL")       # as the plugin's; in the backup too
+        backup.create(good)
+        tb.rewrite_manifest(good, self.archive, lambda manifest: manifest["files"].sort(
+            key=lambda entry: entry.get("kind") != "ledger"))
+        for live, in_wal in ((True, True), (True, False), (False, True), (False, False)):
+            with self.subTest(live=live, in_wal=in_wal):
+                migrate.marker_path().unlink(missing_ok=True)
+                if not live:
+                    self.wipe() if self.queue.exists() else self.db.unlink()
+                before = self.db.read_bytes() if live else None
+                held = []
+
+                def commit(held=held, in_wal=in_wal):
+                    held.append(con := sqlite3.connect(self.db))
+                    con.execute("CREATE TABLE late (x)")
+                    con.commit()
+                    if not in_wal:
+                        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                code, text = self.fail_after(self.db, commit)
+                self.assertEqual(code, 2, text)
+                self.assertIn(f"{self.db} (another program wrote it", text)
+                with contextlib.closing(held[0]), contextlib.closing(sqlite3.connect(self.db)) as con:
+                    self.assertEqual(con.execute("SELECT count(*) FROM late").fetchone(), (0,))
+                kept = {name.partition(".pre-restore-")[0]: self.db.parent / name
+                        for name in self.litter()}     # with it, what reading it left beside it
+                self.assertEqual(f".{self.db.name}" in kept, live)
+                for aside in kept.values():
+                    self.assertIn(f"the original is at {aside}", text)
+                if live:
+                    original = kept[f".{self.db.name}"]
+                    self.assertEqual(original.read_bytes(), before)
+                    original.replace(self.db)
+                for aside in kept.values():
+                    aside.unlink(missing_ok=True)
+
+    def test_a_ledger_only_read_since_it_was_restored_is_rolled_back(self):
+        good = self.root / "good.tar.gz"
+        backup.create(good)
+        tb.rewrite_manifest(good, self.archive, lambda manifest: manifest["files"].sort(
+            key=lambda entry: entry.get("kind") != "ledger"))
+        before, sides = self.db.read_bytes(), [Path(f"{self.db}{end}") for end in ("-wal", "-shm")]
+        code, text = self.fail_after(self.db, lambda: [side.touch() for side in sides])
+        self.assertEqual(code, 2, text)
+        self.assertNotIn("could not be undone", text)
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertEqual([side.exists() for side in sides], [False, False])
+        self.assertEqual(self.litter(), [])
+
+    def test_a_restored_file_written_since_stays_when_the_restore_is_rolled_back(self):
+        runtime = self.home / "diaktoros-runtime.json"
+        backup.create(self.archive)
+        runtime.write_text("ORIGINAL")
+        code, text = self.fail_after(runtime, lambda: runtime.write_text("LATE, in place"))
+        self.assertEqual(code, 2, text)
+        self.assertEqual(runtime.read_text(), "LATE, in place")
+        [aside] = self.litter()
+        self.assertIn(f"{runtime} (another program wrote it; the original is at "
+                      f"{self.home / aside})", text)
+        self.assertEqual((self.home / aside).read_text(), "ORIGINAL")
+
+    def test_an_empty_file_that_only_has_the_name_of_a_wal_is_restored(self):
+        """Review of #3802, F6: it is a target like any other, not a ledger's."""
+        ordinary = self.state / "ordinary-wal"
+        ordinary.write_text(SAVED)
+        backup.create(self.archive)
+        ordinary.write_text("")
+        code, text = self.restore()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(ordinary.read_text(), SAVED)
+
     def test_when_two_are_written_during_a_rollback_both_are_kept(self):
         runtime = self.home / "diaktoros-runtime.json"
         backup.create(self.archive)

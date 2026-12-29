@@ -671,7 +671,7 @@ def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
                 os.rename(path, aside)
                 undo.append((path, aside))
                 if path in (found or ()):          # the target, and a ledger's ``-wal``
-                    restore_checks.require_same(path, aside, found)
+                    restore_checks.require_same(path, aside, found, wal=path != target)
             else:
                 undo.append((path, None))
         restore_undo.put_new(tmp, target)
@@ -725,10 +725,11 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
             for _, target, _ in staged:        # and again as each is swapped
                 restore_checks.require_same(target, target, found)
             restore_undo.require_links(staged)
+            made = {tmp: restore_checks.as_found(tmp) for tmp, _, _ in staged}
         try:
             _swap_in(staged, undo, found)
         except BaseException as exc:
-            left = restore_undo.roll_back(undo, staged)
+            left = restore_undo.roll_back(undo, staged, made)
             if left:
                 raise BackupError(f"restore failed ({exc}) and could not be undone for: "
                                   + "; ".join(left)) from exc

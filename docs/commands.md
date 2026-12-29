@@ -2117,7 +2117,8 @@ are rows it adds to the run ledger: the restore stops with exit `2` and leaves t
 links for that, and is refused where a file cannot have one). A restore onto an install with nothing to overwrite takes no such
 backup. The files are then put back all or none: every member is first written to a temp file
 beside its target, and only when all of them are written are they swapped in; if a swap fails,
-the files already swapped are put back as they were. A run the archive caught in flight
+the files already swapped are put back as they were, but for one another program has written
+since: that one stays, and the message names where your original is. A run the archive caught in flight
 (claimed, launching or running) is put back as uncertain, never to be replayed: it may have
 written to GitHub, a claimed one too (its worker may have launched it after the copy began). Each
 holds its seat, and nothing more runs in that seat, until you check what it wrote on GitHub and

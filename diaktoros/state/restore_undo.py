@@ -39,29 +39,37 @@ def put_new(staged: pathlib.Path, target: pathlib.Path) -> None:
         raise written_meanwhile(target) from None
 
 
-def _take_out(tmp: pathlib.Path, target: pathlib.Path) -> bool:
-    """Remove the restored file (``tmp`` is its other name) from ``target``: True when it, or
-    nothing, was there. Another program's file goes back, and the answer is False. It is moved to
-    ``tmp`` first, so what is looked at is what is removed."""
-    ours = as_found(tmp)
+def _take_out(tmp: pathlib.Path, target: pathlib.Path, made: tuple | None,
+              sides: list[str]) -> bool:
+    """Remove the restored file from ``target``, with a ledger's ``sides`` made since: True when
+    it, as it was ``made``, or nothing was there. What another program put there, or wrote to it
+    (a ledger's commits are in its ``-wal`` or ``-journal`` first), goes back, and the answer is
+    False. All is moved to ``tmp`` and names beside it first, so what is looked at is what is
+    removed."""
     tmp.unlink()
-    try:
-        os.rename(target, tmp)
-    except FileNotFoundError:
-        return True
-    if as_found(tmp) == ours:
-        return True
-    _link(tmp, target)
-    return False
+    taken = []
+    for suffix in ["", *sides]:
+        with contextlib.suppress(FileNotFoundError):
+            os.rename(f"{target}{suffix}", f"{tmp}{suffix}")
+            taken.append(suffix)
+    ours = "" not in taken or as_found(tmp) == made
+    if not ours or any(os.lstat(f"{tmp}{s}").st_size for s in taken if s in ("-wal", "-journal")):
+        for suffix in reversed(taken):         # the ledger last: never seen without its ``-wal``
+            _link(pathlib.Path(f"{tmp}{suffix}"), pathlib.Path(f"{target}{suffix}"))
+        ours = False
+    for suffix in taken:
+        os.unlink(f"{tmp}{suffix}")
+    return ours
 
 
 def roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]],
-              staged: list[tuple[pathlib.Path, pathlib.Path, bool]]) -> list[str]:
+              staged: list[tuple[pathlib.Path, pathlib.Path, bool]], made: dict) -> list[str]:
     """Undo ``backup._swap_in``'s journal, newest target first: each displaced file goes back,
-    each target that did not exist before is removed. Another program's file at a target stays,
-    and so does the ledger's ``-wal`` beside it. Returns what could not be put back, as text; a
-    ``staged`` file that now holds the only copy of something is named there and taken off the
-    list, so its caller does not remove it."""
+    each target that did not exist before is removed. A target another program made, or wrote
+    since it was put in place (``made``: each staged file's ``as_found`` before that), stays, and
+    so do a ledger's sidecars. Returns what could not be put back, as text; a file that could go
+    nowhere is named there with where it is kept, and taken off ``staged``, whose files the caller
+    removes."""
     left, groups, at = [], [], 0
     for entry in staged[:]:
         size = 4 if entry[2] else 1            # a target, and a ledger's three sidecars
@@ -69,18 +77,16 @@ def roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]],
         at += size
     for entry, moved in reversed([group for group in groups if group[1]]):
         tmp, target, _ = entry
+        sides = [str(path)[len(str(target)):] for path, _ in moved[1:]]
         try:
-            why = "" if _take_out(tmp, target) else FOREIGN
+            why = "" if _take_out(tmp, target, made[tmp], sides) else FOREIGN
         except OSError as exc:
-            why = str(exc)
-            if os.path.lexists(tmp):
-                staged.remove(entry)
-                why += f"; what was there is at {tmp}"
+            staged.remove(entry)
+            kept = [f"{tmp}{suffix}" for suffix in ("", *sides) if os.path.lexists(f"{tmp}{suffix}")]
+            why = f"{exc}; what was there is at {', '.join(kept)}" if kept else str(exc)
         for path, aside in moved:
             problem = why
             try:
-                if not why and path != target:
-                    path.unlink(missing_ok=True)      # made for the restored ledger, now gone
                 if not why and aside:
                     _link(aside, path)
                     aside.unlink()
@@ -88,6 +94,6 @@ def roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]],
                 problem = str(exc)
             if problem and aside:
                 left.append(f"{path} ({problem}; the original is at {aside})")
-            elif problem and why != FOREIGN:
+            elif problem and path == target:
                 left.append(f"{path} ({problem})")
     return left
