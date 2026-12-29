@@ -2111,7 +2111,8 @@ file is matched however the archive spells its path (`/./`, repeated slashes). I
 state files the restore overwrites of a loop that has no loop file now (`uninstall` keeps a loop's
 state), and an empty lock file of the plugin's if the archive replaces one. If the restore would
 overwrite anything else that backup does not hold, such as a file in a custom `state_dir` no loop
-uses now, the restore is refused and names it: move it aside first (a dry run does not check this).
+uses now, the restore is refused and names it: move it aside first. A dry run is refused there too
+(it does not try the hard links below).
 A file another program writes at a target while the restore runs is not overwritten either, nor are
 rows it adds to the run ledger: the restore stops with exit `2` and leaves them (it needs hard
 links for that, and is refused where a file cannot have one). Close any other program that has the
