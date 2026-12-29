@@ -747,6 +747,7 @@ def _set(args) -> int:
 
     updated, app_route = _validated(loop, changes, seats, observer_cfg, tokens, apps, read_after,
                                     read_changed, adj_changed)
+    updated = set_adjudication.settled(adj, updated)
     before, after, destination_changed, urgent_changed = _observer_move(
         loop, updated, set_adjudication.freed(adj))
     if (rc := set_adjudication._commit(adj)):

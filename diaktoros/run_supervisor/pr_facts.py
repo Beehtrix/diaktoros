@@ -127,6 +127,39 @@ def _clip(text: object, limit: int) -> str:
     return text if len(data) <= limit else data[:limit].decode(errors='ignore') + ' […truncated]'
 
 
+def _unposted_answers(row) -> list[dict]:
+    """The answers a fix turn pushed with that the run ledger does not know to be a PR comment
+    (#3629), oldest first, as ``fixer_answers.parse_answers_comment`` gives a posted one: GitHub
+    refused them, the POST's outcome is unknown, or it could not be recorded. The review was asked
+    for all the same, since the push stands, and this may be their only copy: so a ledger that
+    cannot be read puts the turn off, as ``ruled_round.after`` does, and so does none at all for a
+    turn the ledger itself queued (a trial or a self-test has none: ``id``)."""
+    import sqlite3
+    from .. import util
+    from . import views
+    try:
+        con = views.read_only_connect(run_supervisor.production_ledger(), strict=True)
+        if con is None:
+            if dict(row).get('id'):
+                raise run_supervisor.RetryableError("the run ledger is gone")
+            return []
+        try:
+            rows = con.execute(
+                "SELECT a.base, a.head, a.body, a.created, a.state, r.turn_key FROM fixer_answers a "
+                "JOIN runs r ON r.id=a.run_id WHERE a.repo=? AND a.pr=? AND a.head!=a.base "
+                "AND a.state!='posted' ORDER BY a.created", (row['repo'], row['pr'])).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as exc:
+        raise run_supervisor.RetryableError(
+            f"the run ledger is unreadable: {type(exc).__name__}") from exc
+    return [{'base': base, 'head': head, 'body': body, 'created_at': util.iso_at(created),
+             'merge': str(key or '').startswith(run_supervisor.CONFLICT_KEY),
+             'how': ("which could not be posted as a PR comment" if state == 'denied' else
+                     "whose PR comment the host could not confirm") + ", read from the host's ledger"}
+            for base, head, body, created, state, key in rows]
+
+
 def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None) -> str:
     """The reviewer verdicts and the fixer's published answers, as the host read them. ``seen``
     receives the ids of the reviewer reviews the record shows, after both caps (#2402).
@@ -134,7 +167,9 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
     Answers are only the comments ``fixer_answers.parse_answers_comment`` recognizes (the fixer seat's
     own login *and* the host's marker), and only those answering a verdict in ``reviews`` — so a
     retargeted PR's fresh record does not inherit answers to verdicts it no longer counts, and a
-    human's comment is never presented as the fixer's side.
+    human's comment is never presented as the fixer's side. Answers no comment here
+    carries are read from the ledger (``_unposted_answers``), whether or not GitHub's comments
+    could be read; not for the fixer, whose record shows no answers.
     """
     from .. import attribution, fixer_answers, gate, gh, review_readback
     items = []
@@ -150,16 +185,20 @@ def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None)
                               f"{str(review.get('commit_id') or '?')[:12]} "
                               f"({review.get('submitted_at') or 'undated'})",
                               review_readback.unmark(attribution.unsign(review.get('body')))))
-    for comment in comments if isinstance(comments, list) else []:
-        found = fixer_answers.parse_answers_comment(comment, loop)
-        if found and found['base'] in answered:
+    posted = [found for found in (fixer_answers.parse_answers_comment(comment, loop) for comment in
+                                  (comments if isinstance(comments, list) else [])) if found]
+    shown = {(found['base'], found['head']) for found in posted}
+    unposted = _unposted_answers(row) if row and dict(row).get('seat') != 'fixer' else []
+    for found in posted + [one for one in unposted if (one['base'], one['head']) not in shown]:
+        if found['base'] in answered:
             what = (f"fixer's merge of the base into {found['base'][:12]} (a merge only: it "
                     "answers no finding)" if found['merge'] else
                     f"fixer's answers to the verdict at {found['base'][:12]}")     # #1907
+            how = found.get('how') or "published through the broker"
             items.append((found['created_at'], None,
                           f"{what}, pushed as {found['head'][:12]} "
                           f"({found['created_at'] or 'undated'}; the fixer "
-                          "model's own words, published through the broker)",
+                          f"model's own words, {how})",
                           attribution.unsign(found['body'])))
     items.sort(key=lambda item: item[0])
     dropped, items = max(len(items) - RECORD_ITEMS, 0), items[-RECORD_ITEMS:]
@@ -314,7 +353,22 @@ def _diff_header(row, number: int, base_ref, base_sha, diff_cut: int, files_erro
     return header
 
 
-def pr_change(loop: dict, row, *, final: bool = False) -> PRChange:
+def _when_partial(fixer: bool, verdict: bool) -> str:
+    """What a seat that cannot see the whole change may still do: the reviewer requests changes,
+    the fixer answers instead of pushing (the broker enforces both). A turn that answers no
+    ``verdict`` (a CI fix, a bounce) has no such rule."""
+    if not verdict:
+        return ("the host could not read all of it or could not fit it here, so say what you could "
+                "not see, and check it in `/work`")
+    if fixer:
+        return ("the broker refuses a push from this turn; publish your answers instead "
+                "(`request_review --answers-file <file>`, no push), saying what was unavailable "
+                "and what you could check in `/work`")
+    return ("do not approve it (the broker refuses an approval from this turn); request "
+            "changes")
+
+
+def pr_change(loop: dict, row, *, final: bool = False, verdict: bool = True) -> PRChange:
     """The PR's title, description, base and changed files as the host read them, fail-closed.
 
     A reviewer told to verify a change must be able to see it. An unreadable PR raises. An
@@ -411,14 +465,8 @@ def pr_change(loop: dict, row, *, final: bool = False) -> PRChange:
     # The broker enforces the "do not approve" below (broker_ipc.PARTIAL_VIEW_REFUSAL): an
     # approval from this run is refused, so the seat is told which verdict it can give.
     partial = ''
-    # What a seat that cannot see the whole change may still do: the reviewer requests changes,
-    # the fixer answers instead of pushing (the broker enforces both).
     fixer = row['seat'] == 'fixer'
-    instead = ("the broker refuses a push from this turn; publish your answers instead "
-               "(`request_review --answers-file <file>`, no push), saying what was unavailable "
-               "and what you could check in `/work`" if fixer else
-               "do not approve it (the broker refuses an approval from this turn); request "
-               "changes")
+    instead = _when_partial(fixer, verdict)
     if files_error:
         partial = f"the PR's file list could not be read ({files_error})"
         listed = [f"The host could not read the PR's file list ({files_error}). You cannot see "
@@ -488,3 +536,16 @@ def pr_change(loop: dict, row, *, final: bool = False) -> PRChange:
     author = (pr.get('user') or {}).get('login') if isinstance(pr.get('user'), dict) else ''
     return PRChange(record, header + ''.join(diff_parts), partial,
                     author.lower() if isinstance(author, str) else '', description_section(body))
+
+
+def launch_change(loop: dict, row) -> PRChange:
+    """``pr_change`` for a turn that answers no verdict (a CI fix, a bounce), whose push the broker
+    does not refuse over a partial view. It never holds the turn: what could not be read is said.
+    A moved head still ends it."""
+    try:
+        return pr_change(loop, row, final=True, verdict=False)
+    except ValueError as exc:
+        if str(exc) != 'PR unreadable':
+            raise
+        return PRChange("## The PR's change\n\nThe host could not read this pull request from "
+                        "GitHub, so its change is not shown.", '# The PR could not be read.\n', str(exc))

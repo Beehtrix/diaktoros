@@ -481,17 +481,17 @@ class WorkerLifecycle:
 
     def _heartbeat(self, run_id: str, owner: str, stop: threading.Event,
                    cancel: threading.Event | None = None) -> None:
-        # Only the owning worker can extend a live lease. An expired lease is
-        # never silently revived after recovery has quarantined the turn. Each beat also
-        # reads an operator's cancel (#1148) into ``cancel``, which stops the turn.
+        # Only the owning worker extends its lease, even an expired one (the host slept): recovery
+        # moves a run it quarantined out of these states, so that one is never revived. Each beat
+        # also reads an operator's cancel (#1148) into ``cancel``, which stops the turn.
         reported = set()
         while not stop.wait(max(0.01, min(self.lease_seconds / 3, 5))):
             try:
                 with self._connect() as con:
                     now = time.time()
                     con.execute("UPDATE runs SET lease=?, updated=? WHERE id=? AND owner=? "
-                                "AND state IN ('launching','running') AND lease>=?",
-                                (now + self.lease_seconds, now, run_id, owner, now))
+                                "AND state IN ('launching','running')",
+                                (now + self.lease_seconds, now, run_id, owner))
                     asked = con.execute("SELECT cancel_requested FROM runs WHERE id=? AND owner=?",
                                         (run_id, owner)).fetchone()
                 if cancel is not None and asked is not None and asked['cancel_requested'] is not None:

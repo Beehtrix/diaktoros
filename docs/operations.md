@@ -491,8 +491,8 @@ The watchdog can ask the fixer to repair a red required check without waiting fo
 
 A sweep considers open, non-draft PRs on the configured base by an allowlisted fixer who
 is not in `review_only`. It reads required-check results and queues at most one CI-fix
-turn per PR head. The host rechecks CI before launch and gives the fixer up to three
-failing job logs, including the failing step and bounded log tails, as untrusted data.
+turn per PR head. The host rechecks CI before launch and gives the fixer the PR's change, as in a
+fix round, and up to three failing job logs, including the failing step and bounded log tails, as untrusted data.
 GitHub serves each log through a redirect to its log storage; the host follows it over HTTPS
 only, and never sends the reader's token to the storage host.
 The fixer then asks for the next review. If the reviewer is still requested from before (no
@@ -866,7 +866,10 @@ Pre-write transient failures wait two, four and eight minutes between attempts;
 the fourth failure exhausts the automatic retry chain. Due work resumes through
 worker-enabled recovery (events, finishing work or an armed watchdog sweep), not an
 independent timer. A turn-budget kill fails immediately rather than automatically repeating
-the same over-budget turn. A separate case is a clean agent exit without any broker call.
+the same over-budget turn. A turn that used up its steps (its error starts `ran out of steps`:
+it was nudged near its step cap, exited non-zero and saw no provider error) is run once more, not
+three times; a fix turn answering a verdict instead gets
+[its one retry](concepts.md#a-fix-turns-note). A separate case is a clean agent exit without any broker call.
 The host classifies it as unpublished (no broker write was attempted) and retries it once
 with a nudge to publish. If that attempt also exits without calling the broker, it fails
 for operator review. This is not a retry path for a denied or uncertain write.
@@ -894,7 +897,7 @@ reviewer-filed issue whose outcome is unknown) prohibits retry, as does current
 uncertainty or an operator-reconciliation/post-write quarantine history. It is not webhook replay.
 Even a broker record marked denied or nothing is a record, not permission to re-arm, except a
 fixer's answers comment or a reviewer-filed issue marked denied: authorization failed before any
-POST, so nothing was written; a re-armed fixer's answers replace its denied record.
+POST, or GitHub refused it (a 4xx), so nothing was written; a re-armed fixer's answers replace its denied record.
 
 ### Reconcile an uncertain run only after inspection
 

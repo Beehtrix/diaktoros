@@ -135,10 +135,14 @@ def refused(err: object) -> bool:
     return isinstance(err, str) and err.startswith(PREFIX)
 
 
-def attempts(err: object) -> int:
-    """How many attempts a run whose last ``error`` is ``err`` gets in all: ``1 + RETRIES`` for
-    a refusal, the supervisor's ``MAX_RETRIES`` for anything else (the first-failure notice)."""
+def attempts(err: object, retries: int | None) -> int:
+    """How many attempts a run waiting to retry, whose last ``error`` is ``err``, gets in all:
+    ``1 + RETRIES`` for a refusal, one more than the ``retries`` it has spent for steps run out
+    (``fix_retry.settle_steps``), the supervisor's ``MAX_RETRIES`` for anything else."""
+    from .fix_retry import STEPS
     from .run_supervisor import MAX_RETRIES
+    if str(err or '').startswith(STEPS):
+        return min((retries or 0) + 1, MAX_RETRIES)
     return 1 + RETRIES if refused(err) else MAX_RETRIES
 
 

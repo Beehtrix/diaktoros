@@ -59,6 +59,7 @@ FLAGS.update({
     "ci_coverage": ["--ci-covers", PUSHES["ci_coverage"]],
     "ci_setup_steps": _each("--ci-setup-step", PUSHES["ci_setup_steps"]),  # cli/list_settings.py
     "release_signers": _each("--release-signer", PUSHES["release_signers"]),
+    "release_code": _each("--release-code", PUSHES["release_code"]),
     "prices": ["--price", PUSHES["prices"]],
     "review_only_update": ["--review-only-update", "on", "--acknowledge-branch-push"],
     "ingress": ["--ingress", "app-webhook", "--ingress-app", APP],

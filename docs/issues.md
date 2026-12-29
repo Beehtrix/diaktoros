@@ -435,8 +435,9 @@ The first command disables triage **and issue fixes**, removing configuration, r
 and shim, and with hook-admin permission removing the repository issues hook. Without
 `--admin-token`, the hook stays and receives 404s; remove it on GitHub. The second
 command is an alternative: an empty `--fix-label` disables only issue fixes and preserves
-triage. Already posted labels/comments, opened PRs, ledger history, token mappings,
-`seats.triage` settings and fixer push permission remain. Revoke push permission separately
+triage. Already posted labels/comments, opened PRs, ledger history,
+`seats.triage` settings and fixer push permission remain. A login only triage used loses its token
+mapping with the first command (the token itself stays; pass `--token` to turn triage on again). Revoke push permission separately
 with `fixer-push --loop "<loop-id>" --disable`. Do not assume disabling reverses an
 already accepted write or stops an in-flight child.
 
@@ -559,3 +560,5 @@ stall alerts.
   deterministic branch. No automated reconciliation of a partial push/open/request sequence exists.
 - Adjudicator/triage gate failures are reported but are not automatically re-driven like
   reviewer/fixer gate failures. Use repository Recent Deliveries only after inspecting state.
+  A triage gate failure is about an issue, so it holds no PR's merge check, and `explain` lists
+  it as a `gates:` line, not a blocker (#3628).

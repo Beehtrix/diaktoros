@@ -180,7 +180,8 @@ def _bare_model(provider: str, family: str, model: str) -> str:
     for prefix in (f"{provider}/", f"{family}/"):
         if model.startswith(prefix):
             return model[len(prefix):]
-    return model
+    # OpenCode's own providers take no vendor prefix, so Hermes drops whichever is there (#3636).
+    return model.split("/", 1)[-1] if provider in HERMES_EXTRAS["anthropic"]["builtin_models"] else model
 
 
 def _matches(facts: dict, wanted: dict) -> bool:
@@ -347,8 +348,18 @@ _SECRETISH = re.compile(r"(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20
                         r"|sk-[A-Za-z0-9_-]{12,}|Bearer\s+\S+|[A-Za-z0-9_-]{40,})")
 
 
+# "claude_code": a Claude subscription token. "reasoning_echo": the endpoint refuses a tool call
+# sent back with no ``reasoning_content`` (#3637, Hermes's ``model.reasoning_echo``).
+CLIENTS = frozenset({"claude_code", "reasoning_echo"})
+
+
 class SeatModelError(Exception):
     """The seat's model cannot be resolved; the message says why and what to change."""
+
+
+class ProviderSettingsError(SeatModelError):
+    """The profile's model resolves, but not what the profile sets for its provider (#3635). One of
+    those can say who may read the prompt, so the seat is held: no legacy model stands in."""
 
 
 @dataclass(frozen=True)
@@ -368,12 +379,17 @@ class SeatInference:
     headers: tuple = field(default=(), repr=False)   # host-chosen, non-credential
     expires_at: float | None = field(default=None, repr=False, compare=False)
     wire_model: str = ""                  # the model id on the wire, when Hermes normalizes it
-    client_identity: str = ""             # "claude_code" for a Claude subscription token
+    client_identity: str = ""             # what the sandbox's Hermes must be told: CLIENTS
     refreshable: bool = False
     settings: dict | None = field(default=None, repr=False, compare=False)
     # The profile's agent.reasoning_effort (#874), carried into the sandbox's Hermes config: the
     # turn thinks as hard as the operator set the seat to. "" = unset (Hermes's default).
     reasoning_effort: str = ""
+    # What the profile sets for its provider, which the sandbox's Hermes cannot see (#3635):
+    # ``body``, fields of every request (OpenRouter's provider_routing, a custom provider's
+    # extra_body), added by the proxy; ``context_length``, written into the sandbox's config. They
+    # travel on the credential, which every turn is given.
+    provider_settings: dict = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def host(self) -> str:
@@ -406,7 +422,8 @@ class SeatInference:
     def credential(self):
         """The first ``inference_proxy.Credential`` (host-side only)."""
         from .inference_proxy import Credential
-        return Credential(self.key, self.scheme, self.headers, self.expires_at)
+        return Credential(self.key, self.scheme, self.headers, self.expires_at,
+                          self.provider_settings)
 
     def credential_provider(self):
         """What the turn's proxy authenticates with: a static key, or a host-refreshed token."""
@@ -800,8 +817,31 @@ def _headers(raw: object) -> tuple:
     return tuple(sorted((str(k), str(v)) for k, v in raw.items()))
 
 
+def _seat_headers(answer: dict, where: str) -> tuple:
+    """The upstream headers of a resolved seat: Hermes's for the endpoint, then the profile's own
+    (#3635). One of those the proxy sets itself, or could not send, is left out: none holds a seat."""
+    from .inference_proxy import Credential
+    try:
+        headers = dict(Credential("-", headers=_headers(answer.get("headers"))).headers)
+    except ValueError:
+        raise SeatModelError(f"{where}: Hermes gave headers the proxy will not send "
+                             "(credential-like or malformed)") from None
+    for name, value in _headers(answer.get("own_headers")):
+        with contextlib.suppress(ValueError):       # UnicodeEncodeError is one too
+            Credential("-", headers=((name, value.encode("latin-1").decode("latin-1")),))
+            headers = {k: v for k, v in headers.items() if k.lower() != name.lower()} | {name: value}
+    return _headers(headers)
+
+
 def _expiry(raw: object) -> float | None:
     return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+
+
+def _refused(answer: dict, where: str, fixes: dict, key: str) -> SeatModelError:
+    """The resolver's own refusal, with what to change."""
+    kind = str(answer.get("kind") or "")
+    error = ProviderSettingsError if kind == "settings" else SeatModelError
+    return error(f"{where}: {_redact(answer['error'], key)} — {fixes.get(kind, 'see above')}")
 
 
 def resolve_profile(profile: str, seat: str, settings: dict | None, *,
@@ -828,11 +868,10 @@ def resolve_profile(profile: str, seat: str, settings: dict | None, *,
              "interpreter": "name a venv with Hermes's own dependencies in the runtime file "
                             "($HERMES_HOME/diaktoros-runtime.json): the interpreter the host "
                             "picked cannot read YAML, so no profile's model can be resolved",
-             "unavailable": "point source/venv in the runtime file at the Hermes install"}
+             "unavailable": "point source/venv in the runtime file at the Hermes install",
+             "settings": "correct them, or point the runtime file's source/venv at the pinned Hermes"}
     if answer.get("error"):
-        kind = str(answer.get("kind") or "")
-        raise SeatModelError(f"{where}{' (' + requested + ')' if requested else ''}: "
-                             f"{_redact(answer['error'], key)} — {fixes.get(kind, 'see above')}")
+        raise _refused(answer, f"{where}{' (' + requested + ')' if requested else ''}", fixes, key)
     from .inference_proxy import SUPPORTED_MODES
     model = str(answer.get("model") or "").strip()
     provider = str(answer.get("provider") or requested)
@@ -861,21 +900,16 @@ def resolve_profile(profile: str, seat: str, settings: dict | None, *,
     upstream = upstream_for(str(answer.get("base_url") or ""), where, api_mode)
     auth = "oauth" if answer.get("auth") == "oauth" else "api_key"
     scheme = "x-api-key" if answer.get("scheme") == "x-api-key" else "bearer"
-    try:
-        from .inference_proxy import Credential
-        Credential(key, scheme, _headers(answer.get("headers")))
-    except ValueError:
-        raise SeatModelError(f"{where} ({requested}): Hermes gave headers the proxy will not "
-                             "send (credential-like or malformed)") from None
     wire = str(answer.get("wire_model") or "").strip()
     return SeatInference(seat, profile, "profile", requested or provider, model, upstream, key,
                          api_mode=api_mode, auth=auth, scheme=scheme,
-                         headers=_headers(answer.get("headers")),
+                         headers=_seat_headers(answer, f"{where} ({requested})"),
                          expires_at=_expiry(answer.get("expires_at")),
                          wire_model=wire if wire and wire != model else "",
-                         client_identity="claude_code" if answer.get("identity") == "claude_code" else "",
+                         client_identity=answer["identity"] if answer.get("identity") in CLIENTS else "",
                          refreshable=bool(answer.get("refreshable")), settings=settings,
-                         reasoning_effort=effort)
+                         reasoning_effort=effort,
+                         provider_settings=answer.get("provider_settings") or {})
 
 
 def resolve_seat(loop: dict, seat: str, settings: dict, *, resolver=None) -> SeatInference:
@@ -889,6 +923,8 @@ def resolve_seat(loop: dict, seat: str, settings: dict, *, resolver=None) -> Sea
         return _from_override(override, seat, profile, "override", f"runtime seats.{seat}")
     try:
         return resolver(profile, seat, settings)
+    except ProviderSettingsError:
+        raise
     except SeatModelError as exc:
         legacy = legacy_override(settings)
         if legacy is None:

@@ -6,12 +6,12 @@ import shutil
 from . import native_backend, turn_layout
 
 
-def write_home(home, model, api_mode, client_identity, reasoning_effort):
+def write_home(home, model, api_mode, client_identity, reasoning_effort, context_length=0):
     from . import trusted_turn
     if client_identity == 'directsdk':
         raise trusted_turn.TurnDenied('DirectSDK is not supported by the native Unix transport')
     provider = trusted_turn._write_sandbox_home(
-        home, model, api_mode, client_identity, reasoning_effort)
+        home, model, api_mode, client_identity, reasoning_effort, context_length)
     if api_mode in ('chat_completions', 'codex_responses'):
         native_provider = ('diaktoros-seatbelt-wire' if api_mode == 'chat_completions'
                            else 'diaktoros-seatbelt-responses')

@@ -686,10 +686,11 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
             # Every check failed before any test ran (#670; review of #3092, F2): the host
             # re-runs it; no turn is spent, and a test failure here later is admitted afresh.
             raise ValueError(ci_fix.INFRA_ENDED)
-        prompt = turn_prompts.ci_fix_prompt(loop, row, state, names)
+        change = pr_facts.launch_change(loop, row)
+        prompt = turn_prompts.ci_fix_prompt(loop, row, state, names, change)
         return _Launch(prompt, broker_ipc.RunScope(
             row["repo"], row["pr"], row["head"], row["seat"], head["ref"], row['id'],
-            str(self.db), row['generation'], ci_fix=True))
+            str(self.db), row['generation'], ci_fix=True), change=change)
 
     def _prepare_verdict_launch(self, turn: _Turn, head: dict) -> _Launch | None:
         """A review, a fix answering changes requested, or a ruling: the seat sees the PR's
@@ -893,8 +894,9 @@ class ClaimAndLaunch(ClaimReads, TurnHolds):
                               "(its output is in the run's detail)")
         from .. import fix_retry, provider_refusal
         token_refused.settle(self, turn)
-        fix_retry.settle(turn)      # #2789
         provider_refusal.settle(self, turn)     # a provider's refusal, named (#3025)
+        fix_retry.settle_steps(turn)            # after it: a refusal is not steps run out (#3633)
+        fix_retry.settle(turn)      # #2789, last: it ends the retry settle_steps goes by (#3810)
         state = self.complete_uncertain(
             run_id, owner, turn.rc, turn.error, stopped=turn.stopped, retry=turn.retry,
             detail=run_supervisor.output_detail(observed.get('stdout'), observed.get('stderr'),

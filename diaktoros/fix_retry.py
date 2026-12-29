@@ -31,6 +31,10 @@ RETRY_KEY = 'nudged:'
 # How a turn the wall-clock budget killed ends (``turns._budget_kill_error``): out of time, not
 # steps, and the same budget would run out again, so it is never retried by itself.
 BUDGET_KILL = 'TimeoutExpired — killed at the'
+# How the ``error`` of a turn that used up its steps starts (``settle_steps``).
+STEPS = 'ran out of steps'
+# The bit of ``runs.reran`` that says such a turn was granted its one more run.
+STEPS_RERUN = 2
 # The retry's prompt, before "This round" (``turns._nudged``). Like the fixer's nudge
 # (``inference_proxy.FIXER_NUDGE``) it never asks for a partial push: that spends a verdict.
 RETRY_NUDGE = ("**The previous fix turn at this head ran out of steps before it pushed anything, "
@@ -100,9 +104,26 @@ def settle(turn) -> None:
     if row is None or row['seat'] != 'fixer':
         return
     key = row['turn_key']
-    reran = not key and bool(dict(row).get('reran'))
+    reran = fix_rescue.of_gate(key) and bool(dict(row).get('reran'))
     if (is_retry(key) or reran) and int(turn.observed.get('answered') or 0) > 0:
         turn.retry, turn.paced_until = False, None
+
+
+def settle_steps(turn) -> None:
+    """A turn of any seat that used up its steps is no transient failure: the same steps run out
+    again, each time for a whole turn's tokens. Hermes exits 1 for it as for a crash, so it is
+    told by the step-cap nudge, on a turn with no provider error and no ``error`` of its own (a
+    held account, a refusal). Its ``error`` then says so, and by it ``provider_refusal.attempts``
+    counts its attempts. The gate's own fix turn ends at once, since the sweep or the gate owes
+    it the retry that is told so (``owed``). Any other is run once more, unless an earlier attempt
+    ended so too (``STEPS_RERUN``, which a failed read between them does not lose)."""
+    row, seen = turn.row, turn.observed
+    if (row is None or not turn.retry or turn.error is not None or seen.get('provider_error')
+            or not int(seen.get('nudged') or 0) > 0):
+        return
+    again = (dict(row).get('reran') or 0) & STEPS_RERUN
+    turn.error = f'{STEPS} (turn exited with status {turn.rc})'
+    turn.retry = not (again or row['seat'] == 'fixer' and not row['turn_key'])
 
 
 def owed(loop: dict, db, number: int, head: str, latest: dict) -> str | None:
@@ -123,12 +144,11 @@ def owed(loop: dict, db, number: int, head: str, latest: dict) -> str | None:
             rows = con.execute("SELECT id, state, error, COALESCE(turn_key, '') AS turn_key, "
                                "nudged, verdict_id, reran FROM runs WHERE repo=? AND pr=? AND head=? "
                                "AND seat='fixer'", (loop['repo'], number, head)).fetchall()
-            if any(is_retry(r['turn_key']) or r['state'] in run_supervisor.NOT_ENDED
-                   for r in rows):
-                return ''
-            first = next((r for r in rows if not r['turn_key']), None)
-            if (first is None or first['verdict_id'] != review or not retryable(first)
-                    or not writeless(con, first)):
+            first = next((r for r in rows if fix_rescue.of_gate(r['turn_key'])
+                          and r['verdict_id'] == review), None)
+            if (first is None or not retryable(first) or not writeless(con, first)
+                    or any(r['state'] in run_supervisor.NOT_ENDED or r['turn_key'] == key(latest)
+                           or (is_retry(r['turn_key']) and not first['turn_key']) for r in rows)):
                 return ''
             return first['id']
         finally:
@@ -198,16 +218,16 @@ def failed_tail(con, run_id: str, loop: dict) -> str:
     from . import config
     run = con.execute("SELECT id, pr, seat, state, error, COALESCE(turn_key, '') AS turn_key, "
                       "nudged, reran FROM runs WHERE id=?", (run_id,)).fetchone()
-    if (run is None or run['seat'] != 'fixer' or (run['turn_key'] and not is_retry(run['turn_key']))
+    if (run is None or run['seat'] != 'fixer' or not (fix_rescue.of_gate(run['turn_key']) or is_retry(run['turn_key']))
             or not writeless(con, run)):
         return ''
     unstick = f"`hermes dk unstick --loop {loop['id']} --pr {run['pr']}`"
-    if not run['turn_key'] and retryable(run) and config.sweep_ingress(loop):
+    if fix_rescue.of_gate(run['turn_key']) and retryable(run) and config.sweep_ingress(loop):
         return (" — it ran out of steps and pushed nothing. While the change request stands and "
                 "the fixer's daily cap has room, the sweep hands it to the fixer's gate once "
                 "more for one retry at this head, which sees any note this turn left; if none "
                 f"runs, or it ends the same way, {unstick} re-arms the fix turn")
-    if not run['turn_key'] and retryable(run):
+    if fix_rescue.of_gate(run['turn_key']) and retryable(run):
         return (" — it ran out of steps and pushed nothing. While the change request stands and "
                 "the fixer's daily cap has room, the sweep queues one retry at this head, which "
                 f"sees any note this turn left; if none runs, or it ends the same way, {unstick} "

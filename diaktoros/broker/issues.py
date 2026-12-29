@@ -398,11 +398,10 @@ class IssueWrites:
             issue = broker_filing.file_issue(current, repo=self.scope.repo, number=self.scope.number,
                                       head=self.scope.head, login=login, title=title.strip(),
                                       body=body, labels=labels, depth=depth, related=related)
-        except broker.BrokerDenied as exc:
-            supervisor.filed_issue_status(self.scope.run_id, seq, "uncertain",
-                                          error=str(exc)[:200])
-            raise broker_ipc.ProtocolError(
-                "the issue's outcome is unknown: do not retry it; say so") from exc
+        except broker.BrokerNotSent as exc:        # refused: its finding is still to be filed
+            supervisor.filed_issue_refused(self.scope.run_id, seq, broker_ipc._why(exc))
+            raise broker_ipc.ProtocolError("GitHub refused the issue, so nothing was filed: "
+                                           "list it under **Issues to file**") from exc
         except Exception as exc:
             supervisor.filed_issue_status(self.scope.run_id, seq, "uncertain",
                                           error=f"POST outcome unknown: {broker_ipc._why(exc)}")
@@ -427,9 +426,11 @@ class IssueWrites:
                                                 number=self.scope.number, login=login,
                                                 body=fix_hold.posted_ask(kind, body))
         except Exception as exc:
-            supervisor.issue_fix_status(run_id, "uncertain",
-                                        error=f"POST outcome unknown: {broker_ipc._why(exc)}")
-            raise broker_ipc.ProtocolError("the comment's outcome is unknown: do not retry; say so") from exc
+            state, error = broker.failed_write(exc, broker_ipc._why(exc))
+            supervisor.issue_fix_status(run_id, state, error=error)
+            raise broker_ipc.ProtocolError(
+                "GitHub refused the comment, so nothing was posted: say so" if state == "denied"
+                else "the comment's outcome is unknown: do not retry; say so") from exc
         supervisor.issue_fix_status(run_id, "posted", comment_id=comment)
         if kind:       # #483: the question or plan is open; the seat is released with this run
             state_mod.state_for(loop).fix_ask_set(self.scope.number, kind, comment, body)
