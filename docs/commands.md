@@ -2572,8 +2572,9 @@ usage: hermes dk ready [options]
 The loop never merges.
 
 A PR is listed when it is approved at its head, that approval is not stale, the required
-checks are green, GitHub reports it mergeable, and nothing holds it (draft, open gate failure,
-human-paths hold, escalation, shadow-review hold (with `shadow.escalate`),
+checks are green, GitHub reports it mergeable, and nothing holds it (draft, open gate failure
+of any gate but triage's, which is about an issue, human-paths hold, escalation,
+shadow-review hold (with `shadow.escalate`),
 same-head retarget hold). An issue whose fix waits for this PR to merge does not hold the PR itself.
 A retarget hold blocks only while its fresh review is
 still owed; a host-receipted approval at that head lifts it. Anything unreadable
