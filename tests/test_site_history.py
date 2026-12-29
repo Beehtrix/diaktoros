@@ -77,6 +77,9 @@ class Publish(Fixture):
         failed = next(e for e in events if e["text"].startswith("turn failed"))
         shadow = next(e for e in events if e["kind"] == "shadow")
         self.assertTrue(failed["withheld"] and shadow["withheld"])
+        listed = [line for line in data["markdown"].split("\n") if line.startswith("- **")]
+        self.assertEqual(["text withheld" in line for line in listed],     # the download says so too
+                         ["withheld" in event for event in events])
         self.assertIn("answers (posted): F1 fixed — loop bounded", text)   # posted on GitHub
         self.assertIn(f"https://github.com/{fg.REPO}/pull/7#issuecomment-55", data["markdown"])
         self.assertIn("## Round 2 @", data["markdown"])
