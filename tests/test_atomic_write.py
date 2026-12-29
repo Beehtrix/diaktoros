@@ -36,9 +36,12 @@ DIFFERENT = {
     "diaktoros/native_recovery.py::Record.write": (
         "publishes relative to the leased directory fd; the path-based helper can be redirected",
         {"os.replace": 1}),
+    "diaktoros/state/backup.py::_stage": (
+        "streams a member of any size; published by ``_swap_in`` with the rest (#3536)",
+        {"tempfile.mkstemp": 1}),
     "diaktoros/state/backup.py::_swap_in": (
         "a restore swaps staged members in, journalling each displaced file aside (#1049)",
-        {"os.rename": 1, "os.replace": 1}),
+        {"os.replace": 1}),
     "diaktoros/state/backup.py::_roll_back": ("a failed restore puts the displaced files back",
                                         {"os.replace": 1}),
     "diaktoros/state/migrate.py::move_state_dir": (
