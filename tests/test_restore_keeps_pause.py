@@ -12,6 +12,7 @@ Uses the ``test_backup`` fixture: a real temporary home, ledger, state files and
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
 import json
 import os
 import sys
@@ -111,20 +112,19 @@ class RefusedRestoreKeepsThePause(Fixture):
 class FailedRestoreKeepsTheRightPause(Fixture):
     """Failures inside ``put_files``: before the swap they are refusals; after it, not."""
 
+    @contextlib.contextmanager
     def queue_fails_to_swap(self, *, rollback_fails: bool):
-        """``os.replace`` that runs out of disk swapping the state file in, after the runtime file
-        was swapped; with ``rollback_fails`` the runtime file's original cannot be put back."""
+        """The disk fills as the state file is put in place, after the runtime file was; with
+        ``rollback_fails`` the runtime file's original cannot be put back."""
         queue, runtime = self.state / "queue.json", self.root / "home" / "diaktoros-runtime.json"
-        real, failed = os.replace, []
+        real = os.link
 
-        def flaky(src, dst, *a, **k):
-            if Path(dst) == queue and not failed:
-                failed.append(dst)
-                raise OSError(28, "No space left on device")
+        def stuck(src, dst, *a, **k):
             if rollback_fails and Path(dst) == runtime and ".pre-restore-" in Path(src).name:
                 raise OSError(5, "Input/output error")
             return real(src, dst, *a, **k)
-        return mock.patch.object(os, "replace", flaky)
+        with mock.patch.object(os, "link", stuck), tb.swap_fails_once(queue, []):
+            yield
 
     def assert_restores_own_marker(self, code: int, text: str) -> None:
         self.assertEqual(code, 2, text)

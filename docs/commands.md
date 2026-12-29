@@ -2107,11 +2107,20 @@ backup cannot be taken (for example a live loop file that does not load), the re
 refused and nothing is written. Unlike a plain `backup`, that backup does not skip a file the
 restore is about to overwrite that is removed while it is read: it fails, and the restore is
 refused, so a file recreated in that window is never overwritten without a copy. The
-file is matched however the archive spells its path (`/./`, repeated slashes). A
-restore onto an install with nothing to overwrite takes no such
-backup. The files are then put back all or none: every member is first written to a temp file
+file is matched however the archive spells its path (`/./`, repeated slashes). It also takes the
+state files the restore overwrites of a loop that has no loop file now (`uninstall` keeps a loop's
+state), and an empty lock file of the plugin's if the archive replaces one. If the restore would
+overwrite anything else that backup does not hold, such as a file in a custom `state_dir` no loop
+uses now, the restore is refused and names it: move it aside first (a dry run does not check this).
+A file another program writes at a target while the restore runs is not overwritten either, nor are
+rows it adds to the run ledger: the restore stops with exit `2` and leaves them (it needs hard
+links for that, and is refused where a file cannot have one). Close any other program that has the
+run ledger open first: one that writes to it later, through a connection from before the restore,
+is not noticed. A restore onto an install with nothing to overwrite takes no such backup.
+The files are then put back all or none: every member is first written to a temp file
 beside its target, and only when all of them are written are they swapped in; if a swap fails,
-the files already swapped are put back as they were. A run the archive caught in flight
+the files already swapped are put back as they were, but for one another program has written
+since: that one stays, and the message names where your original is. A run the archive caught in flight
 (claimed, launching or running) is put back as uncertain, never to be replayed: it may have
 written to GitHub, a claimed one too (its worker may have launched it after the copy began). Each
 holds its seat, and nothing more runs in that seat, until you check what it wrote on GitHub and

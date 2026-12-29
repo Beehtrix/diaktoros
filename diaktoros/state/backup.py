@@ -61,7 +61,7 @@ import tempfile
 import time
 import zlib
 
-from .ledger import LOCK_WAIT_S, read_only
+from .ledger import read_only
 from ..config import credentials
 from ..config import install_marker
 from .. import config, route_intent, routes, run_supervisor, token_store, util
@@ -241,9 +241,11 @@ def _transient(path: pathlib.Path, root: pathlib.Path) -> bool:
     return util.is_temp_name(path.name) and util.temp_in_use(path)
 
 
-def _regular_files(root: pathlib.Path, skipped: list[str] | None = None) -> list[pathlib.Path]:
+def _regular_files(root: pathlib.Path, skipped: list[str] | None = None,
+                   keep: frozenset[str] = frozenset()) -> list[pathlib.Path]:
     """The regular files to archive under ``root``. Each temp-shaped name left out is appended to
-    ``skipped`` when given, so the archive says what it did not take."""
+    ``skipped`` when given, so the archive says what it did not take. Scaffolding whose
+    ``_path_key`` is in ``keep`` is taken too: a restore overwrites it (#3535)."""
     if root.is_symlink() or not root.exists():
         return []
     if root.is_file():
@@ -256,7 +258,7 @@ def _regular_files(root: pathlib.Path, skipped: list[str] | None = None) -> list
             continue
         if path.resolve().is_relative_to(shared):
             continue        # live App tokens (#1780), even under a state_dir set to state/ itself
-        if _transient(path, root):
+        if _transient(path, root) and _path_key(path) not in keep:
             if skipped is not None and util.is_temp_name(path.name):
                 skipped.append(str(path))
             continue
@@ -465,7 +467,8 @@ def create(out: pathlib.Path | None = None, keep: int = DEFAULT_KEEP,
     A listed file that is gone by the time it is read is left out and named in ``skipped``
     (#1694), unless its path is in ``must_read``: then the backup fails with ``BackupError``.
     ``restore``'s undo snapshot passes every path it is about to write, so a file removed (and
-    perhaps recreated) while the snapshot reads it is never overwritten without being in it."""
+    perhaps recreated) while the snapshot reads it is never overwritten without being in it. It
+    takes those a backup leaves out too, or fails (``restore_checks``, #3535)."""
     check_keep(keep)
     from .backup_pause import held_off  # noqa: PLC0415 - imports backup
     with held_off(held):         # no migrate or restore starts until the archive is whole (#2322)
@@ -493,9 +496,12 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
            must_read: frozenset[str]) -> tuple[int, pathlib.Path]:
     """``create``'s archive, written and chmodded under its lock; ``(fd, path)``, the lock
     still held on ``fd``. On failure the archive is removed and ``fd`` closed."""
+    from . import restore_checks  # noqa: PLC0415 - imports the gates
     with _loops_at_rest():
         loops = config.all_loops()
         files, skipped = _listed_files(loops)
+        files += [(path, path, "file")
+                  for path in restore_checks.unlisted_state(must_read, files, loops)]
         manifest = _manifest(loops, skipped, half_moved)
     ledger = run_supervisor.production_ledger()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -512,6 +518,7 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
                 _snapshot_ledger(ledger, snap)
                 files.append((ledger, snap, "ledger"))
             _add_files(tar, files, manifest, must_read)
+            restore_checks.require_covered(must_read, manifest)
             raw = json.dumps(manifest, indent=1).encode()
             info = tarfile.TarInfo(MANIFEST)
             info.size, info.mtime, info.mode = len(raw), int(time.time()), 0o600
@@ -545,25 +552,6 @@ def read_manifest(archive: pathlib.Path) -> dict:
     return manifest
 
 
-def _ledger_problem(path: pathlib.Path) -> str | None:
-    """Why the extracted ledger snapshot at ``path`` is not a usable SQLite database, or None.
-
-    Opened on the caller's private scratch copy, never on the archive or the live ledger."""
-    if path.stat().st_size == 0:
-        return "the ledger snapshot is empty"
-    try:
-        con = sqlite3.connect(path, timeout=LOCK_WAIT_S)
-        try:
-            rows = [row[0] for row in con.execute("PRAGMA integrity_check")]
-        finally:
-            con.close()
-    except sqlite3.Error as exc:
-        return f"the ledger snapshot does not open as SQLite ({type(exc).__name__}: {exc})"
-    if rows == ["ok"]:
-        return None
-    return "the ledger snapshot fails SQLite's integrity check: " + "; ".join(rows[:3])
-
-
 def _read_stream_to_end(archive: pathlib.Path) -> None:
     """Decompress the whole gzip stream of ``archive`` and throw the bytes away.
 
@@ -587,6 +575,7 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
     archive is restorable as far as its bytes go. Whether it is *safe* to restore here is
     ``restore_checks.unsafe``'s question. ``restore`` asks both, dry run or not. A manifest
     that does not read raises ``BackupError``."""
+    from . import restore_settle  # noqa: PLC0415 - backup is imported early, this rarely
     manifest = read_manifest(archive)
     problems: list[str] = []
     read = 0
@@ -608,7 +597,7 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
                 if copy.stat().st_size != member.size:
                     problems.append(f"{entry['path']}: {entry['member']} is truncated")
                 elif entry.get("kind") == "ledger":
-                    why = _ledger_problem(copy)
+                    why = restore_settle.ledger_problem(copy)
                     if why:
                         problems.append(f"{entry['path']}: {why}")
                 copy.unlink()        # one member's room at a time: every restore needs it (#3534)
@@ -669,45 +658,35 @@ def _stage(data, target: pathlib.Path) -> pathlib.Path:
 
 
 def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
-             undo: list[tuple[pathlib.Path, pathlib.Path | None]]) -> None:
+             undo: list[tuple[pathlib.Path, pathlib.Path | None]],
+             found: dict | None = None) -> None:
     """Put each staged file in place, journalling in ``undo`` how to take it back: each live file
     it displaces (and, for the ledger, its ``-wal``/``-shm``/``-journal`` sidecars, which belong
     to the live database, not the restored one) is renamed aside first, as ``(path, aside)``; a
-    path that did not exist is ``(path, None)``."""
+    path that did not exist is ``(path, None)``. The staged file stays, for ``roll_back``."""
+    from . import restore_checks, restore_undo  # noqa: PLC0415 - they import the gates
     for tmp, target, ledger in staged:
         sides = [pathlib.Path(str(target) + s) for s in ("-wal", "-shm", "-journal")] if ledger else []
         for path in [target, *sides]:
             if os.path.lexists(path):
                 aside = util.set_aside(path, "pre-restore")
                 undo.append((path, aside))
+                if path in (found or ()):          # the target, and a ledger's ``-wal``
+                    restore_checks.require_same(path, aside, found, wal=path != target)
             else:
                 undo.append((path, None))
-        os.replace(tmp, target)
+        restore_undo.put_new(tmp, target)
 
 
-def _roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]]) -> list[str]:
-    """Undo ``_swap_in``'s journal, newest first: each displaced file goes back, each path that
-    did not exist before is removed. Returns what could not be put back, as text."""
-    left = []
-    for path, aside in reversed(undo):
-        try:
-            if aside is None:
-                path.unlink(missing_ok=True)
-            else:
-                os.replace(aside, path)
-        except OSError as exc:
-            left.append(f"{path} ({exc}; the original is at {aside})" if aside else f"{path} ({exc})")
-    return left
-
-
-def put_files(archive: pathlib.Path, manifest: dict, settled: list[dict] | None = None) -> int:
+def put_files(archive: pathlib.Path, manifest: dict, settled: list[dict] | None = None,
+              found: dict | None = None) -> int:
     """``_put_files`` with the host's install lock held (#2923): the loop files a restore puts
     back are the ones ``init`` and ``uninstall`` write, and a config and its marker go back
     together. While a loop is being installed or removed nothing is written, and the restore
     is refused (``NothingWritten``)."""
     try:
         with install_marker.held(make_dir=True):
-            return _put_files(archive, manifest, [] if settled is None else settled)
+            return _put_files(archive, manifest, [] if settled is None else settled, found)
     except install_marker.Busy:
         raise NothingWritten("a loop is being installed or removed on this host right now; "
                              "restore again when that has finished") from None
@@ -715,19 +694,21 @@ def put_files(archive: pathlib.Path, manifest: dict, settled: list[dict] | None 
         raise NothingWritten(str(exc)) from None
 
 
-def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict]) -> int:
+def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
+               found: dict | None) -> int:
     """Put the archive's files back, all or none (#1049).
 
     Every member is first streamed to a temp file beside its target (``_stage``), so a member that
     cannot be read or a full disk fails before anything live is touched; such a failure is raised
     as ``NothingWritten`` (a ``KeyboardInterrupt`` is not wrapped). Only then are the staged
     files swapped in (``_swap_in``), each displaced file renamed aside and journalled; if a swap
-    fails, the journal is rolled back (``_roll_back``) and the live files are what they were. A
+    fails, the journal is rolled back (``restore_undo``) and the live files are what they were. A
     rollback that itself fails is named in the ``BackupError``, with where each original was left.
     Directories created for new targets are not removed. Then every absolute state directory the
     manifest declares is created. A staged ledger is settled first (``restore_settle``): the
-    runs it marks uncertain (``restore_settle.settle``) are appended to ``settled``."""
-    from . import restore_settle  # noqa: PLC0415 - backup is imported early, this rarely
+    runs it marks uncertain (``restore_settle.settle``) are appended to ``settled``. A target
+    that is not as ``found`` (before the undo backup) is not overwritten (#3535)."""
+    from . import restore_checks, restore_settle, restore_undo  # noqa: PLC0415 - as above
     staged: list[tuple[pathlib.Path, pathlib.Path, bool]] = []
     undo: list[tuple[pathlib.Path, pathlib.Path | None]] = []
     try:
@@ -742,10 +723,15 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict]) -> in
             for tmp, _, ledger in staged:      # before any swap: a failure writes nothing
                 if ledger:
                     settled += restore_settle.settle(tmp)
+            for _, target, _ in staged:        # and again as each is swapped
+                restore_checks.require_same(target, target, found)
+            restore_undo.require_links(staged)
+            made = {tmp: restore_checks.as_found(tmp) for tmp, _, _ in staged}
         try:
-            _swap_in(staged, undo)
+            _swap_in(staged, undo, found)
+            restore_undo.require_untouched(undo, staged, found)
         except BaseException as exc:
-            left = _roll_back(undo)
+            left = restore_undo.roll_back(undo, staged, made)
             if left:
                 raise BackupError(f"restore failed ({exc}) and could not be undone for: "
                                   + "; ".join(left)) from exc

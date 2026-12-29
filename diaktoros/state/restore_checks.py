@@ -217,6 +217,98 @@ def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:
     return problems
 
 
+def unlisted_state(writes, listed, loops: list[dict]) -> list[pathlib.Path]:
+    """The plugin's own state among ``writes`` (the paths a restore overwrites) that a backup of
+    this install leaves out, so the undo backup takes it too (#3535): the kept state of a loop no
+    config names any more (``uninstall`` keeps it), and an empty lock file where the plugin keeps
+    its locks. ``listed`` is what the backup takes already. Only under the plugin's state root, the
+    gate-failure ledger and the state directories of ``loops`` (the live ones): a path is not the
+    plugin's because an archive names it."""
+    from . import backup
+    keys = frozenset(backup._path_key(path) for path in writes)
+    wanted = {pathlib.Path(key) for key in keys - {backup._path_key(entry[0]) for entry in listed}
+              if os.path.lexists(key)}
+    if not wanted:
+        return []
+    root = pathlib.Path(backup._path_key(config.host_path("state_root")))
+    # Each directory in the state root is one loop's (``config.default_state_dir``); a file that is
+    # directly in the root is no loop's, so it stays uncovered and refuses the restore.
+    places = {root / path.relative_to(root).parts[0] for path in wanted
+              if root in path.parent.parents}
+    places |= {pathlib.Path(backup._path_key(place)) for place in
+               [config.host_path("gate_failures"), *(config.state_dir(loop) for loop in loops)]}
+    return sorted({path for place in places for path in backup._regular_files(place, keep=keys)
+                   if path in wanted})
+
+
+def require_covered(writes, manifest: dict) -> None:
+    """Raise ``BackupError`` when something exists now among ``writes`` (the paths a restore
+    overwrites) that the undo backup described by ``manifest`` does not hold, so restoring that
+    backup could not bring it back (#3535)."""
+    from . import backup
+    held = {backup._path_key(entry["path"]) for entry in manifest["files"]}
+    left = sorted(path for path in writes
+                  if os.path.lexists(path) and backup._path_key(path) not in held)
+    if left:
+        raise backup.BackupError(
+            f"it would not hold {len(left)} file(s) the restore overwrites, which are not this "
+            "plugin's to back up; move them aside: " + ", ".join(left[:5])
+            + (" ..." if len(left) > 5 else ""))
+
+
+def one_each(manifest: dict) -> list[dict]:
+    """The entries of ``manifest`` a restore puts back, one for each file. A backup lists a file
+    once for every loop whose ``state_dir`` holds it, and the ledger with its sidecars again where
+    one holds that. The last entry of a file is the one that counts, as when each was put back in
+    turn, and a ledger's snapshot has what its sidecars held. The empty lock file this restore
+    holds is not one: a new file in its place would let a second restore in."""
+    from . import backup, migrate
+    last = {backup._path_key(entry["path"]): entry for entry in manifest["files"]}
+    for key in [key for key, entry in last.items() if entry.get("kind") == "ledger"]:
+        for suffix in ("-wal", "-shm", "-journal"):
+            last.pop(key + suffix, None)
+    last.pop(backup._path_key(migrate.lock_path()), None)
+    return list(last.values())
+
+
+def as_found(path, *, wal: bool = False) -> tuple | None:
+    """What is at ``path`` now, as an identity that a write or a replacement changes and a rename
+    does not; ``None`` when nothing is there, or a ledger's ``wal`` that is empty: reading the
+    ledger makes one."""
+    try:
+        at = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if wal and not at.st_size:
+        return None
+    return at.st_dev, at.st_ino, at.st_size, at.st_mtime_ns
+
+
+def found_now(manifest: dict) -> dict:
+    """``as_found`` for each target of ``manifest``, and for a ledger's ``-wal``: a commit goes
+    there first and leaves the ledger file as it was."""
+    wals = [f["path"] + "-wal" for f in manifest["files"] if f.get("kind") == "ledger"]
+    return {**{pathlib.Path(wal): as_found(wal, wal=True) for wal in wals},
+            **{pathlib.Path(f["path"]): as_found(f["path"]) for f in manifest["files"]}}
+
+
+def written_meanwhile(path: pathlib.Path) -> Exception:
+    """The ``BackupError`` for a target a program outside the pause wrote since the undo backup:
+    what it wrote is not in that backup, so it is not overwritten (#3535)."""
+    from . import backup
+    return backup.BackupError(f"{path} was written while the restore ran, after the backup of the "
+                              "live install; run restore again")
+
+
+def require_same(path: pathlib.Path, at: pathlib.Path, found: dict | None, *,
+                 wal: bool = False) -> None:
+    """Raise ``written_meanwhile`` unless what is ``at`` (``path``, or where it was set aside) is
+    what was at ``path`` before the undo backup (``found``: each target's ``as_found`` then).
+    ``wal``: it is a ledger's."""
+    if found is not None and as_found(at, wal=wal) != found[path]:
+        raise written_meanwhile(path)
+
+
 def refusal(manifest: dict, *, force: bool) -> str:
     """Why ``restore`` must not write now, or "": a run in flight or uncertain (a ledger that
     cannot be read counts), or existing state it would overwrite without ``--force``. Asked under

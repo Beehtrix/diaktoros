@@ -339,7 +339,7 @@ class RunsInFlightUnreadable(fg.Base):
         archive.write_bytes(b"")
         args = argparse.Namespace(file=str(archive), dry_run=False, force=True)
         with mock.patch.object(config, "host_path", return_value=path), \
-             mock.patch("diaktoros.state.backup.read_manifest", return_value={}), \
+             mock.patch("diaktoros.state.backup.read_manifest", return_value={"files": []}), \
              mock.patch.object(cli_lifecycle, "_restore") as restore, \
              contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli_lifecycle.cmd_restore(args), 2)

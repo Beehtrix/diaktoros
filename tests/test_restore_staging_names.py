@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
 from diaktoros import cli, util  # noqa: E402
-from diaktoros.state import backup  # noqa: E402
+from diaktoros.state import backup, restore_checks, restore_undo  # noqa: E402
 
 SAVED, LIVE = '{"owner/one#7": {"head": "abc"}}', '{"newer": true}'
 
@@ -43,14 +43,7 @@ class Staging(tb.Base):
         return self.run_cmd(cli.cmd_restore, file=str(self.archive), dry_run=False, force=True)
 
     def swap_fails_on_the_queue(self):
-        real, failed = os.replace, []
-
-        def flaky(src, dst, *a, **k):
-            if Path(dst) == self.queue and not failed:
-                failed.append(dst)
-                raise OSError(28, "No space left on device")
-            return real(src, dst, *a, **k)
-        return mock.patch.object(os, "replace", flaky)
+        return tb.swap_fails_once(self.queue, [])
 
     def assert_restored(self, code: int, text: str) -> None:
         self.assertEqual(code, 0, text)
@@ -110,13 +103,14 @@ class Staging(tb.Base):
                 first.write_text("precious")          # after every look at the name
             return real(src, dst)
         undo: list = []
-        staged = backup._stage(io.BytesIO(b"restored"), self.queue)
+        staged = [(backup._stage(io.BytesIO(b"restored"), self.queue), self.queue, False)]
+        made = {tmp: restore_checks.as_found(tmp) for tmp, _, _ in staged}
         with mock.patch.object(util, "rename_new", planted_first), \
                 mock.patch.object(util.secrets, "token_hex", side_effect=["aa", "bb"]):
-            backup._swap_in([(staged, self.queue, False)], undo)
+            backup._swap_in(staged, undo)
         self.assertEqual(undo, [(self.queue, second)])
         self.assertEqual((self.queue.read_text(), first.read_text()), ("restored", "precious"))
-        self.assertEqual(backup._roll_back(undo), [])
+        self.assertEqual(restore_undo.roll_back(undo, staged, made), [])
         self.assertEqual((self.queue.read_text(), first.read_text()), (LIVE, "precious"))
         self.assertFalse(second.exists())
 
@@ -181,9 +175,10 @@ class Staging(tb.Base):
         undo: list = []
         staged = [(backup._stage(io.BytesIO(data), self.queue), self.queue, False)
                   for data in (b"first", b"second")]
+        made = {tmp: restore_checks.as_found(tmp) for tmp, _, _ in staged}
         backup._swap_in(staged, undo)
         self.assertEqual(self.queue.read_text(), "second")
-        self.assertEqual(backup._roll_back(undo), [])
+        self.assertEqual(restore_undo.roll_back(undo, staged, made), [])
         self.assertEqual(self.queue.read_text(), LIVE)
 
     def test_a_write_that_fails_leaves_the_live_file_and_no_staged_one(self):
