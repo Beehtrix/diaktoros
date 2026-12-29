@@ -87,6 +87,8 @@ FAKE_HERMES = {
         def load_config():
             with open(os.path.join(os.environ["HERMES_HOME"], "config.yaml")) as handle:
                 return json.load(handle)
+        def get_compatible_custom_providers(config):
+            return config.get("custom_providers") or []
     """,
     "hermes_cli/auth.py": """
         class _P:
@@ -1662,6 +1664,31 @@ class HermesAgreement(unittest.TestCase):
                     self.assertNotIn("anthropic", required)
                 if not possible:
                     self.assertEqual(mode, hermes)
+
+    def test_a_seat_carries_what_the_profile_sets_for_its_provider(self):
+        """#3635: the resolver asks this Hermes's own functions; a pin that moves one fails here."""
+        entry = {"base_url": "https://gw.test/v1", "api_key": _DUMMY, "extra_headers": {"x-org": "two"},
+                 "extra_body": {"thinking": False}, "models": {"m": {"context_length": 99000}}}
+        gateway = ({"body": {"thinking": False}, "context_length": 99000}, "two")
+        for name, cfg, want in (
+                ("routing", {"model": {"provider": "openrouter", "default": "v/m"}, "provider_routing": {
+                    "data_collection": "deny", "sort": " Price ", "models": {"m": {"only": ["one"]}}}},
+                 ({"body": {"provider": {"data_collection": "deny", "sort": "price", "only": ["one"]}},
+                   "context_length": 0}, None)),
+                ("named", {"model": {"provider": "acme", "default": "m",
+                                     "default_headers": {"X-Org": "one"}}, "providers": {"acme": entry}},
+                 gateway),
+                ("messages", {"model": {"provider": "acme", "default": "m",
+                                        "default_headers": {"X-Org": "one"}},
+                              "providers": {"acme": {**entry, "base_url": "https://gw.test/anthropic"}}},
+                 ({"body": {}, "context_length": 99000}, "two")),
+                ("by address", {"model": {"provider": "custom", "default": "m", "api_key": _DUMMY,
+                                          "base_url": entry["base_url"]},
+                                "custom_providers": [{"name": "Acme", **entry}]}, gateway)):
+            with self.subTest(name):
+                write_profile(self.home, "set", cfg.pop("model"), {"OPENROUTER_API_KEY": _DUMMY}, cfg)
+                seat = seat_model.resolve_profile("set", "reviewer", self.settings)
+                self.assertEqual((seat.provider_settings, dict(seat.headers).get("x-org")), want)
 
 if __name__ == "__main__":
     unittest.main()

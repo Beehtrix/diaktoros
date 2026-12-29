@@ -509,8 +509,72 @@ else:
             wire_model = strip_codex_context_variant_suffix(model) or model
         except Exception:
             pass
+
+# -- what the profile sets for its provider (#3635). Hermes applies it when it sees the provider; the
+# sandbox's Hermes sees only the bridge, so the host does. Hermes's own functions say what it is.
+
+def request_fields(config, entries):
+    """What Hermes adds to every request body on an OpenAI wire: OpenRouter's
+    ``provider_routing``, which can keep a prompt from providers that store it
+    (``data_collection: deny``), and a custom provider's ``extra_body``."""
+    fields, routing = {}, config.get("provider_routing")
+    if provider == "openrouter" and isinstance(routing, dict) and routing:
+        from types import SimpleNamespace
+        from agent.chat_completion_helpers import _provider_preferences_for_agent
+        told = _provider_preferences_for_agent(SimpleNamespace(
+            model=model, providers_allowed=routing.get("only"), providers_ignored=routing.get("ignore"),
+            providers_order=routing.get("order"), provider_sort=routing.get("sort"),
+            provider_require_parameters=routing.get("require_parameters"),
+            provider_data_collection=routing.get("data_collection")))
+        fields = {"provider": told} if told else {}
+    if any(entry.get("extra_body") for entry in entries):
+        from agent.agent_init import _custom_provider_extra_body_for_agent
+        fields.update(_custom_provider_extra_body_for_agent(
+            provider=provider, model=model, base_url=base_url, custom_providers=entries) or {})
+    return {**fields, **((runtime.get("request_overrides") or {}).get("extra_body") or {})}
+
+def own_headers(entries):
+    """The operator's headers for the endpoint (a gateway's service token, a User-Agent its firewall
+    lets through): the model block's, on an OpenAI wire, then the provider entry's."""
+    layers = [] if api_mode == "anthropic_messages" else [cfg.get("default_headers"), cfg.get("extra_headers")]
+    if any(entry.get("extra_headers") for entry in entries):
+        from agent.custom_entry_pool import custom_header_name
+        from hermes_cli.config import get_custom_provider_extra_headers
+        layers.append(get_custom_provider_extra_headers(
+            base_url, entries, provider_name=custom_header_name(provider, requested, base_url, key)))
+    if not any(layers):
+        return {}
+    from agent.header_merge import merge_headers_ci
+    return merge_headers_ci(*layers)
+
+def context_length(entries):
+    """The model's window when the profile states it, else 0. One below Hermes's floor is left out:
+    Hermes would refuse to start on it, and the turn runs today."""
+    length = cfg.get("context_length")
+    if not str(length or "").isdecimal() and any(e.get("context_length") or e.get("models") for e in entries):
+        from hermes_cli.config import get_custom_provider_context_length
+        length = get_custom_provider_context_length(model, base_url, entries)
+    if not str(length or "").isdecimal():
+        return 0
+    from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
+    return int(length) if int(length) >= MINIMUM_CONTEXT_LENGTH else 0
+
+try:
+    from hermes_cli.config import load_config
+    config, entries = load_config(), []
+    if config.get("providers") or config.get("custom_providers"):
+        from hermes_cli.config import get_compatible_custom_providers
+        entries = get_compatible_custom_providers(config)
+    settings = {"body": request_fields(config, entries) if api_mode != "anthropic_messages" else {},
+                "context_length": context_length(entries)}
+    json.dumps(settings, allow_nan=False)       # a YAML date or .nan, which no request can hold
+    own = own_headers(entries)
+except Exception as exc:       # never a turn without them: one can say who may read the prompt
+    done(kind="settings", model=model, requested=requested,
+         error="cannot read this profile's provider settings with this Hermes (" + text(exc) + ")")
 done(model=model, requested=requested, provider=provider, api_mode=api_mode, base_url=base_url,
      key=key, auth="oauth" if oauth else "api_key", scheme=scheme,
+     provider_settings=settings, own_headers=own,
      headers={str(k): str(v) for k, v in (headers or {}).items() if v is not None},
      expires_at=expiry(runtime, key) if oauth else None, wire_model=wire_model,
      identity=identity, refreshable=bool(oauth or minted), effort=effort)
