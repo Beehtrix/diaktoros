@@ -275,12 +275,18 @@ class Manager:
                 raise AdmissionRefused('native turn already active; concurrency limit is one')
             workspace.root = Path(tempfile.mkdtemp(prefix='dk-volume-', dir=self.volumes)).resolve()
             workspace.image, workspace.mount = workspace.root / 'turn.dmg', workspace.root / 'mount'
-            descriptor = os.open(workspace.root / 'disposal.lock', os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            descriptor = None
             try:
+                descriptor = os.open(workspace.root / 'disposal.lock', os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 receipt = recovery.register(workspace)
             except BaseException:
-                os.close(descriptor)
+                # Never registered, so no image command ran: nothing here to retain. Left behind,
+                # it would read as unknown ownership and stop every later turn.
+                if descriptor is not None:
+                    os.close(descriptor)
+                shutil.rmtree(workspace.root, ignore_errors=True)
+                workspace.root = None
                 raise
             workspace._disposal_lease = descriptor
             return receipt
