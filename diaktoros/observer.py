@@ -46,7 +46,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
-from . import config, gh, hostdirs, prompts, route_intent, routes, state
+from . import config, gh, hostdirs, pr_refs, prompts, route_intent, routes, state
 from .util import atomic_write, log, now_iso, register_lock
 
 # The transitions an observer may subscribe to. These names are the loop's vocabulary for what
@@ -622,7 +622,7 @@ def base_identity(loop: dict, pr: object) -> str:
     sha = base.get("sha")
     repo = base.get("repo")
     if (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
-            or not isinstance(repo, dict) or repo.get("full_name") != loop.get("repo")):
+            or not isinstance(repo, dict) or not pr_refs.in_repo(base, loop.get("repo"))):
         return ""
     return sha
 

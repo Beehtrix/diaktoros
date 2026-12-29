@@ -20,7 +20,8 @@ import tempfile
 import time
 from urllib.parse import quote
 
-from . import attribution, broker, config, conflict_person, gh, plain_archive, scope_lock, token_store, util
+from . import (attribution, broker, config, conflict_person, gh, plain_archive, pr_refs, scope_lock,
+               token_store, util)
 from .broker import issue_prs
 from .config import host_guards
 
@@ -1097,11 +1098,11 @@ def _authorize_update(loop: dict, repo: str, number: int, head: str, branch: str
     if (current.get("number") != number or current.get("state") != "open"
             or current.get("draft") is not False):
         raise broker.BrokerDenied("PR identity, state or draft status changed")
-    if (pr_base.get("repo") or {}).get("full_name") != repo or pr_base.get("ref") != loop.get("base"):
+    if not pr_refs.in_repo(pr_base, repo) or pr_base.get("ref") != loop.get("base"):
         raise broker.BrokerDenied("PR base branch mismatch")
     if pr_head.get("sha") != head:
         raise broker.BrokerDenied("stale PR head")
-    if pr_head.get("ref") != branch or (pr_head.get("repo") or {}).get("full_name") != repo:
+    if pr_head.get("ref") != branch or not pr_refs.in_repo(pr_head, repo):
         raise broker.BrokerDenied("fork head not permitted for credentialed writes")
     review_only = author in config.review_only(loop)
     if behind and (review_only or author not in config.reviewed_authors(loop)):
