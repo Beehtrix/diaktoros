@@ -375,11 +375,16 @@ def failure_reason(error: str) -> str:
     return f"HTTP {status}: {text}" if text else f"HTTP {status}"
 
 
+def refused(status: int | None) -> bool:
+    """A 4xx but for 408 (a timeout): the write did nothing."""
+    return 400 <= (status or 0) < 500 and status != 408
+
+
 def write_outcome(method: str, path: str, status: int | None) -> str:
     """What a failed write means for the operator. A 4xx is GitHub refusing it: nothing
     happened. No answer, or a 5xx, leaves the outcome unknown — GitHub may have applied it
     before failing to answer — so name what to look at before anyone retries it."""
-    if status is not None and 400 <= status < 500:
+    if refused(status):
         return "GitHub refused it, so it did not take effect"
     number = re.search(r"/(?:pulls|issues)/(\d+)", path or "")
     where = f"PR #{number.group(1)}" if number else "the repo"

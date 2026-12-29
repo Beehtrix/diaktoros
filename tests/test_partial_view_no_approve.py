@@ -430,7 +430,8 @@ class HostRecordsTheView(pc.Base):
                     seen["ledger"] = con.execute("SELECT partial_view FROM runs").fetchone()[0]
                 seen["scope"] = scope
                 return 0
-            with mock.patch("diaktoros.seat_model.load_runtime", return_value=settings), \
+            with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=sup.db), \
+                 mock.patch("diaktoros.seat_model.load_runtime", return_value=settings), \
                  mock.patch("diaktoros.seat_model.resolve_seat"), \
                  mock.patch.object(config, "by_repo",
                                    return_value={**self.loop, "state_dir": str(root / "state")}), \
@@ -548,7 +549,8 @@ class LaunchPathRefuses(pc.Base):
             def stage(_loop, **kw):
                 kw["sandbox_root"].mkdir()
                 return kw["sandbox_root"]
-            with mock.patch("diaktoros.seat_model.load_runtime", return_value=settings), \
+            with mock.patch("diaktoros.run_supervisor.production_ledger", return_value=sup.db), \
+                 mock.patch("diaktoros.seat_model.load_runtime", return_value=settings), \
                  mock.patch("diaktoros.seat_model.resolve_seat", return_value=inference), \
                  mock.patch.object(config, "by_repo", return_value=loop), \
                  mock.patch.object(gh, "fetch", side_effect=fetch), \
