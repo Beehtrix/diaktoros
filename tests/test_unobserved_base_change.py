@@ -12,10 +12,11 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_fresh_review_after_retarget as retarget  # noqa: E402
-from diaktoros import transition  # noqa: E402
+from diaktoros import bounce, transition  # noqa: E402
 
 C, PUSHED = retarget.C, "d" * 40
 FROM_PARENT = {"base": {"ref": {"from": "parent"}, "sha": {"from": retarget.B}}}
@@ -50,18 +51,25 @@ class UnobservedBaseChange(unittest.TestCase):
         self.assertTrue(key.startswith("retarget:parent:"), key)
         self.assertEqual(self.fix.enqueued, [("reviewer", 184, C, key)])
 
-    def test_an_approval_given_on_the_old_base_does_not_count_and_a_review_on_this_one_does(self):
-        self.assertEqual(self.fix.reviews[-1]["state"], "APPROVED")
+    def test_no_review_from_before_the_move_counts_after_it(self):
+        # 17-19 were given before the PR came (back) onto main. 19, an approval, has the host's own
+        # receipt for a review on main: the PR was reviewed there, moved away and returned.
+        self.fix.receipt(19, "APPROVED")
         self.edited()
-        self.assertEqual(transition.effective_reviews(self.fix.loop, self.fix.st, 184, C,
-                                                      self.fix.reviews), [])
-        # At another head the reviewer already has the host's receipt for a review on ``main``.
-        self.fix.child["head"]["sha"] = PUSHED
-        self.fix.reviews.append({**retarget.review(30, "APPROVED", minute=9), "commit_id": PUSHED})
-        self.fix.receipt(30, "APPROVED", head=PUSHED)
-        self.edited(head=PUSHED)
-        self.assertIsNone(self.hold(PUSHED))
-        self.assertEqual(len(self.fix.enqueued), 1)
+
+        def counted():
+            return [r["id"] for r in transition.effective_reviews(
+                self.fix.loop, self.fix.st, 184, C, self.fix.reviews)]
+        self.assertEqual((counted(), len(self.fix.enqueued)), ([], 1))
+        self.fix.reviews.append(retarget.review(30, "APPROVED", minute=9))       # the fresh one
+        self.fix.receipt(30, "APPROVED")
+        self.edited()                                                   # a late redelivery
+        self.assertEqual((counted(), len(self.fix.enqueued)), ([30], 1))
+
+    def test_ledger_reads_that_fail_do_not_lose_the_event(self):
+        with mock.patch.object(bounce, "open_at", return_value=None), \
+                mock.patch.object(transition, "read_receipts", side_effect=OSError("ledger locked")):
+            self.assertIn("fresh review enqueued", self.edited())
 
     def test_a_review_that_could_not_be_queued_is_queued_by_the_next_sweep(self):
         self.fix.enqueue_error = OSError("the run ledger is locked")
