@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import broker, gh, gh_calls, token_refused
+from . import broker, gh, gh_calls, pr_refs, token_refused
 
 _SHA = re.compile(r"[0-9a-f]{40}\Z")
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
@@ -174,8 +174,8 @@ def _live_head(loop: dict, repo: str, number: int, head: str, ref: str, reader: 
     if not isinstance(base_repo, dict) or not isinstance(current_repo, dict):
         raise FetchDenied("invalid PR repository or ref")
     from . import review_grant      # #2607: a granted fork PR's head is in its fork
-    if (base_repo.get("full_name") != repo or base.get("ref") != loop.get("base")
-            or current.get("ref") != ref or (current_repo.get("full_name") != repo
+    if (not pr_refs.in_repo(base, repo) or base.get("ref") != loop.get("base")
+            or current.get("ref") != ref or (not pr_refs.in_repo(current, repo)
                                              and not review_grant.fork_granted(loop, pr))):
         raise FetchDenied("PR repository, base or ref changed")
     if current.get("sha") != head:
