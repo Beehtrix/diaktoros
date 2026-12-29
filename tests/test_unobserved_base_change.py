@@ -168,6 +168,33 @@ class MovedDuringARefresh(unittest.TestCase):
                     self.assertEqual(self.posted[-1], "pending", self.posted)
                     self.assertEqual(merge_check.posted_state(self.fix.st, 184, C), "pending")
 
+    def test_so_it_does_wherever_in_the_refresh_the_event_comes(self):
+        # Before each step that reads or writes the loop's state, one refresh for each; not the
+        # first, whose refresh reads the PR as the event left it.
+        def at(step, event):
+            """The refresh with ``event`` before its ``step``-th state access; how many it made."""
+            self.fresh()
+            st, seen = self.fix.st, []
+            real = st.locked
+
+            def locked():
+                if not seen or seen[-1] is not None:
+                    seen.append(len(seen))
+                    if len(seen) == step:
+                        seen.append(None)                   # the event's own do not count
+                        getattr(self, event)()
+                return real()
+            with mock.patch.object(st, "locked", locked):
+                self.refresh()
+            return len(seen)
+        for event in ("edited", "unread"):
+            steps = at(0, event)
+            self.assertGreater(steps, 5)
+            for step in range(2, steps + 1):
+                at(step, event)
+                self.assertNotEqual(merge_check.posted_state(self.fix.st, 184, C), "success",
+                                    (event, step, self.posted))
+
     def test_so_does_one_the_refresh_had_nothing_to_write_over(self):
         # The refresh holds the PR and finds its success posted already: the event comes between.
         self.refresh()

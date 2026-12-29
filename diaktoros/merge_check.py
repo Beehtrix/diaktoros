@@ -297,17 +297,17 @@ def _write(loop: dict, st, number: int, head: str, state: str, summary: str, mov
         move = _moved(st, number, head)
         if state == SUCCESS and move and (move.get("open") or move != moves.get(str(number))):
             state, summary = PENDING, _moved_summary(move)
-        wrote = _post_changed(loop, st, number, head, state, summary, before, open_numbers, log)
+        wrote = _post_changed(loop, st, number, head, state, summary, before, open_numbers, log,
+                              (move or {}).get("id") or "")
     _take_back(loop, st)
     return wrote
 
 
 def _post_changed(loop: dict, st, number: int, head: str, state: str, summary: str, before: dict,
-                  open_numbers: set[str], log) -> bool:
-    """Post one PR's check unless it is what was last posted, and record it, with the base move it
-    was decided after; the caller is the PR's ``_writer``."""
+                  open_numbers: set[str], log, move: str = "") -> bool:
+    """Post one PR's check unless it is what was last posted, and record it, with the base ``move``
+    it was decided after (the caller's, never one read later); the caller is the PR's ``_writer``."""
     import time
-    move = (_moved(st, number, head) or {}).get("id") or ""
     path, digest = st.dir / FILE, _digest(state, summary)
     with st.locked():
         memory = st.kv_get(path, {})
