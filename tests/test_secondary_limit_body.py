@@ -34,7 +34,8 @@ class SecondaryLimitBody(unittest.TestCase):
     def refused(self, body, call, indent=None, code=403):
         def answer(req, timeout=None):
             raise urllib.error.HTTPError(req.full_url, code, "Forbidden", {},
-                                         io.BytesIO(json.dumps(body, indent=indent).encode()))
+                                         io.BytesIO(body if isinstance(body, bytes) else
+                                                    json.dumps(body, indent=indent).encode()))
         with mock.patch("urllib.request.urlopen", side_effect=answer):
             return call()
 
@@ -68,8 +69,13 @@ class SecondaryLimitBody(unittest.TestCase):
         self.assertTrue(gh.persistent_failure(error))
         self.assertFalse(gh.transient_failure(error))
         self.assertIn("Resource not accessible by personal access token", error)
-        for body in (LIMIT, REFUSED, {"message": "x" * 500}, ["odd"], {}, "text"):
-            self.assertLessEqual(len(self.error(body)), len("HTTP 403 ") + 120)
+        deep = b"[" * 100_000 + b"0" + b"]" * 100_000          # nested past what JSON can be read
+        for body in (LIMIT, REFUSED, {"message": "x" * 500}, ["odd"], {}, "text", b"<html>", b"",
+                     deep, b'{"a": ' + deep + b', "message": "no"}'):
+            by_app = self.refused(body, lambda: github_app._as_app(LOOP, "reader[bot]", "/app")).error
+            for error in (self.error(body), by_app):
+                self.assertTrue(error.startswith("HTTP 403"), error)
+                self.assertLessEqual(len(error), len("HTTP 403 ") + 120)
 
 
 if __name__ == "__main__":

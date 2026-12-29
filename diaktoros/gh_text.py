@@ -102,13 +102,14 @@ def read_text(loop: dict, path: str, login: str | None = None, limit: int = 2621
 def error_body(raw: str) -> str:
     """The body of GitHub's error answer as one short line, its ``message`` first. A secondary rate
     limit's body starts with a documentation link that alone fills the line, and the words a caller
-    looks for ("rate limit") are in the message after it (#3643)."""
+    looks for ("rate limit") are in the message after it (#3643). A body that is not JSON, or is
+    nested too deep to read, is cut as it came."""
     try:
         body = json.loads(raw)
-    except ValueError:
-        body = None
-    if isinstance(body, dict) and "message" in body and next(iter(body)) != "message":
-        raw = json.dumps({"message": body["message"], **body}, ensure_ascii=False)
+        if isinstance(body, dict) and "message" in body and next(iter(body)) != "message":
+            raw = json.dumps({"message": body["message"], **body}, ensure_ascii=False)
+    except (ValueError, RecursionError):
+        pass
     return gh.one_line(raw, 120)
 
 
