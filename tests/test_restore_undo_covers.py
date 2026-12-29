@@ -124,14 +124,22 @@ class UndoCovers(tb.Base):
                 self.assertEqual((custom / "queue.json").read_text(), SAVED)
                 self.undo_archives()[0].unlink()
 
-    def test_an_archive_that_names_someone_elses_file_refuses_the_restore(self):
-        """A file in the Hermes home that is not this plugin's is neither copied nor replaced."""
-        good, env = self.root / "good.tar.gz", self.home / ".env"
+    def test_an_archive_that_names_a_file_no_loop_owns_refuses_the_restore(self):
+        """It is neither replaced nor copied into the undo archive: not one in the Hermes home, nor
+        one directly in the state root, beside the loops' directories (review of #3802, F2)."""
+        good = self.root / "good.tar.gz"
         backup.create(good)
-        env.write_text("KEY=live")
-        tb.rewrite_manifest(good, self.archive, lambda m: m["files"].append(
-            {"member": "files/env", "path": str(env), "kind": "file"}), {"files/env": b"KEY=x"})
-        self.assert_refused_untouched(env)
+        for owned in (True, False):              # with the loop configured, and removed
+            for foreign in (self.home / ".env", self.home / "state" / "diaktoros" / "foreign.env"):
+                with self.subTest(foreign.name, loop_configured=owned):
+                    foreign.write_text("SECRET=live")
+                    self.archive.unlink(missing_ok=True)
+                    tb.rewrite_manifest(good, self.archive, lambda m, foreign=foreign: m["files"].append(
+                        {"member": "files/env", "path": str(foreign), "kind": "file"}),
+                        {"files/env": b"SECRET=x"})
+                    self.assert_refused_untouched(foreign)
+                    foreign.unlink()
+            self.config.unlink(missing_ok=True)
 
     def with_a_lock(self, lock: Path) -> None:
         """An archive that puts data at ``lock``, where the live install has an empty file."""

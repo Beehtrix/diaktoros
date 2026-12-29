@@ -231,7 +231,10 @@ def unlisted_state(writes, listed, loops: list[dict]) -> list[pathlib.Path]:
     if not wanted:
         return []
     root = pathlib.Path(backup._path_key(config.host_path("state_root")))
-    places = {root / path.relative_to(root).parts[0] for path in wanted if root in path.parents}
+    # Each directory in the state root is one loop's (``config.default_state_dir``); a file that is
+    # directly in the root is no loop's, so it stays uncovered and refuses the restore.
+    places = {root / path.relative_to(root).parts[0] for path in wanted
+              if root in path.parent.parents}
     places |= {pathlib.Path(backup._path_key(place)) for place in
                [config.host_path("gate_failures"), *(config.state_dir(loop) for loop in loops)]}
     return sorted({path for place in places for path in backup._regular_files(place, keep=keys)
