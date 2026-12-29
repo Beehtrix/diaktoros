@@ -127,35 +127,69 @@ def _clip(text: object, limit: int) -> str:
     return text if len(data) <= limit else data[:limit].decode(errors='ignore') + ' […truncated]'
 
 
+def _answering_runs(row, verdicts: list):
+    """Whether a fixer run of this PR, whatever head it ran at, belongs beside ``verdicts`` (the
+    reviews shown, as (submitted, id, state)), as a test of its answers' run and time: it answered
+    one of them, a change request carried over a merge-only head included (#2743), or it was a
+    bounce, whose head goes back before a review of its own (#2795), and no more change requests
+    had been made by then than are shown from before it. From the ledger; none belongs when it
+    cannot be read."""
+    import sqlite3
+    from .. import bounce
+    from . import views
+    try:
+        con = views.read_only_connect(run_supervisor.production_ledger())
+        if con is None:
+            return lambda run, at: False
+        try:
+            runs = con.execute("SELECT id, turn_key, verdict_id FROM runs WHERE repo=? AND pr=? "
+                               "AND seat='fixer'", (row['repo'], row['pr'])).fetchall()
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError):
+        return lambda run, at: False
+    ids = {review_id for _, review_id, _ in verdicts}
+    asked = [submitted for submitted, _, state in verdicts if state == 'CHANGES_REQUESTED']
+    direct = {run for run, _, verdict in runs if verdict is not None and verdict in ids}
+    rounds = {run: bounce.round_of(key) for run, key, _ in runs if bounce.is_bounce(key)}
+    return lambda run, at: run in direct or (
+        run in rounds and rounds[run] <= sum(submitted <= at for submitted in asked))
+
+
 def pr_record(loop: dict, row, reviews, comments=None, seen: list | None = None) -> str:
     """The reviewer verdicts and the fixer's published answers, as the host read them. ``seen``
     receives the ids of the reviewer reviews the record shows, after both caps (#2402).
 
     Answers are only the comments ``fixer_answers.parse_answers_comment`` recognizes (the fixer seat's
-    own login *and* the host's marker), and only those answering a verdict in ``reviews`` — so a
-    retargeted PR's fresh record does not inherit answers to verdicts it no longer counts, and a
-    human's comment is never presented as the fixer's side.
+    own login *and* the host's marker), and only those answering a verdict in ``reviews``, or sent
+    back before a review (``_answering_runs``) — so a retargeted PR's fresh record does not
+    inherit answers to verdicts it no longer counts, and a human's comment is never presented as
+    the fixer's side.
     """
     from .. import attribution, fixer_answers, gate, gh, review_readback
-    items = []
+    items, verdicts = [], []
     answered = set()
     for review in reviews if isinstance(reviews, list) else []:
         if isinstance(review, dict) and gate.is_reviewer(review, loop):
             state = gh.review_state(review)
             if state in ('APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'):
                 answered.add(str(review.get('commit_id') or ''))
-                items.append((str(review.get('submitted_at') or ''),
-                              review.get('id'),
+                verdicts.append((str(review.get('submitted_at') or ''), review.get('id'), state))
+                items.append((*verdicts[-1][:2],
                               f"reviewer {gate.reviewer_login(review)} — {state} at "
                               f"{str(review.get('commit_id') or '?')[:12]} "
                               f"({review.get('submitted_at') or 'undated'})",
                               review_readback.unmark(attribution.unsign(review.get('body')))))
+    belongs = _answering_runs(row, verdicts) if row and comments else None
     for comment in comments if isinstance(comments, list) else []:
         found = fixer_answers.parse_answers_comment(comment, loop)
-        if found and found['base'] in answered:
+        if found and (found['base'] in answered
+                      or belongs and belongs(found['run'], found['created_at'])):
             what = (f"fixer's merge of the base into {found['base'][:12]} (a merge only: it "
                     "answers no finding)" if found['merge'] else
-                    f"fixer's answers to the verdict at {found['base'][:12]}")     # #1907
+                    f"fixer's answers to the verdict at {found['base'][:12]}"      # #1907
+                    if found['base'] in answered else
+                    f"fixer's answers at {found['base'][:12]}, a head with no verdict of its own")
             items.append((found['created_at'], None,
                           f"{what}, pushed as {found['head'][:12]} "
                           f"({found['created_at'] or 'undated'}; the fixer "
