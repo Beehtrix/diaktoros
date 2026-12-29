@@ -20,7 +20,7 @@ import test_fixer_answers as answers  # noqa: E402
 import test_fixer_gating as gating  # noqa: E402
 import test_issue_fix as issue_fix  # noqa: E402
 import test_ruled_round_scope as ruled_scope  # noqa: E402
-from diaktoros import gh, run_supervisor  # noqa: E402
+from diaktoros import fixer_answers, gh, run_supervisor  # noqa: E402
 from diaktoros.broker import ipc  # noqa: E402
 from diaktoros.run_supervisor import pr_facts, turn_prompts  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
@@ -149,6 +149,9 @@ class RefusedAnswers(answers.Base):
         with refusing("/issues/7/comments", *refusal), self.serving() as server:
             self.send(server, {"operation": "push", "manifest": answers.manifest()})
             said = self.send(server, {"operation": "request_review", "body": answers.ANSWERS})
+        return said, self.record(comments)
+
+    def record(self, comments=None):
         read = {"return_value": comments} if comments else {"wraps": gh.issue_comments_read}
         with mock.patch.object(run_supervisor, "production_ledger", return_value=self.db), \
                 mock.patch.object(gh, "issue_comments_read", **read):
@@ -156,7 +159,7 @@ class RefusedAnswers(answers.Base):
                 self.loop, {"seat": "reviewer", "repo": answers.REPO, "pr": 7,
                             "head": answers.NEW_HEAD},
                 self.fake.reviews, change=pr_facts.PRChange("## The change", ""))
-        return said, prompt.split("## PR record", 1)[1]
+        return prompt.split("## PR record", 1)[1]
 
     def test_a_pushed_fix_is_still_reviewed_and_its_refused_answers_reach_the_reviewer(self):
         said, record = self.handed_off(*FORBIDDEN)
@@ -165,7 +168,7 @@ class RefusedAnswers(answers.Base):
                          ["requested_reviewers"])                        # the push gets its review
         self.assertEqual(self.ledger()[0]["state"], "denied")
         self.assertIn("src/fix.py:3 — fixed", record)
-        self.assertIn("which GitHub refused as a PR comment", record)
+        self.assertIn("which could not be posted as a PR comment", record)
 
     def test_the_refused_answers_reach_the_reviewer_when_the_comments_cannot_be_read(self):
         _said, record = self.handed_off(*FORBIDDEN, comments=(None, "HTTP 502"))
@@ -177,16 +180,32 @@ class RefusedAnswers(answers.Base):
         self.assertNotIn("src/fix.py:3 — fixed", own)       # the fixer's record shows no answers
 
     def test_a_ledger_that_cannot_be_read_puts_the_review_off(self):
-        broken = sqlite3.DatabaseError("file is not a database")
-        with mock.patch.object(run_supervisor.views, "read_only_connect", side_effect=broken), \
-                self.assertRaises(run_supervisor.RetryableError):
-            pr_facts.pr_record(self.loop, {"seat": "reviewer", "repo": answers.REPO, "pr": 7},
-                               self.fake.reviews, None)
+        folder = Path(self.db).parent
+        (folder / "garbage").write_text("not a database, though it is a file")
+        for ledger_path in (folder, folder / "garbage", folder / "gone"):
+            with self.subTest(ledger_path.name), \
+                    mock.patch.object(run_supervisor, "production_ledger", return_value=ledger_path), \
+                    self.assertRaises(run_supervisor.RetryableError):
+                pr_facts.pr_record(self.loop, {"id": "r1", "seat": "reviewer", "repo": answers.REPO,
+                                               "pr": 7}, self.fake.reviews, [])
 
-    def test_answers_of_unknown_outcome_are_not_said_to_be_refused(self):
+    def test_the_answers_reach_the_reviewer_when_their_refusal_was_not_recorded(self):
+        with mock.patch.object(run_supervisor.Supervisor, "answers_status", side_effect=OSError):
+            said, record = self.handed_off(*FORBIDDEN)
+        self.assertEqual((said["result"]["answers"], self.ledger()[0]["state"]), ("denied", "posting"))
+        self.assertIn("src/fix.py:3 — fixed", record)
+        self.assertIn("whose PR comment the host could not confirm", record)
+
+    def test_answers_of_unknown_outcome_are_shown_once_and_not_said_to_be_refused(self):
         said, record = self.handed_off(*BROKEN)
         self.assertEqual(said["result"]["answers"], "uncertain")
-        self.assertNotIn("GitHub refused", record)
+        self.assertIn("whose PR comment the host could not confirm", record)
+        body = fixer_answers.answers_comment_body(answers.ANSWERS, head=answers.NEW_HEAD,
+                                                  base=answers.HEAD, run_id="r1")
+        landed = {"user": {"login": "fix"}, "body": body, "created_at": "2026-01-02T00:00:00Z"}
+        record = self.record(([landed], ""))               # the comment had landed after all
+        self.assertEqual(record.count("src/fix.py:3 — fixed"), 1)
+        self.assertIn("published through the broker", record)
 
 
 def fixture(case, kind):
