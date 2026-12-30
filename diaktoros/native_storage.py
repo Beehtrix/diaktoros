@@ -278,7 +278,8 @@ class Workspace:
     def _cleanup(self):
         if self.root is not None and self.cleanup_manager is not None:
             from . import native_recovery
-            with native_recovery.Record(self.cleanup_manager.root):
+            with native_recovery.Record(self.cleanup_manager.root,
+                                        wait=native_recovery.POOL_WAIT_SECONDS):
                 self._cleanup_bound()
         else:
             self._cleanup_bound()
