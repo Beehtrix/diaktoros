@@ -22,7 +22,7 @@ from . import seat_flags
 from . import setup_add_fixer
 from . import setup_fixer
 from . import setup_sweep
-from .prompts import HALF_INSTALLED, STOPPED, _agree, _ask
+from .prompts import HALF_INSTALLED, STOPPED, _agree, _ask, _ask_optional
 from ..config import install_marker
 from ..config import lists
 from ..config import prices
@@ -183,6 +183,12 @@ def _given(args, flags: tuple) -> list[str]:
             if getattr(args, flag, None) is not None]
 
 
+def _listed(flag: str, values: list, form: str) -> list[str]:
+    """``--flag=value`` for each of ``values``. None of them over a ``form`` value is said as one
+    empty flag: with the flag missing, ``init`` would take the form's value again (#3706)."""
+    return [f"--{flag}={value}" for value in values or ([""] if str(form).strip() else [])]
+
+
 def _switch(flag, question: str, default: bool, interactive: bool) -> str:
     """An on/off answer for ``init``: the flag when given, else asked (the form's ``default`` when
     there is no one to ask)."""
@@ -223,8 +229,8 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
     attribution = _switch(args.attribution, "Sign what the loop posts ('Automated by Diaktoros')?",
                           d["attribution"], interactive)
     adjudicator = (args.adjudicator_profile if args.adjudicator_profile is not None else
-                   _ask("Adjudicate a PR whose rounds are spent? Profile [blank = no]",
-                        d["adjudicator_profile"], interactive)).strip()
+                   _ask_optional("Adjudicate a PR whose rounds are spent? Hermes profile",
+                                 d["adjudicator_profile"], interactive)).strip()
     admin = (args.admin_token if args.admin_token is not None else
              _ask("hook admin login, to create the repo hooks (blank: add them yourself)", "",
                   interactive))
@@ -255,16 +261,32 @@ def _setup_init_argv(args, repo: str, loop_id: str, interactive: bool) -> tuple[
 
 def _host_notice_argv(args, d: dict, interactive: bool) -> list[str]:
     """The host notice destination (#3132) as ``init`` flags: from its flag, else asked (the
-    form's value as the default); none when blank, which leaves the host's own as it is."""
+    form's value as the default). None leaves the host's own as it is, and is passed on as an
+    empty route where the form names one, which ``init`` would else take."""
     flag = getattr(args, "host_notice_route", None)   # an older caller's namespace has none
     route = (flag if flag is not None else
-             _ask("host-wide route for notices about a refused loop config (blank: none)",
-                  d.get("host_notice_route", ""), interactive)).strip()
+             _ask_optional("host-wide route for notices about a refused loop config",
+                           d.get("host_notice_route", ""), interactive)).strip()
     if not route:
-        return []
+        return _listed("host-notice-route", [], d.get("host_notice_route", ""))
     deliver = (getattr(args, "host_notice_deliver", None) or d.get("host_notice_deliver")
                or "telegram")
     return [f"--host-notice-route={route}", f"--host-notice-deliver={deliver}"]
+
+
+def _shadow_profile_argv(args, d: dict, interactive: bool) -> list[str]:
+    """The shadow profile as ``init``'s flag: from its flag, else asked. None is said as ``off``
+    where the form has any shadow field, which ``init`` would else take (#3706). With no one to
+    say it (``--yes`` and no flag), the form's fields go to ``init``'s own check as they are."""
+    flag = getattr(args, "shadow_profile", None)
+    shadow = (flag if flag is not None else
+              _ask_optional("a Hermes profile for shadow reviews: a second reviewer model whose "
+                            "verdicts are recorded, never posted", d["shadow_profile"],
+                            interactive)).strip()
+    form = (d["shadow_profile"], *settings_form.shadow_form(d, "").values())
+    if not shadow and (interactive or flag is not None) and any(form):
+        shadow = "off"
+    return [f"--shadow-profile={shadow}"] if shadow else []
 
 
 def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
@@ -278,19 +300,15 @@ def _setup_setting_argv(args, d: dict, interactive: bool) -> list[str]:
     if getattr(args, "ingress_app", None):
         argv.append(f"--ingress-app={args.ingress_app}")
     argv += _setup_check_argv(args, d, interactive)
-    shadow = (args.shadow_profile if getattr(args, "shadow_profile", None) is not None else
-              _ask("a Hermes profile for shadow reviews: a second reviewer model whose verdicts "
-                   "are recorded, never posted (blank: none)", d["shadow_profile"], interactive))
-    if str(shadow or "").strip():
-        argv.append(f"--shadow-profile={str(shadow).strip()}")
+    argv += _shadow_profile_argv(args, d, interactive)
     argv += _given(args, ("shadow_every", "shadow_escalate", "shadow_file_issues",
                           "shadow_issues_daily"))
     for flag in ("shadow_always_path", "shadow_never_path"):     # #1788: else init's plugin setting
         argv += [f"--{flag.replace('_', '-')}={glob}" for glob in getattr(args, flag, None) or []]
     reviewed = (args.review_only if getattr(args, "review_only", None) is not None else
-                [name for name in _ask(setup_fixer.review_only_question(args),
-                                       d["review_only"], interactive).split(",") if name.strip()])
-    argv += [f"--review-only={name.strip()}" for name in reviewed]
+                [name for name in setup_fixer.ask_review_only(
+                    args, d["review_only"], interactive).split(",") if name.strip()])
+    argv += _listed("review-only", [name.strip() for name in reviewed], d["review_only"])
     # #1222: typed values (or the form's text) go to init exactly as typed, so init's own check
     # refuses a stray comma or a non-login, and an explicit value never falls back to the form
     # (#2941 review, F8).
@@ -337,16 +355,16 @@ def _setup_check_argv(args, d: dict, interactive: bool) -> list[str]:
     and what each check covers."""
     argv: list[str] = []
     required = (args.required_check if args.required_check is not None else
-                lists.split_check_names(_ask(
+                lists.split_check_names(_ask_optional(
                     "the CI checks that must pass before an approval, comma-separated, exactly as "
-                    "GitHub names them (blank: every check)", d["required_checks"], interactive)))
-    argv += [f"--required-check={name}" for name in required]
+                    "GitHub names them", d["required_checks"], interactive, none="every check")))
+    argv += _listed("required-check", required, d["required_checks"])
     argv += list_settings.setup_argv(args, d)            # #670, #3488
     humans = (args.human_path if getattr(args, "human_path", None) is not None else
-              lists.split_human_paths(_ask(
-                  "glob patterns for paths only a human may approve, comma-separated "
-                  "(blank: none)", d["human_paths"], interactive)))
-    argv += [f"--human-path={name}" for name in humans]
+              lists.split_human_paths(_ask_optional(
+                  "glob patterns for paths only a human may approve, comma-separated",
+                  d["human_paths"], interactive)))
+    argv += _listed("human-path", humans, d["human_paths"])
     generated = (args.generated if getattr(args, "generated", None) is not None else
                  lists.split_generated(d["generated"]))
     argv += [f"--generated={entry}" for entry in generated]

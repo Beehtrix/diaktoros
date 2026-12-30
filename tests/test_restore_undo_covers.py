@@ -839,27 +839,37 @@ class WrittenMeanwhile(Fixture):
         self.assertEqual(self.litter(), [])
 
     def test_a_ledger_whose_header_cannot_be_written_back_is_named_and_the_rest_put_back(self):
+        """Also where nothing could be written to it, so that its header is not blank (#3900)."""
         backup.create(self.archive)
         runtime = self.home / "diaktoros-runtime.json"
         runtime.write_text("LIVE")
-        real, opened = Path.open, []
+        ledger, real = self.db.read_bytes(), Path.open
+        no_space = OSError(errno.ENOSPC, "No space left on device")
+        for writes, blank in (([mock.DEFAULT, no_space], True), ([no_space, no_space], False)):
+            opened = []
 
-        def full(path, mode="r", *a, **kw):
-            file = real(path, mode, *a, **kw)
-            if mode == "r+b":
-                opened.append(path)
-                file = mock.Mock(wraps=file)
-                file.write.side_effect = [mock.DEFAULT, OSError(errno.ENOSPC, "No space left on device")]
-            return file
-        with mock.patch.object(Path, "open", full), tb.swap_fails_once(self.db, []):
-            code, text = self.restore()
-        self.assertEqual((code, runtime.read_text()), (2, "LIVE"), text)
-        self.assertIn(f"could not be undone for: {self.db} (", text)
-        self.assertIn("No space left on device; one of the ledger's files has a blank header "
-                      "now, and the newest pre-restore backup in "
-                      f"{backup.backups_dir()} holds its rows; the original is at {opened[0]})", text)
-        self.assertEqual(len(self.undo_archives()), 1)
-        self.assertTrue(opened[0].exists())
+            def full(path, mode="r", *a, writes=writes, opened=opened, **kw):
+                file = real(path, mode, *a, **kw)
+                if mode == "r+b":
+                    opened.append(path)
+                    file = mock.Mock(wraps=file)
+                    file.write.side_effect = writes
+                return file
+            with self.subTest(blank=blank):
+                with mock.patch.object(Path, "open", full), tb.swap_fails_once(self.db, []):
+                    code, text = self.restore()
+                self.assertEqual((code, runtime.read_text()), (2, "LIVE"), text)
+                self.assertIn(f"could not be undone for: {self.db} (", text)
+                self.assertIn("No space left on device; one of the ledger's files may have a blank "
+                              "header now, and the newest pre-restore backup in "
+                              f"{backup.backups_dir()} holds its rows; the original is at "
+                              f"{opened[0]})", text)
+                self.assertEqual(len(self.undo_archives()), 1)
+                self.assertEqual(opened[0].read_bytes() != ledger, blank)
+            for old in self.undo_archives():
+                old.unlink()
+            opened[0].unlink()
+            self.db.write_bytes(ledger)
 
     def test_a_ledger_in_use_and_not_written_is_restored_and_undone(self):
         """Its ``-wal`` alone does not refuse the restore: the undo backup holds those rows. Nor

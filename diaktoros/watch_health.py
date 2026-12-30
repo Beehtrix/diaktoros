@@ -163,6 +163,18 @@ def covered_done(loop: dict, failure: dict, watch: dict) -> tuple[int, str] | No
     return (kept["pr"], kept["head"]) if state == "succeeded" else None
 
 
+def cover_pending(watch: dict, now: float) -> bool:
+    """Whether the covered failure in ``watch`` (:data:`COVERED_KEY`) still waits for its turn's
+    outcome. Settled once ``gate_failure_seen`` has reached its ``at``: the record then stays only
+    for ``explain``. A clock that is missing or cannot be read leaves it pending."""
+    kept = watch.get(COVERED_KEY)
+    if not kept:
+        return False
+    at = watch_mode.valid_clock(kept.get("at"), now) if isinstance(kept, dict) else None
+    seen = watch_mode.valid_clock(watch.get("gate_failure_seen"), now)
+    return at is None or seen is None or at > seen
+
+
 def read_cover(loop: dict, failure: dict, heads: dict | None,
                watch: dict) -> tuple[str, tuple[int, str]] | None:
     """The one rule the sweep and ``explain`` share (#1959): ``("live", (pr, head))`` while a
@@ -245,6 +257,14 @@ def _pr_list(failures: list[tuple[int, str]]) -> str:
     return listed + (f"; also {', '.join(rest)}" if rest else "")
 
 
+def read_marks(watch: dict) -> list[str]:
+    """The ``github_alerts`` keys that say GitHub reads are failing now (``read:``): dropped by
+    :func:`settle_health` once reads work again. Every other key there is only the cooldown clock
+    of an alert already sent (``watch_mode.alert_due``), and stays after its cause is gone."""
+    marks = watch.get("github_alerts")
+    return [key for key in marks if key.startswith("read:")] if isinstance(marks, dict) else []
+
+
 def settle_health(loop: dict, watch: dict, now: float, health: Health,
                   pr_failures: list[tuple[int, str]]) -> tuple[list[str], set[int]]:
     """After the sweep's per-PR reads: outage-like per-PR failures count as a failed read
@@ -269,10 +289,8 @@ def settle_health(loop: dict, watch: dict, now: float, health: Health,
         lines.append(f"✅ Diaktoros [{loop['id']}] {loop['repo']}: GitHub reads work again as "
                      f"{health.who} (after {record.get('sweeps', '?')} failed sweep(s))")
     watch.pop("github_read", None)
-    marks = watch.get("github_alerts")
-    if isinstance(marks, dict):
-        for key in [k for k in marks if k.startswith("read:")]:
-            marks.pop(key)
+    for key in read_marks(watch):
+        watch["github_alerts"].pop(key)
     return lines, set()
 
 

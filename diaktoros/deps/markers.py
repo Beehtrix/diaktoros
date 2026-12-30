@@ -152,6 +152,8 @@ class _Reader:
             inside = text in value if text_first else value in text
             return inside if comparison == "in" else not inside
         if name in _VERSIONS:
+            if text_first and comparison == "~=":      # has no inverse: the variable is the bound
+                return _satisfies(text, comparison, value)
             if text_first:
                 comparison = _FLIPPED.get(comparison, comparison)
             return _satisfies(value, comparison, text)
@@ -173,7 +175,8 @@ def _key(version: str) -> tuple | None:
 
 
 def _satisfies(version: str, comparison: str, wanted: str) -> bool | None:
-    """One version comparison; None when ``wanted`` is not a version."""
+    """One version comparison; None when either side is not a version. For ``~=``, ``version`` may
+    be a marker's own text (a pre-release, an epoch), not only the target's plain release."""
     wanted = wanted.strip()
     if comparison == "===":
         return version == wanted
@@ -191,8 +194,9 @@ def _satisfies(version: str, comparison: str, wanted: str) -> bool | None:
         parts = re.match(r"\d+(?:\.\d+)*", wanted)
         if parts is None or "." not in parts[0]:
             return None
-        return mine >= theirs and bool(
-            _satisfies(version, "==", parts[0].rsplit(".", 1)[0] + ".*"))
+        prefix = tuple(int(part) for part in parts[0].split(".")[:-1])
+        have = (mine[1] + (0,) * len(prefix))[:len(prefix)]      # ``_key`` drops trailing zeros
+        return mine >= theirs and mine[0] == theirs[0] and have == prefix
     return _COMPARE[comparison](mine, theirs)
 
 
