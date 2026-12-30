@@ -179,7 +179,10 @@ class LongStream(unittest.TestCase):
     def test_the_bridge_refuses_a_host_reply_that_ends_early(self):
         self.reply, self.label = b'{"choices": []}', 'application/json'
         self.promised = len(self.reply) + 5
-        self.assertEqual(self.through_bridge(self.bare_host())[0], 502)
+        path = self.bare_host()
+        for self.status in (200, 400, 429):
+            with self.subTest(self.status):
+                self.assertEqual(self.through_bridge(path)[0], 502)
 
     def test_the_bridge_keeps_the_limit_itself(self):
         self.reply, path = event(TOKEN) * 1000, self.bare_host()

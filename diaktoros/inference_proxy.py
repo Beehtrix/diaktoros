@@ -1240,7 +1240,8 @@ def _relay(handler, status: int, content_type: str, data, seen: bytearray | None
             body, cut = _held(chunks)
             if len(body) > MAX_RESPONSE:
                 body, cut = body[:MAX_RESPONSE], _cut(ProxyError('upstream response too large'))
-            if cut is not None and status < 400:         # an error keeps its status and what came of it
+            # On the host (``seen``), a provider's cut error keeps its status and what came of it.
+            if cut is not None and (status < 400 or seen is None):
                 handler.send_error(502)
                 return cut
             if seen is not None:
