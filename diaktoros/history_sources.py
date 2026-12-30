@@ -6,8 +6,10 @@ from __future__ import annotations
 import json
 
 from . import config, gh, stats
+from .util import finite_time
 
 EXCERPT = 240                                   # characters of one free text a line shows
+CLOCK_END = 253402300800                        # year 10000 UTC: the first instant not shown
 # Writes the ledger already shows as its own event (a verdict, answers, a ruling, a filed issue):
 # kept for telling a turn that wrote from one that did not, left out of the printed timeline.
 _LEDGER_WRITES = {"review", "answers", "ruling_comment", "file_issue", "file_shadow_issue",
@@ -19,8 +21,17 @@ def excerpt(text: object) -> str:
     return flat if len(flat) <= EXCERPT else flat[:EXCERPT - 1] + "…"
 
 
+def _write_time(value: object) -> float | None:
+    """A journaled write's ``at``, or None when no timeline can place or print it (#3220): not a
+    finite number, or outside 1970 to 9999 (``CLOCK_END``). Zero is history's "no time"."""
+    at = finite_time(value)
+    return at if at is not None and 0 < at < CLOCK_END else None
+
+
 def audit_writes(loop: dict, number: int, gaps: list) -> list:
-    """Every write the broker journaled for this PR; a push shows the commit it made."""
+    """Every write the broker journaled for this PR; a push shows the commit it made. A record
+    with no usable time is left out, and one gap counts them all without quoting any (#3220).
+    A line that is no record names no PR: one more gap counts those, their PR unknown."""
     path = config.state_dir(loop) / "broker-audit.jsonl"
     try:
         raw = path.read_text()
@@ -29,16 +40,24 @@ def audit_writes(loop: dict, number: int, gaps: list) -> list:
     except (OSError, UnicodeDecodeError) as exc:
         gaps.append(f"broker-audit.jsonl is unreadable ({type(exc).__name__}): no write records")
         return []
-    out, pushes = [], {}
+    out, pushes, untimed, unread = [], {}, 0, 0
     for line in raw.splitlines():
+        if not line.strip():
+            continue
         try:
             entry = json.loads(line)
-        except ValueError:
-            continue                                 # a torn line is not a write record
-        if not isinstance(entry, dict) or entry.get("repo") != loop["repo"] \
-                or entry.get("pr") != number:
+        except (ValueError, RecursionError):         # torn, or nested too deep to parse
+            entry = None
+        if not isinstance(entry, dict):
+            unread += 1
             continue
-        event = {"at": float(entry.get("at") or 0), "kind": "write", "link": "",
+        if entry.get("repo") != loop["repo"] or entry.get("pr") != number:
+            continue
+        at = _write_time(entry.get("at"))
+        if at is None:
+            untimed += 1
+            continue
+        event = {"at": at, "kind": "write", "link": "",
                  "head": str(entry.get("old_head") or entry.get("head") or ""),
                  "who": str(entry.get("role") or "?"), "login": str(entry.get("login") or ""),
                  "operation": str(entry.get("operation") or "?")}
@@ -56,6 +75,12 @@ def audit_writes(loop: dict, number: int, gaps: list) -> list:
         event["text"] = event["operation"].replace("_", " ")
         event["shown"] = event["operation"] not in _LEDGER_WRITES
         out.append(event)
+    if untimed:
+        gaps.append(f"broker-audit.jsonl: {untimed} write record(s) for this PR have no usable "
+                    "time and are left out; a turn that made one may show no write")
+    if unread:
+        gaps.append(f"broker-audit.jsonl: {unread} line(s) could not be read as a record; which PR "
+                    "they are for is unknown, so a write of this PR may be missing")
     return out + list(pushes.values())
 
 
