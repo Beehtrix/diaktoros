@@ -884,6 +884,82 @@ class GitHub(unittest.TestCase):
         with self.patched(api):
             self.assertEqual(stats.github(self.LOOP, since)["opened"], 50)
 
+    def listed(self, pages, reviews=None, since=NOW - DAY, until=None):
+        """``stats.github`` over these PR pages, given as they are; the PR pages and the PRs
+        whose reviews it read are kept in ``self.pages_read`` and ``self.reviews_read``."""
+        self.pages_read, self.reviews_read = [], []
+
+        def api(loop, path, method="GET", body=None, login=None):
+            self.assertEqual((method, login), ("GET", "reader"))
+            if "/pulls?state=all" in path:
+                page = int(path.rsplit("page=", 1)[1])
+                self.pages_read.append(page)
+                return pages[page - 1] if page <= len(pages) else []
+            number = int(path.split("/pulls/")[1].split("/")[0])
+            self.reviews_read.append(number)
+            return (reviews or {}).get(number, [])
+        with self.patched(api):
+            return stats.github(self.LOOP, since, until)
+
+    def test_a_pr_repeated_on_the_next_page_counts_once_and_is_partial(self):
+        # #3555: a PR opened between the two reads pushes PR 101 onto page 2 as well.
+        first = [self.pr(200 - n, "coder", NOW - 1000 - n) for n in range(99)]
+        moved = self.pr(101, "human", NOW - 2000, NOW - 1400)
+        last = self.pr(100, "coder", NOW - 3000)
+        reviews = {101: [self.review("critic", "CHANGES_REQUESTED", NOW - 1900),
+                         self.review("critic", "APPROVED", NOW - 1500)]}
+        got = self.listed([[*first, moved], [moved, last]], reviews)
+        self.assertEqual((got["opened"], got["merged"]), (101, 1))
+        self.assertEqual(got["authors"], {"coder": 100, "human": 1})
+        self.assertEqual(got["open_to_merge"]["all"]["n"], 1)
+        self.assertEqual(got["reviewers"]["critic"]["states"],
+                         {"CHANGES_REQUESTED": 1, "APPROVED": 1})
+        self.assertEqual(got["reviewers"]["critic"]["first_review"]["n"], 1)
+        self.assertEqual(got["changes_requested_rounds"], {"1": 1})
+        self.assertEqual(sorted(self.reviews_read), list(range(100, 201)))   # each once
+        self.assertEqual((got["partial"], got["capped"]), (True, False))
+        report = {"repo": REPO, "loop": "w", "since": NOW - DAY, "until": NOW,
+                  "turns": {}, "github": got}
+        for shown in (stats.text(report), stats.as_html(report)):
+            self.assertIn("its PR list was inconsistent: these are lower bounds", shown)
+
+    def test_stable_pages_are_complete(self):
+        prs = [self.pr(200 - n, "coder", NOW - 1000 - n) for n in range(101)]
+        got = self.listed([prs[:100], prs[100:]])
+        self.assertEqual((got["opened"], got["partial"], got["capped"]), (101, False, False))
+
+    def test_an_unreadable_row_is_partial_and_does_not_end_the_paging(self):
+        # #3555: its date read as 0, "older than the window", so page 2 was never read.
+        good = [self.pr(200 - n, "coder", NOW - 1000 - n) for n in range(99)]
+        last = self.pr(100, "coder", NOW - 3000)
+        dated = self.pr(101, "coder", NOW - 2000)
+        for bad in ({}, None, {**dated, "created_at": None}, {**dated, "created_at": "soon"},
+                    {**dated, "number": None}, {**dated, "number": "101"},
+                    {**dated, "number": True}):
+            with self.subTest(bad=bad):
+                got = self.listed([[*good, bad], [last]])
+                self.assertEqual(self.pages_read, [1, 2])
+                self.assertEqual((got["opened"], got["partial"], got["capped"]),
+                                 (100, True, False))
+
+    def test_a_mixed_window_with_an_unreadable_row_still_ends_at_an_older_pr(self):
+        since, until = NOW - 5000, NOW - 500
+        newer = [self.pr(300 - n, "coder", NOW - n) for n in range(50)]
+        inside = [self.pr(200 - n, "coder", NOW - 1000 - n) for n in range(48)]
+        older = self.pr(1, "coder", since - 10)
+        got = self.listed([[*newer, *inside, {}, older], [self.pr(0, "coder", since - 20)]],
+                          since=since, until=until)
+        self.assertEqual(self.pages_read, [1])
+        self.assertEqual((got["opened"], got["partial"], got["capped"]), (48, True, False))
+
+    def test_a_repeat_within_the_page_cap_is_both_partial_and_capped(self):
+        total = stats.GITHUB_PAGES_MAX * 100
+        prs = [self.pr(5000 - n, "coder", NOW - n) for n in range(total - 1)]
+        rows = [*prs[:100], *prs[99:]]                         # page 2 repeats page 1's last
+        got = self.listed([rows[n:n + 100] for n in range(0, total, 100)])
+        self.assertEqual(len(self.pages_read), stats.GITHUB_PAGES_MAX)
+        self.assertEqual((got["opened"], got["partial"], got["capped"]), (total - 1, True, True))
+
     def test_html_escapes_what_github_says(self):
         prs = [self.pr(1, "<script>x</script>", NOW - 100)]
         reviews = {1: [self.review("<script>y</script>", "APPROVED", NOW - 50)]}
