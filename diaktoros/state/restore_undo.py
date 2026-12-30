@@ -7,12 +7,16 @@ moved aside and looked at before it goes. ``backup`` stages the files and keeps 
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import os
 import pathlib
 
 from .restore_checks import as_found, require_same, written_meanwhile
 
 FOREIGN = "another program wrote it"
+
+# Where SQLite locks a ledger, and a ``-shm``, to write, checkpoint or recover: (which, at, length)
+WRITE_LOCKS = ((0, 0x40000001, 1), (2, 120, 3))
 
 
 def require_links(staged: list[tuple[pathlib.Path, pathlib.Path, bool]]) -> None:
@@ -49,16 +53,30 @@ def require_untouched(undo: list, staged: list, found: dict | None, blanked=()) 
             require_same(path, aside, found, wal=path not in targets)
 
 
-def blank_ledger(asides: list, blanked: dict) -> None:
-    """Blank the headers of a ledger that was set aside, and of its sidecars: SQLite then refuses
-    every connection from before the restore ("file is not a database"). One could otherwise commit
-    to the deleted ledger, or write its old pages into the restored one, whose ``-wal`` it finds by
-    name (#3833). ``blanked`` keeps the bytes, for ``roll_back``."""
+def blank_ledger(undo: list, staged: list, found: dict | None, blanked: dict) -> None:
+    """Blank the headers of the ledger that ``undo`` ends with, and of its sidecars: SQLite then
+    refuses every connection from before the restore ("file is not a database"). One could
+    otherwise commit to the deleted ledger, or write its old pages into the restored one, whose
+    ``-wal`` it finds by name (#3833). ``blanked`` keeps each file, open, and the bytes, for
+    ``roll_back``. SQLite's own write locks are held on them from before the last look until the
+    caller closes them, so no other program changes the ledger meanwhile (#3838). To open and close
+    one again would drop its lock. Raises if one is writing now, or did since it was ``found``."""
+    asides = [aside for _, aside in undo[-4:]]
     for aside in filter(None, asides):
-        with contextlib.suppress(PermissionError), aside.open("r+b") as file:
-            blanked[aside] = file.read(136)        # the longest of them, the ``-shm``'s
-            file.seek(0)
-            file.write(bytes(len(blanked[aside])))
+        with contextlib.suppress(PermissionError):
+            blanked[aside] = aside.open("r+b", buffering=0), b""
+    for which, at, length in WRITE_LOCKS:
+        if asides[which] in blanked:
+            try:
+                fcntl.lockf(blanked[asides[which]][0], fcntl.LOCK_EX | fcntl.LOCK_NB, length, at)
+            except (BlockingIOError, PermissionError):
+                raise written_meanwhile(undo[-4][0]) from None
+    require_untouched(undo, staged, found)
+    for aside in filter(blanked.get, asides):
+        file = blanked[aside][0]
+        blanked[aside] = file, file.read(136)  # the longest of their headers, the ``-shm``'s
+        file.seek(0)
+        file.write(bytes(len(blanked[aside][1])))
 
 
 def _unblank(asides: list, blanked: dict) -> str:
@@ -66,8 +84,9 @@ def _unblank(asides: list, blanked: dict) -> str:
     still blank is not put back."""
     try:
         for aside in filter(blanked.get, asides):
-            with aside.open("r+b") as file:
-                file.write(blanked[aside])
+            file, kept = blanked[aside]
+            file.seek(0)
+            file.write(kept)
     except OSError as exc:
         from . import backup  # noqa: PLC0415 - it imports this module
         return (f"{exc}; its header is blank now, and the newest pre-restore backup in "

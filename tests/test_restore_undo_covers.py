@@ -557,7 +557,7 @@ class WrittenMeanwhile(Fixture):
         """#3833: it reported a commit, which was lost or put old pages over the restored rows.
         ``late`` writes once the restore is done, ``waiting`` as the restored ledger goes in."""
         program = (
-            "import sqlite3, sys\ncon = sqlite3.connect(sys.argv[1])\n"
+            "import sqlite3, sys\ncon = sqlite3.connect(sys.argv[1], timeout=0.1)\n"
             "if sys.argv[2] == 'used':\n    con.execute('SELECT * FROM rows').fetchall()\n"
             "print(1, flush=True)\ninput()\ntry:\n"
             "    con.execute('INSERT INTO rows VALUES (99)')\n    con.commit()\n"
@@ -590,11 +590,117 @@ class WrittenMeanwhile(Fixture):
                         code, text = self.restore()
                     said = said or [other.communicate("\n")[0]]
                     self.assertEqual(code, 0, text)
-                    self.assertIn("file is not a database", said[0])
+                    self.assertEqual("database is locked\n" if use != "unused" and when == "waiting"
+                                     else "file is not a database\n", said[0])
                     with contextlib.closing(sqlite3.connect(self.db)) as con:
                         self.assertEqual(con.execute("SELECT count(*), max(x) FROM rows").fetchone(),
                                          (5000, 4999))
                         self.assertEqual(con.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+
+    PROGRAM = (
+        "import sqlite3, sys\ncon = sqlite3.connect(sys.argv[1], isolation_level=None, timeout=0)\n"
+        "for line in sys.stdin:\n    try:\n        con.execute(line).fetchall()\n"
+        "        print('ok', flush=True)\n    except sqlite3.Error as exc:\n"
+        "        print(exc, flush=True)\ncon.close()\n")
+
+    @contextlib.contextmanager
+    def another_program(self, *first: str):
+        """Another process that has the ledger open, in WAL mode with row 1 (SQLite's locks do not
+        show inside one process): yields what runs a statement there."""
+        migrate.marker_path().unlink(missing_ok=True)
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("CREATE TABLE IF NOT EXISTS late (x)")
+            con.execute("DELETE FROM late")
+            con.commit()
+        with subprocess.Popen([sys.executable, "-c", self.PROGRAM, str(self.db)], text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+            def run(statement: str) -> str:
+                print(statement, file=other.stdin, flush=True)
+                return other.stdout.readline().strip()
+            for statement in ("INSERT INTO late VALUES (1)", *first):
+                self.assertEqual(run(statement), "ok")
+            yield run
+
+    def assert_rows(self, rows: list[int]) -> None:
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            self.assertEqual([x for x, in con.execute("SELECT x FROM late")], rows)
+            self.assertEqual(con.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        self.assertEqual(self.litter(), [])
+
+    def restore_used(self, at: int, use, fails: bool) -> tuple[int, str, bool]:
+        """Restore, with ``use`` called before step ``at``: each open, lock and write of the old
+        ledger's files, the restored one going in (which ``fails``) and the start of a rollback."""
+        steps = []
+
+        def before(real):
+            def call(*a, **kw):
+                if len(steps) == at:
+                    use()
+                steps.append(real)
+                return real(*a, **kw)
+            return call
+
+        def opened(path, mode="r", *a, real=Path.open, **kw):
+            if mode != "r+b":
+                return real(path, mode, *a, **kw)
+            file = before(real)(path, mode, *a, **kw)
+            wrapped = mock.Mock(wraps=file)
+            wrapped.write.side_effect = before(file.write)
+            return wrapped
+
+        def put(tmp, target, real=restore_undo.put_new):
+            if fails and target == self.db:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            real(tmp, target)
+        with mock.patch.object(Path, "open", opened), \
+                mock.patch.object(restore_undo.fcntl, "lockf", before(restore_undo.fcntl.lockf)), \
+                mock.patch.object(restore_undo, "roll_back", before(restore_undo.roll_back)), \
+                mock.patch.object(restore_undo, "put_new", before(put)):
+            return *self.restore(), len(steps) > at
+
+    def test_the_old_ledger_used_at_any_step_of_the_restore_loses_no_row(self):
+        """#3838, #3870: a commit was reported, and in no file afterwards. Review of #3864, F1-F7:
+        nor did the ledger get its own rows back, once a program had read or emptied it."""
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("CREATE TABLE late (x)")
+        backup.create(self.archive)
+        insert, empty = "INSERT INTO late VALUES (99)", "PRAGMA wal_checkpoint(TRUNCATE)"
+        for first, uses in (((), [insert]), ((), [empty]), ((), ["SELECT * FROM late"]),
+                            ((empty,), [insert, empty]),
+                            (("PRAGMA wal_checkpoint(RESTART)",), [insert])):
+            for fails in (False, True):
+                reached, codes = True, set()
+                for at in range(20):
+                    with self.subTest(first=first, uses=uses, fails=fails, at=at):
+                        said = []
+                        with self.another_program(*first) as run:
+                            code, text, reached = self.restore_used(
+                                at, lambda run=run, uses=uses, said=said: said.extend(map(run, uses)),
+                                fails)
+                        late = [99] if uses[0] == insert and said[:1] == ["ok"] else []
+                        if fails or uses != [empty]:       # else it copied row 1 to the ledger in time
+                            self.assertEqual(code, 2 if fails or late else 0, text)
+                        self.assertNotIn("could not be undone", text)
+                        self.assert_rows([1, *late] if code else [])
+                        codes.add((code, *late))
+                    if not reached:
+                        break
+                self.assertFalse(reached)
+                if uses[0] == insert:
+                    self.assertEqual(codes, {(2, 99), (2,) if fails else (0,)})
+
+    def test_a_transaction_open_across_the_restore_stops_it(self):
+        """#3869: its commit was reported afterwards, and in no file."""
+        backup.create(self.archive)
+        for mode in ("WAL", "DELETE"):
+            with self.subTest(mode=mode), self.another_program(
+                    f"PRAGMA journal_mode={mode}", "BEGIN IMMEDIATE",
+                    "INSERT INTO late VALUES (99)") as run:
+                code, text = self.restore()
+                self.assertEqual((code, run("COMMIT")), (2, "ok"), text)
+                self.assertIn(f"{self.db} was written while the restore ran", text)
+            self.assert_rows([1, 99])
 
     def test_a_ledger_that_was_blanked_is_put_back_whole(self):
         backup.create(self.archive)
@@ -619,11 +725,12 @@ class WrittenMeanwhile(Fixture):
         real, opened = Path.open, []
 
         def full(path, mode="r", *a, **kw):
+            file = real(path, mode, *a, **kw)
             if mode == "r+b":
                 opened.append(path)
-                if opened.count(path) > 1:
-                    raise OSError(errno.ENOSPC, "No space left on device")
-            return real(path, mode, *a, **kw)
+                file = mock.Mock(wraps=file)
+                file.write.side_effect = [mock.DEFAULT, OSError(errno.ENOSPC, "No space left on device")]
+            return file
         with mock.patch.object(Path, "open", full), tb.swap_fails_once(self.db, []):
             code, text = self.restore()
         self.assertEqual((code, runtime.read_text()), (2, "LIVE"), text)
