@@ -1,24 +1,22 @@
 {
-  "version": "v0.8.1",
-  "headline": "Your tokens, kept by Hermes.",
-  "since": "v0.8.0",
-  "released": "2026-12-28",
-  "url": "https://github.com/coe0718/diaktoros/releases/tag/v0.8.1",
-  "notes_url": "https://github.com/coe0718/diaktoros/releases/tag/v0.8.1",
+  "version": "v0.8.2",
+  "headline": "What couldn't wait.",
+  "since": "v0.8.1",
+  "released": "2026-12-30",
+  "url": "https://github.com/coe0718/diaktoros/releases/tag/v0.8.2",
+  "notes_url": "https://github.com/coe0718/diaktoros/releases/tag/v0.8.2",
   "cards": 4,
   "counts": {
-    "breaking": 1,
-    "feature": 1,
-    "fix": 1,
-    "docs": 2,
-    "internal": 1
+    "feature": 7,
+    "fix": 41,
+    "internal": 2
   },
   "highlights": [
     {
-      "number": 3520,
-      "url": "https://github.com/coe0718/diaktoros/pull/3520",
-      "title": "Hermes keeps your GitHub tokens.",
-      "note": "A token you type into the setup wizard is kept with Hermes's other secrets, once you agree, and no agent the plugin runs can read it. The new hermes dk token command lists, saves and removes them. Token files you made keep working.",
+      "number": 3802,
+      "url": "https://github.com/coe0718/diaktoros/pull/3802",
+      "title": "Restore keeps a copy of what it replaces.",
+      "note": "The backup a restore takes first now holds every file it overwrites, so you can undo it. If it can't keep a copy of a file, it stops before writing and names the file.",
       "by": {
         "login": "coe0718",
         "who": "maintainer",
@@ -26,10 +24,10 @@
       }
     },
     {
-      "number": 3516,
-      "url": "https://github.com/coe0718/diaktoros/pull/3516",
-      "title": "Room for Hermes to grow.",
-      "note": "Each turn runs on its own copy of Hermes, and Hermes was close to outgrowing the limit on that copy. The limit is now about five times higher, and doctor warns you long before you reach it.",
+      "number": 3801,
+      "url": "https://github.com/coe0718/diaktoros/pull/3801",
+      "title": "A turn can only ask its model to answer.",
+      "note": "Agents run with no network, but a model's provider has one. Requests are now cut down to what Hermes itself sends, so an agent can't ask the provider to search the web, run code or call another server.",
       "by": {
         "login": "coe0718",
         "who": "maintainer",
@@ -37,10 +35,10 @@
       }
     },
     {
-      "number": 3521,
-      "url": "https://github.com/coe0718/diaktoros/pull/3521",
-      "title": "What it does without asking.",
-      "note": "The README now lists what runs by default. That includes rerunning CI jobs that stopped before any test ran: whose token it uses, which jobs run again, and how to turn it off.",
+      "number": 3841,
+      "url": "https://github.com/coe0718/diaktoros/pull/3841",
+      "title": "Long answers arrive whole.",
+      "note": "A long streamed answer was cut off at 4 MB, below the length a turn is allowed. The agent then asked for all of it again. It now arrives whole, and its tokens are counted.",
       "by": {
         "login": "coe0718",
         "who": "maintainer",
@@ -51,7 +49,7 @@
       "number": 2916,
       "url": "https://github.com/coe0718/diaktoros/pull/2916",
       "title": "New here? Start with the guided setup.",
-      "note": "It came in v0.8.0, the release before this one. Run hermes dk start and answer a few questions. It checks your host, shows you one real review, then helps you install a loop, add a fixer and turn on webhooks.",
+      "note": "It came in v0.8.0. Run hermes dk start and answer a few questions. It checks your host, shows you one real review, then helps you install a loop, add a fixer and turn on webhooks.",
       "by": {
         "login": "coe0718",
         "who": "maintainer",
@@ -60,6 +58,66 @@
       "more": {
         "text": "Read the v0.8.0 notes",
         "url": "https://github.com/coe0718/diaktoros/releases/tag/v0.8.0"
+      }
+    },
+    {
+      "number": 3794,
+      "url": "https://github.com/coe0718/diaktoros/pull/3794",
+      "title": "A profile's provider settings now reach its turns",
+      "by": {
+        "login": "coe0718",
+        "who": "maintainer",
+        "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
+      }
+    },
+    {
+      "number": 3790,
+      "url": "https://github.com/coe0718/diaktoros/pull/3790",
+      "title": "Repositories with a capital letter in their name now work",
+      "by": {
+        "login": "coe0718",
+        "who": "maintainer",
+        "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
+      }
+    },
+    {
+      "number": 3793,
+      "url": "https://github.com/coe0718/diaktoros/pull/3793",
+      "title": "One bad loop file no longer stops your other loops",
+      "by": {
+        "login": "coe0718",
+        "who": "maintainer",
+        "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
+      }
+    },
+    {
+      "number": 3813,
+      "url": "https://github.com/coe0718/diaktoros/pull/3813",
+      "title": "A change request renewed after a dispute reaches the fixer",
+      "by": {
+        "login": "coe0718",
+        "who": "maintainer",
+        "why": "the author is a maintainer's account: the maintainer, or an agent working as them"
+      }
+    },
+    {
+      "number": 3832,
+      "url": "https://github.com/coe0718/diaktoros/pull/3832",
+      "title": "doctor names the watchdog script that exists",
+      "by": {
+        "login": "DBrotkatze",
+        "who": "outside",
+        "why": "the author is neither the loop's account nor a maintainer's"
+      }
+    },
+    {
+      "number": 3849,
+      "url": "https://github.com/coe0718/diaktoros/pull/3849",
+      "title": "One damaged cleanup record no longer hides the others",
+      "by": {
+        "login": "Beehtrix",
+        "who": "outside",
+        "why": "the author is neither the loop's account nor a maintainer's"
       }
     }
   ],

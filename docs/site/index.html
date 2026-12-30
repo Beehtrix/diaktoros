@@ -425,33 +425,34 @@ Nothing was posted to GitHub and nothing was installed.</pre>
       <!-- release:start: release.json, rendered by render-release.py; edit the file, not this -->
       <div class="section-head">
         <div>
-          <div class="section-index">05 / New in v0.8.1</div>
-          <h2 id="release-title">Your tokens, kept by Hermes.</h2>
+          <div class="section-index">05 / New in v0.8.2</div>
+          <h2 id="release-title">What couldn&#x27;t wait.</h2>
         </div>
-        <p class="section-intro">1 breaking change, 1 feature, 1 fix, 2 docs changes and 1 internal change. <a href="https://github.com/coe0718/diaktoros/releases/tag/v0.8.1" target="_blank" rel="noopener noreferrer">Read the v0.8.1 notes</a></p>
+        <p class="section-intro">7 features, 41 fixes and 2 internal changes. <a href="https://github.com/coe0718/diaktoros/releases/tag/v0.8.2" target="_blank" rel="noopener noreferrer">Read the v0.8.2 notes</a></p>
       </div>
       <div class="release-points" data-count="4">
         <article class="proof-point">
-          <h3>Hermes keeps your GitHub tokens.</h3>
-          <p>A token you type into the setup wizard is kept with Hermes&#x27;s other secrets, once you agree, and no agent the plugin runs can read it. The new hermes dk token command lists, saves and removes them. Token files you made keep working.</p>
-          <p><a href="https://github.com/coe0718/diaktoros/pull/3520" target="_blank" rel="noopener noreferrer">See #3520</a></p>
+          <h3>Restore keeps a copy of what it replaces.</h3>
+          <p>The backup a restore takes first now holds every file it overwrites, so you can undo it. If it can&#x27;t keep a copy of a file, it stops before writing and names the file.</p>
+          <p><a href="https://github.com/coe0718/diaktoros/pull/3802" target="_blank" rel="noopener noreferrer">See #3802</a></p>
         </article>
         <article class="proof-point">
-          <h3>Room for Hermes to grow.</h3>
-          <p>Each turn runs on its own copy of Hermes, and Hermes was close to outgrowing the limit on that copy. The limit is now about five times higher, and doctor warns you long before you reach it.</p>
-          <p><a href="https://github.com/coe0718/diaktoros/pull/3516" target="_blank" rel="noopener noreferrer">See #3516</a></p>
+          <h3>A turn can only ask its model to answer.</h3>
+          <p>Agents run with no network, but a model&#x27;s provider has one. Requests are now cut down to what Hermes itself sends, so an agent can&#x27;t ask the provider to search the web, run code or call another server.</p>
+          <p><a href="https://github.com/coe0718/diaktoros/pull/3801" target="_blank" rel="noopener noreferrer">See #3801</a></p>
         </article>
         <article class="proof-point">
-          <h3>What it does without asking.</h3>
-          <p>The README now lists what runs by default. That includes rerunning CI jobs that stopped before any test ran: whose token it uses, which jobs run again, and how to turn it off.</p>
-          <p><a href="https://github.com/coe0718/diaktoros/pull/3521" target="_blank" rel="noopener noreferrer">See #3521</a></p>
+          <h3>Long answers arrive whole.</h3>
+          <p>A long streamed answer was cut off at 4 MB, below the length a turn is allowed. The agent then asked for all of it again. It now arrives whole, and its tokens are counted.</p>
+          <p><a href="https://github.com/coe0718/diaktoros/pull/3841" target="_blank" rel="noopener noreferrer">See #3841</a></p>
         </article>
         <article class="proof-point">
           <h3>New here? Start with the guided setup.</h3>
-          <p>It came in v0.8.0, the release before this one. Run hermes dk start and answer a few questions. It checks your host, shows you one real review, then helps you install a loop, add a fixer and turn on webhooks.</p>
+          <p>It came in v0.8.0. Run hermes dk start and answer a few questions. It checks your host, shows you one real review, then helps you install a loop, add a fixer and turn on webhooks.</p>
           <p><a href="https://github.com/coe0718/diaktoros/pull/2916" target="_blank" rel="noopener noreferrer">See #2916</a> &middot; <a href="https://github.com/coe0718/diaktoros/releases/tag/v0.8.0" target="_blank" rel="noopener noreferrer">Read the v0.8.0 notes</a></p>
         </article>
       </div>
+      <p class="release-also">Also: <a href="https://github.com/coe0718/diaktoros/pull/3794" target="_blank" rel="noopener noreferrer">A profile&#x27;s provider settings now reach its turns</a>, <a href="https://github.com/coe0718/diaktoros/pull/3790" target="_blank" rel="noopener noreferrer">Repositories with a capital letter in their name now work</a>, <a href="https://github.com/coe0718/diaktoros/pull/3793" target="_blank" rel="noopener noreferrer">One bad loop file no longer stops your other loops</a>, <a href="https://github.com/coe0718/diaktoros/pull/3813" target="_blank" rel="noopener noreferrer">A change request renewed after a dispute reaches the fixer</a>, <a href="https://github.com/coe0718/diaktoros/pull/3832" target="_blank" rel="noopener noreferrer">doctor names the watchdog script that exists</a>, <a href="https://github.com/coe0718/diaktoros/pull/3849" target="_blank" rel="noopener noreferrer">One damaged cleanup record no longer hides the others</a></p>
       <!-- release:end -->
     </section>
 
