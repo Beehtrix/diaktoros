@@ -26,6 +26,9 @@ MAX_RECORD = 8192
 MAX_INVENTORY = 10000
 MAX_WORKSPACES = 128
 PREPARATION_STATES = ('registered', 'created', 'attached')
+# A cleanup sweep holds its pool for up to ``native_cleanup.SWEEP_SECONDS`` (45) while macOS keeps
+# an image busy. A turn that starts or ends meanwhile waits that long before it gives up.
+POOL_WAIT_SECONDS = 50
 
 
 class RecoveryError(RuntimeError):
@@ -87,7 +90,8 @@ def disposal_lease(root):
 
 class Record:
     """A pinned private directory and exclusive lease, never a PID authority."""
-    def __init__(self, root: Path, *, create=False):
+    def __init__(self, root: Path, *, create=False, wait=0):
+        """``wait``: seconds to keep trying a lease another process holds, before refusing."""
         self.root = Path(root)
         self.directory = self.lease = None
         try:
@@ -100,7 +104,14 @@ class Record:
             self.lease = os.open(LEASE, os.O_RDWR | os.O_NOFOLLOW | (os.O_CREAT if create else 0),
                                  0o600, dir_fd=self.directory)
             _private(os.fstat(self.lease))
-            fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for left in range(int(wait * 10), -1, -1):      # tries left, a tenth of a second apart
+                try:
+                    fcntl.flock(self.lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if not left:
+                        raise
+                    time.sleep(0.1)
         except BaseException:
             self.close()
             raise
@@ -183,7 +194,7 @@ class Record:
                 raise
         else:
             # Creation may leave a partial image before chmod/identity binding.
-            # Such a receipt is discovery evidence, never disposal authority.
+            # Such a receipt is discovery evidence, never disposal authority in the boot it names.
             if record['state'] == 'registered':
                 if not stat.S_ISREG(image.st_mode) or image.st_uid != os.getuid() or image.st_nlink != 1:
                     raise RecoveryError('invalid partial image; retain storage')
@@ -254,17 +265,20 @@ class Record:
         record = self.read()
         if record['state'] not in PREPARATION_STATES:
             raise RecoveryError('preparation completion cannot replace turn drain proof')
+        record.update(state='drained', preparation_completed_no_turn=True,
+                      image_identity=self._bind_image())
+        self.write(record)
+
+    def _bind_image(self):
+        """The identity of the image an ended creation left, None when it left none."""
         image = self.root / 'turn.dmg'
         try:
             identity = _identity(image.lstat())
         except FileNotFoundError:
-            identity = None
-        else:
-            # read() already validated a partial regular file before chmod.
-            image.chmod(0o600)
-        record.update(state='drained', preparation_completed_no_turn=True,
-                      image_identity=identity)
-        self.write(record)
+            return None
+        # read() already validated a partial regular file before chmod.
+        image.chmod(0o600)
+        return identity
 
     def cleanup_or_defer(self):
         try:
@@ -283,7 +297,7 @@ class Record:
 
     def _cleanup_bound(self):
         record = self.read()
-        if record['state'] in ('created', 'attached', 'armed', 'running') and record.get('boot_id'):
+        if record['state'] in (*PREPARATION_STATES, 'armed', 'running') and record.get('boot_id'):
             current_boot = boot_identity()
             if current_boot is not None and current_boot != record['boot_id']:
                 # A changed kernel boot proves old execution ended. It does not
@@ -295,8 +309,11 @@ class Record:
                 workspace.mount = self.root / 'mount'
                 if workspace._devices():
                     raise RecoveryError('image attached after boot change; retain storage')
-                if workspace.mount.stat().st_dev != self.root.stat().st_dev:
+                # read() lets only a 'registered' record have no mount directory or bound image yet.
+                if workspace.mount.exists() and workspace.mount.stat().st_dev != self.root.stat().st_dev:
                     raise RecoveryError('mount remains mounted after boot change; retain storage')
+                if record['state'] == 'registered':
+                    record['image_identity'] = self._bind_image()
                 record.update(state='disposed', recovery_boot_id=current_boot,
                               recovery_reason='verified kernel boot change')
                 self.write(record)

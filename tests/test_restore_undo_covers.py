@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import errno
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 import unittest
@@ -20,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
 from diaktoros import cli, config  # noqa: E402
-from diaktoros.state import backup, migrate  # noqa: E402
+from diaktoros.state import backup, migrate, restore_undo  # noqa: E402
 
 SAVED, LIVE = '{"owner/one#7": {"head": "abc"}}', '{"newer": true}'
 
@@ -33,8 +35,8 @@ class Fixture(tb.Base):
         self.queue = self.state / "queue.json"
         self.archive = self.root / "b.tar.gz"
 
-    def restore(self, archive=None, **kw) -> tuple[int, str]:
-        return self.run_cmd(cli.cmd_restore, file=str(archive or self.archive), dry_run=False,
+    def restore(self, archive=None, dry_run=False, **kw) -> tuple[int, str]:
+        return self.run_cmd(cli.cmd_restore, file=str(archive or self.archive), dry_run=dry_run,
                             force=True, **kw)
 
     def undo_archives(self) -> list[Path]:
@@ -46,7 +48,10 @@ class Fixture(tb.Base):
                 for p in sorted(top.rglob("*")) if p.is_file() and p.suffix != ".lock"}
 
     def assert_undoable(self, queue: Path) -> None:
-        """The restore goes ahead, and restoring the undo archive brings the replaced file back."""
+        """The restore goes ahead, as its dry run says (#3835), and restoring the undo archive brings
+        the replaced file back."""
+        code, text = self.restore(dry_run=True)
+        self.assertEqual((code, self.undo_archives()), (0, []), text)
         code, text = self.restore()
         self.assertEqual(code, 0, text)
         self.assertEqual(queue.read_text(), SAVED)
@@ -58,11 +63,12 @@ class Fixture(tb.Base):
 
     def assert_refused_untouched(self, named: Path, **kw) -> None:
         before = self.install()
-        code, text = self.restore(**kw)
-        self.assertEqual(code, 2, text)
-        self.assertIn("it would not hold 1 file(s) the restore overwrites", text)
-        self.assertIn(f"move them aside: {named})", text)
-        self.assertIn("nothing was written", text)
+        for dry_run in (True, False):              # the preview refuses what the restore does (#3835)
+            code, text = self.restore(dry_run=dry_run, **kw)
+            self.assertEqual(code, 2, text)
+            self.assertIn("it would not hold 1 file(s) the restore overwrites", text)
+            self.assertIn(f"move them aside: {named}{'' if dry_run else ')'}", text)
+            self.assertIn("nothing was written", text)
         self.assertEqual(self.install(), before)
         self.assertEqual(self.undo_archives(), [])
         self.assertIsNone(migrate.migrating())
@@ -330,14 +336,21 @@ class WrittenMeanwhile(Fixture):
                 (self.home / aside).unlink()
 
     def fail_after(self, target: Path, write) -> tuple[int, str]:
-        """Restore, failing at the queue, with ``write`` run once ``target`` has been put in."""
-        real, done = os.link, []
+        """Restore, with ``write`` run once ``target`` has been put in, and failing at the next
+        look at what was set aside."""
+        real, look, done = os.link, restore_undo.require_untouched, []
 
         def link(src, dst, *a, **kw):
             real(src, dst, *a, **kw)
             if Path(dst) == target and not done:
                 done.append(write())
-        with mock.patch.object(os, "link", link), tb.swap_fails_once(self.queue, []):
+
+        def untouched(*a):
+            if done:
+                raise OSError(28, "No space left on device")
+            return look(*a)
+        with mock.patch.object(os, "link", link), \
+                mock.patch.object(restore_undo, "require_untouched", untouched):
             result = self.restore()
         self.assertEqual(len(done), 1)
         return result
@@ -515,14 +528,14 @@ class WrittenMeanwhile(Fixture):
             for write, named in ((row, f"{self.db}-wal"), (line, self.queue)):
                 with self.subTest(named):
                     migrate.marker_path().unlink(missing_ok=True)
-                    real, done = os.link, []
+                    real, done = restore_undo.require_untouched, []
 
-                    def link(src, dst, *a, real=real, done=done, write=write, **kw):
-                        if Path(dst) == self.db and not done:
+                    def look(*a, real=real, done=done, write=write):
+                        if not done:
                             self.assertFalse(self.db.exists())
                             done.append(write())
-                        return real(src, dst, *a, **kw)
-                    with mock.patch.object(os, "link", link):
+                        return real(*a)
+                    with mock.patch.object(restore_undo, "require_untouched", look):
                         code, text = self.restore()
                     self.assertEqual((len(done), code), (1, 2), text)
                     self.assertIn(f"{named} was written while the restore ran", text)
@@ -530,6 +543,87 @@ class WrittenMeanwhile(Fixture):
             self.assertTrue(self.queue.read_text().endswith("LATE"))
         with contextlib.closing(sqlite3.connect(self.db)) as con:
             self.assertEqual(con.execute("SELECT count(*) FROM late").fetchone(), (1,))
+
+    def test_a_connection_from_before_the_restore_cannot_write_after_it(self):
+        """#3833: it reported a commit, which was lost or put old pages over the restored rows.
+        ``late`` writes once the restore is done, ``waiting`` as the restored ledger goes in."""
+        program = (
+            "import sqlite3, sys\ncon = sqlite3.connect(sys.argv[1])\n"
+            "if sys.argv[2] == 'used':\n    con.execute('SELECT * FROM rows').fetchall()\n"
+            "print(1, flush=True)\ninput()\ntry:\n"
+            "    con.execute('INSERT INTO rows VALUES (99)')\n    con.commit()\n"
+            "    print('committed')\nexcept sqlite3.Error as exc:\n    print(exc)\n"
+            "finally:\n    con.close()\n")
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("CREATE TABLE rows (x)")
+            con.executemany("INSERT INTO rows VALUES (?)", [(n,) for n in range(5000)])
+            con.commit()
+        backup.create(self.archive)
+        for use in ("unused", "used", "used, with rows in the -wal"):
+            for when in ("late", "waiting"):
+                with self.subTest(use=use, when=when), subprocess.Popen(
+                        [sys.executable, "-c", program, str(self.db), use.partition(",")[0]],
+                        text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as other:
+                    migrate.marker_path().unlink(missing_ok=True)
+                    other.stdout.readline()
+                    if "-wal" in use:
+                        with contextlib.closing(sqlite3.connect(self.db)) as con:
+                            con.execute("DELETE FROM rows")
+                            con.commit()
+                    real, said = os.link, []
+
+                    def link(src, dst, *a, real=real, said=said, other=other, when=when, **kw):
+                        real(src, dst, *a, **kw)
+                        if when == "waiting" and Path(dst) == self.db:
+                            said.append(other.communicate("\n")[0])
+                    with mock.patch.object(os, "link", link):
+                        code, text = self.restore()
+                    said = said or [other.communicate("\n")[0]]
+                    self.assertEqual(code, 0, text)
+                    self.assertIn("file is not a database", said[0])
+                    with contextlib.closing(sqlite3.connect(self.db)) as con:
+                        self.assertEqual(con.execute("SELECT count(*), max(x) FROM rows").fetchone(),
+                                         (5000, 4999))
+                        self.assertEqual(con.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+
+    def test_a_ledger_that_was_blanked_is_put_back_whole(self):
+        backup.create(self.archive)
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("CREATE TABLE late (x)")
+            con.commit()
+            before = [Path(f"{self.db}{end}").read_bytes() for end in ("", "-wal", "-shm")]
+            with tb.swap_fails_once(self.db, []):
+                code, text = self.restore()
+            self.assertEqual(code, 2, text)
+            self.assertEqual(before[:2], [Path(f"{self.db}{end}").read_bytes()
+                                          for end in ("", "-wal")])
+            con.execute("INSERT INTO late VALUES (1)")
+            con.commit()
+        self.assertEqual(self.litter(), [])
+
+    def test_a_ledger_whose_header_cannot_be_written_back_is_named_and_the_rest_put_back(self):
+        backup.create(self.archive)
+        runtime = self.home / "diaktoros-runtime.json"
+        runtime.write_text("LIVE")
+        real, opened = Path.open, []
+
+        def full(path, mode="r", *a, **kw):
+            if mode == "r+b":
+                opened.append(path)
+                if opened.count(path) > 1:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+            return real(path, mode, *a, **kw)
+        with mock.patch.object(Path, "open", full), tb.swap_fails_once(self.db, []):
+            code, text = self.restore()
+        self.assertEqual((code, runtime.read_text()), (2, "LIVE"), text)
+        self.assertIn(f"could not be undone for: {self.db} (", text)
+        self.assertIn("No space left on device; its header is blank now, and the newest pre-restore "
+                      f"backup in {backup.backups_dir()} holds its rows; the original is at "
+                      f"{opened[0]})", text)
+        self.assertEqual(len(self.undo_archives()), 1)
+        self.assertTrue(opened[0].exists())
 
     def test_a_ledger_in_use_and_not_written_is_restored_and_undone(self):
         """Its ``-wal`` alone does not refuse the restore: the undo backup holds those rows. Nor
@@ -616,6 +710,49 @@ class ListedTwice(Fixture):
                     for undo in self.undo_archives():
                         undo.unlink()
                     other.unlink(missing_ok=True)
+
+    def test_an_undo_in_the_state_directory_itself_leaves_the_install_as_paused_as_it_was(self):
+        """#3834: the undo archive holds the marker of the restore it was taken in, and putting it
+        back left the install paused. A pause that a migration left is kept."""
+        self.config.write_text(json.dumps({**json.loads(self.config.read_text()),
+                                           "state_dir": str(self.home / "state")}))
+        backup.create(self.archive)
+        left = {"pid": 1, "started": 1.0}
+        for interrupted in (None, left):
+            with self.subTest(interrupted=interrupted):
+                self.queue.write_text(LIVE)
+                if interrupted:
+                    migrate.marker_path().write_text(json.dumps(interrupted))
+                self.assertEqual(self.restore()[0], 0)
+                self.assertIsNone(migrate.migrating())
+                [undo] = self.undo_archives()
+                self.assertIn(str(migrate.marker_path()),
+                              [entry["path"] for entry in backup.read_manifest(undo)["files"]])
+                code, text = self.restore(undo)
+                self.assertEqual(self.queue.read_text(), LIVE)
+                self.assertEqual(code, 1 if interrupted else 0, text)
+                self.assertEqual("NOT FINISHED" in text, bool(interrupted))
+                paused = migrate.migrating()
+                self.assertEqual(paused and {key: paused[key] for key in left}, interrupted)
+                for path in (migrate.marker_path(), *self.undo_archives()):
+                    path.unlink(missing_ok=True)
+
+    def test_a_marker_an_archive_kept_does_not_refuse_the_restore_over_another_pause(self):
+        """Review of #3852: ``migrating.left`` is in an archive taken over an interrupted
+        migration, and this restore makes that name itself when it finds another one."""
+        now = self.config.read_text()
+        self.config.write_text(json.dumps({**json.loads(now), "state_dir": str(self.home / "state")}))
+        migrate.marker_path().write_text(json.dumps({"pid": 1, "started": 1.0}))
+        with migrate.hold() as left:
+            backup.create(self.archive, held=True, half_moved=left)
+        self.assertIn(str(migrate._kept_path()),
+                      [entry["path"] for entry in backup.read_manifest(self.archive)["files"]])
+        self.config.write_text(now)
+        self.queue.write_text(LIVE)
+        migrate.marker_path().write_text(json.dumps({"pid": 2, "started": 2.0}))
+        code, text = self.restore()
+        self.assertEqual((code, self.queue.read_text()), (1, SAVED), text)
+        self.assertEqual(migrate.migrating()["pid"], 1)
 
 
 if __name__ == "__main__":

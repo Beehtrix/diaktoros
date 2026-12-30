@@ -54,7 +54,7 @@ class DirectSDKBackend:
         self.closed = False
 
     def post(self, body, headers):
-        from .inference_proxy import ProxyError, MAX_REQUEST
+        from .inference_proxy import ProxyError, MAX_REQUEST, byte_limit
         try:
             payload = json.loads(body)
             validate_payload(payload)
@@ -74,6 +74,7 @@ class DirectSDKBackend:
         if not env['TMPDIR']:
             own_tmp = env['TMPDIR'] = self._private_tmp()
         env = util.leak_guard_env(env, pythonpath=False)
+        kind = 'text/event-stream' if payload.get('stream') else 'application/json'
         reply = None
         request = None
         try:
@@ -87,14 +88,14 @@ class DirectSDKBackend:
                 str(Path(__file__).with_name('directsdk_child.py')), self.source, str(self.plugin)],
                     stdin=request, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     cwd=str(self.home), env=env, start_new_session=True)
-                reply = ProcessReply(process, self, own_tmp)
+                reply = ProcessReply(process, self, own_tmp, byte_limit(200, kind))
                 self.active.add(reply)
         finally:
             if reply is None and own_tmp:
                 shutil.rmtree(own_tmp, ignore_errors=True)
             if request is not None:
                 request.close()
-        return 200, 'text/event-stream' if payload.get('stream') else 'application/json', reply
+        return 200, kind, reply
 
     def _private_tmp(self):
         """A fresh 0700 temp directory under the Hermes home for one launch. Never inside the
@@ -137,12 +138,13 @@ def validate_payload(payload):
 
 
 class ProcessReply:
-    def __init__(self, process, backend, tmpdir=None):
+    def __init__(self, process, backend, tmpdir, limit):
         self.process = process
         self.backend = backend
         self.tmpdir = tmpdir
         self.deadline = time.monotonic() + TIMEOUT
         self.total = 0
+        self.limit = limit
         self.closed = False
         self.peer = None
         self.selector = selectors.DefaultSelector()
@@ -156,7 +158,7 @@ class ProcessReply:
         return self
 
     def __next__(self):
-        from .inference_proxy import MAX_RESPONSE, ProxyError
+        from .inference_proxy import ProxyError
         while not self.closed:
             # Python's positive socket timeout polls before recv even with MSG_DONTWAIT.
             # An idle, connected client must not consume CLIENT_TIMEOUT then fail inference.
@@ -180,7 +182,7 @@ class ProcessReply:
                     raise ProxyError('DirectSDK host process failed')
                 raise StopIteration
             self.total += len(chunk)
-            if self.total > MAX_RESPONSE:
+            if self.total > self.limit:
                 self.close()
                 raise ProxyError('DirectSDK response too large')
             return chunk

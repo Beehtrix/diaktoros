@@ -39,13 +39,40 @@ def put_new(staged: pathlib.Path, target: pathlib.Path) -> None:
         raise written_meanwhile(target) from None
 
 
-def require_untouched(undo: list, staged: list, found: dict | None) -> None:
-    """Raise unless each file that was set aside is still as ``found``: a program that had it open
-    can write to it there. The rollback then puts it back, with what was written."""
+def require_untouched(undo: list, staged: list, found: dict | None, blanked=()) -> None:
+    """Raise unless each file that was set aside is still as ``found``, but for the ``blanked``: a
+    program that had it open can write to it there. The rollback then puts it back, with what was
+    written."""
     targets = {target for _, target, _ in staged}
     for path, aside in undo:
-        if aside and path in (found or ()):
+        if aside and aside not in blanked and path in (found or ()):
             require_same(path, aside, found, wal=path not in targets)
+
+
+def blank_ledger(asides: list, blanked: dict) -> None:
+    """Blank the headers of a ledger that was set aside, and of its sidecars: SQLite then refuses
+    every connection from before the restore ("file is not a database"). One could otherwise commit
+    to the deleted ledger, or write its old pages into the restored one, whose ``-wal`` it finds by
+    name (#3833). ``blanked`` keeps the bytes, for ``roll_back``."""
+    for aside in filter(None, asides):
+        with contextlib.suppress(PermissionError), aside.open("r+b") as file:
+            blanked[aside] = file.read(136)        # the longest of them, the ``-shm``'s
+            file.seek(0)
+            file.write(bytes(len(blanked[aside])))
+
+
+def _unblank(asides: list, blanked: dict) -> str:
+    """Write back what ``blank_ledger`` kept, or say why that failed: a ledger whose header is
+    still blank is not put back."""
+    try:
+        for aside in filter(blanked.get, asides):
+            with aside.open("r+b") as file:
+                file.write(blanked[aside])
+    except OSError as exc:
+        from . import backup  # noqa: PLC0415 - it imports this module
+        return (f"{exc}; its header is blank now, and the newest pre-restore backup in "
+                f"{backup.backups_dir()} holds its rows")
+    return ""
 
 
 def _take_out(tmp: pathlib.Path, target: pathlib.Path, made: tuple | None,
@@ -72,7 +99,8 @@ def _take_out(tmp: pathlib.Path, target: pathlib.Path, made: tuple | None,
 
 
 def roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]],
-              staged: list[tuple[pathlib.Path, pathlib.Path, bool]], made: dict) -> list[str]:
+              staged: list[tuple[pathlib.Path, pathlib.Path, bool]], made: dict,
+              blanked: dict | None = None) -> list[str]:
     """Undo ``backup._swap_in``'s journal, newest target first: each displaced file goes back,
     each target that did not exist before is removed. A target another program made, or wrote
     since it was put in place (``made``: each staged file's ``as_found`` before that), stays, and
@@ -87,8 +115,9 @@ def roll_back(undo: list[tuple[pathlib.Path, pathlib.Path | None]],
     for entry, moved in reversed([group for group in groups if group[1]]):
         tmp, target, _ = entry
         sides = [str(path)[len(str(target)):] for path, _ in moved[1:]]
+        why = _unblank([aside for _, aside in moved], blanked or {})
         try:
-            why = "" if _take_out(tmp, target, made[tmp], sides) else FOREIGN
+            why = why or ("" if _take_out(tmp, target, made[tmp], sides) else FOREIGN)
         except OSError as exc:
             staged.remove(entry)
             kept = [f"{tmp}{suffix}" for suffix in ("", *sides) if os.path.lexists(f"{tmp}{suffix}")]
