@@ -414,7 +414,7 @@ def _identity(loop: dict, st, number: int, head: str, base: bool) -> str:
     are skipped, so retention cannot make an unchanged attribution new (F2). An unreadable
     ledger: the plain name, as before."""
     import time
-    from . import observer, state
+    from . import observer
     want = BASE_IDENTITY if base else "ci_failed"
     prefix = observer.key_for(loop, number, head, "ci_failed", "-")[:-1]
     try:
@@ -424,10 +424,8 @@ def _identity(loop: dict, st, number: int, head: str, base: bool) -> str:
         return want
     now, seen = time.time(), []
     for key, entry in entries.items():
-        at = state.mark_at(entry)
-        if (key.startswith(prefix) and isinstance(entry, dict) and not (
-                entry.get("status") in ("delivered", "failed")
-                and (at is None or now - at > observer.RETENTION_S))):
+        if (key.startswith(prefix) and isinstance(entry, dict)
+                and not observer.expired(entry, now)):
             seen.append(key[len(prefix):])
     if not seen:
         return want

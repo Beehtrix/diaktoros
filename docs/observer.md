@@ -176,6 +176,17 @@ replayed. Legacy failure receipts without proof of pre-POST failure become uncer
 These failures never consume a review seat or block PR admission, but may prevent an
 unsafe observer destination rebind.
 
+Delivered notices, and failed single notices, are forgotten 30 days after their last outcome. A
+`failed` digest is kept past that, because its members wait on it: the next sweep resends it with
+its original id or makes it `uncertain`, however long the watchdog was stopped or the feed muted
+(#3549). A `digesting` member whose digest an older version already forgot becomes `uncertain` on
+the next sweep, to settle by its own key; it is not resent on its own. If any digest's batch cannot
+be read, no member is judged this way and the log says so; that digest, even a delivered one, is
+kept while any member is `digesting`, because the member may be its own. Nothing
+settles such a member by command: it stays `digesting` until a person repairs or removes the damaged
+record in the ledger. Both need a running watchdog and a
+configured, unmuted feed: until then the entries stay as they are.
+
 `status` aggregates delivered and owed records rather than proving end-user visibility.
 Inspect receipts for the exact error and batch membership when diagnosing a notice.
 An `uncertain` notice is never re-sent on its own. After checking the chat by hand, settle it:
@@ -228,7 +239,8 @@ they matter (changes vs approve; a `fixing` notice that was held reads `fix held
 ```
 
 Batch claims precede POST; uncertain batches
-keep members attached rather than emitting duplicates separately.
+keep members attached rather than emitting duplicates separately. That holds for a resent digest
+too: its members become `uncertain` with it, and later events go out in a new digest (#3548).
 
 ## Weekly report
 
