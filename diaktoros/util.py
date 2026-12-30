@@ -111,11 +111,14 @@ def write_all(fd: int, data: bytes | memoryview, failure: str = "short write") -
         view = view[written:]
 
 
-def atomic_write(path, data: str | bytes, *, mode: int = 0o600, before_replace=None) -> None:
+def atomic_write(path, data: str | bytes, *, mode: int = 0o600, permit=None,
+                 before_replace=None) -> None:
     """Publish ``data`` to ``path`` whole or not at all, and durably before returning: a temp file
     beside it (``mode`` from creation, never wider), fsync, ``before_replace()`` (a last check,
     which may raise to publish nothing), ``os.replace``, then fsync of the directory, so the new
-    name survives a crash. The temp file never outlives a failure. The one home of the rule."""
+    name survives a crash. The temp file never outlives a failure. The one home of the rule.
+    ``permit(fd)``, when given, sets the permissions in place of ``mode``: it gets the temp file
+    empty and with no access but its owner's, before any data is in it."""
     import tempfile
     path = Path(path)
     view = data.encode() if isinstance(data, str) else data
@@ -123,7 +126,10 @@ def atomic_write(path, data: str | bytes, *, mode: int = 0o600, before_replace=N
     try:
         try:
             hold_temp(fd)         # held until the rename: a backup sees a live writer's temp
-            os.fchmod(fd, mode)
+            if permit is None:
+                os.fchmod(fd, mode)
+            else:
+                permit(fd)
             write_all(fd, view, f"short write to {path}")
             os.fsync(fd)
             if before_replace is not None:

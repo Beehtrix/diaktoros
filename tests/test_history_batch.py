@@ -11,6 +11,7 @@ import json
 import os
 import resource
 import stat
+import struct
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -316,6 +317,117 @@ class Batch(fg.Base):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
                 self.assertEqual(os.umask(umask), umask)            # read, not changed
                 self.assertEqual(list(self.out.iterdir()), [path])
+
+    def set_acl(self, path, kind, user, named, group, mask, other):
+        """Set a POSIX ACL on ``path``, ``named`` being the access of a user it names: us, as a
+        user namespace may map no other."""
+        none = 0xFFFFFFFF
+        rows = ((1, user, none), (2, named, os.getuid()), (4, group, none),
+                (16, mask, none), (32, other, none))
+        value = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *row) for row in rows)
+        try:
+            os.setxattr(path, f"system.posix_acl_{kind}", value)
+        except OSError as exc:
+            if exc.errno != errno.ENOTSUP:
+                raise
+            self.skipTest("no POSIX ACLs on this filesystem")
+
+    def access(self, path):
+        """``path``'s permission bits and its ACL, None when it has none."""
+        try:
+            acl = os.getxattr(path, "system.posix_acl_access")
+        except OSError as exc:
+            self.assertEqual(exc.errno, errno.ENODATA)
+            acl = None
+        return oct(stat.S_IMODE(path.stat().st_mode)), acl
+
+    def export_watching_the_temp(self):
+        """Export PR 7; return its access as the first data is written and once published."""
+        seen, real = [], util.write_all
+
+        def write_all(fd, data, *failure):
+            link = Path(f"/proc/self/fd/{fd}")
+            if os.readlink(link).startswith(f"{self.out.resolve()}/"):
+                seen.append(self.access(link))
+            return real(fd, data, *failure)
+
+        with mock.patch.object(util, "write_all", write_all):
+            rc, out = self.run_cli("--since", SINCE, "--out", str(self.out), "--format", "json")
+        self.assertEqual(rc, 0, out)
+        path = self.out / "pr-7.json"
+        self.assertEqual(json.loads(path.read_text())["pr"], 7)
+        self.assertEqual(list(self.out.iterdir()), [path])
+        self.assertEqual(len(seen), 1)
+        return seen[0], self.access(path)
+
+    @unittest.skipUnless(sys.platform == "linux", "POSIX ACLs are read as Linux xattrs")
+    def test_a_new_file_gets_the_directorys_default_acl_and_no_more(self):
+        """#3902 review, F1: the default ACL, not the umask, says who may read a new file."""
+        self.cycle()
+        self.addCleanup(os.umask, os.umask(0o022))
+        self.out.mkdir()
+        for acl in ((7, 4, 0, 0, 0), (7, 4, 0, 4, 0), (7, 6, 5, 7, 4)):
+            with self.subTest(acl=acl):
+                self.set_acl(self.out, "default", *acl)
+                (self.out / "pr-7.json").unlink(missing_ok=True)
+                plain = self.out / "plain"
+                plain.write_text("as open makes it")
+                expected = self.access(plain)
+                plain.unlink()
+                self.assertEqual(self.export_watching_the_temp(), (expected, expected))
+
+    @unittest.skipUnless(sys.platform == "linux", "POSIX ACLs are read as Linux xattrs")
+    def test_a_replaced_file_keeps_its_acl_and_takes_none_from_the_directory(self):
+        """#3902 review: neither the owning group nor a user the directory names gains access."""
+        self.cycle()
+        self.out.mkdir()
+        path = self.out / "pr-7.json"
+        for own in (None, (6, 4, 0, 4, 0)):
+            with self.subTest(own=own):
+                self.set_acl(self.out, "default", 7, 7, 7, 7, 4)
+                path.unlink(missing_ok=True)
+                old = self.root / "old"             # made outside DIR, so with no ACL of its own
+                old.write_text("old")
+                old.chmod(0o640)
+                if own:
+                    self.set_acl(old, "access", *own)
+                old.rename(path)
+                expected = self.access(path)
+                self.assertEqual(expected[1] is None, own is None)
+                self.assertEqual(self.export_watching_the_temp(), (expected, expected))
+
+    def test_a_replaced_file_keeps_its_special_bits_as_a_direct_write_does(self):
+        """#3902 review, F2: the sticky bit stays; a set-ID bit goes where a write clears it."""
+        self.cycle()
+        self.out.mkdir()
+        path, plain = self.out / "pr-7.json", self.root / "plain"
+        for before in (0o1640, 0o2640, 0o4640, 0o6755, 0o7777):
+            with self.subTest(before=oct(before)):
+                for each in (path, plain):
+                    each.write_text("old")
+                    each.chmod(before)
+                plain.write_text("new")
+                rc, out = self.run_cli("--since", SINCE, "--out", str(self.out), "--format", "json")
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(oct(stat.S_IMODE(path.stat().st_mode)),
+                                 oct(stat.S_IMODE(plain.stat().st_mode)))
+
+    def test_a_set_id_bit_is_dropped_when_the_file_changes_hands(self):
+        """#3902 review, F2: kept, it would name the exporting user, not the old owner."""
+        self.out.mkdir()
+        path, temp, real = self.out / "pr-7.json", self.root / "temp", os.fstat
+        path.write_text("old")
+        path.chmod(0o7640)
+
+        def fstat(fd):
+            info = list(real(fd))
+            info[stat.ST_UID] += 1
+            info[stat.ST_GID] += 1
+            return os.stat_result(info)
+
+        with temp.open("w") as file, mock.patch.object(history_batch.os, "fstat", fstat):
+            history_batch._permit(path, file.fileno())
+        self.assertEqual(oct(stat.S_IMODE(temp.stat().st_mode)), oct(0o1640))
 
     def test_a_link_of_the_files_name_is_replaced_not_followed(self):
         """#3238: nothing outside DIR is written, and the target's mode is not taken."""

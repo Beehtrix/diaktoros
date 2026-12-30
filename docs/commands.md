@@ -2583,10 +2583,14 @@ failed:
   crash or power loss may still undo the rename. The listing says `could not write` here too. A
   filesystem that cannot sync a directory at all stops every export at its first file this way.
 
-A replaced file keeps its permission bits; a new one gets what your umask gives (`0644` with the
-usual `022`). The rename needs write permission on `DIR`, not on the old file, so a read-only
-`pr-N` file is replaced too, and a link of that name is replaced by a file, leaving what it pointed
-to alone.
+A replaced file keeps its permission bits and, on Linux, its POSIX ACL. Its owner and group become
+those of a new file in `DIR`. As with any write, the system may clear a set-user-ID or
+set-group-ID bit, and one that would name a different user or group is dropped. NFSv4 and macOS
+ACLs are not carried over. A new file gets what any new file in `DIR` gets: the directory's default
+ACL if it has one, else what your umask gives (`0644` with the usual `022`).
+
+The rename needs write permission on `DIR`, not on the old file, so a read-only `pr-N` file is
+replaced too, and a link of that name is replaced by a file, leaving what it pointed to alone.
 
 <!-- flags:history -->
 | flag | value | default | what it does |
