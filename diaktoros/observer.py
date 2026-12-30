@@ -334,16 +334,25 @@ def _save(path: pathlib.Path, data: dict) -> None:
         raise
 
 
+def expired(entry: dict, now: float) -> bool:
+    """Is ``entry`` finished and past ``RETENTION_S``, so the next pruning write forgets it?
+
+    A ``failed`` digest is never finished, whatever its age (#3549): its members wait on it, and
+    ``retry`` still has to resend it or make it ``uncertain``. Forgotten first, it would leave
+    them ``digesting`` with nothing to send or settle them by.
+    """
+    status = entry.get("status")
+    if status not in ("delivered", "failed") or (status == "failed" and entry.get("batch")):
+        return False
+    at = state.mark_at(entry)  # the one reading rule for ``at`` (#80)
+    # A finished entry whose age cannot be read is junk: drop it rather than raise.
+    return at is None or now - at > RETENTION_S
+
+
 def _prune(data: dict, now: float) -> None:
     for key, entry in list(data["entries"].items()):
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or expired(entry, now):
             data["entries"].pop(key, None)
-            continue
-        if entry.get("status") in ("delivered", "failed"):
-            at = state.mark_at(entry)  # the one reading rule for ``at`` (#80)
-            # A finished entry whose age cannot be read is junk: drop it rather than raise.
-            if at is None or now - at > RETENTION_S:
-                data["entries"].pop(key, None)
 
 
 def owed(st) -> dict:
@@ -732,6 +741,17 @@ def _quarantine(entries: dict, entry: dict, error: str) -> None:
             record["status"] = "uncertain"
 
 
+def _quarantine_orphans(entries: dict) -> None:
+    """Make each ``digesting`` member that no digest in the ledger lists ``uncertain`` (#3549).
+    An older version could forget the digest first. Whether the member was sent is unknown, so a
+    person settles it by its own key; it is never resent on its own."""
+    attached = {member for entry in entries.values() if isinstance(entry, dict)
+                for member in entry.get("batch") or []}
+    for key, entry in entries.items():
+        if isinstance(entry, dict) and entry.get("status") == "digesting" and key not in attached:
+            _quarantine(entries, entry, "its digest is gone from the ledger; settle it")
+
+
 def _never_posted(entry: dict) -> bool:
     """Does this ``pending`` claim prove its POST never began? Only when a sender that marks the
     POST wrote it (#1319) and it carries no mark (#1314)."""
@@ -1018,6 +1038,7 @@ def retry(loop: dict, st) -> int:
                     entry["status"] = "uncertain"
                     entry["error"] = "legacy failure has unknown POST outcome; reconcile manually"
             _prune(data, now)
+            _quarantine_orphans(data["entries"])
             pending = []
             for key, entry in data["entries"].items():
                 if not isinstance(entry, dict):
