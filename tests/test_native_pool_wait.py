@@ -1,6 +1,7 @@
 """A cleanup sweep that holds the pool delays a turn's start and end; it never fails them."""
 import _home_guard  # noqa: F401
 import contextlib
+import re
 import tempfile
 import threading
 import time
@@ -82,7 +83,9 @@ class PoolWait(unittest.TestCase):
                                                 stopped=ended.stopped, retry=ended.retry), 'succeeded')
 
     def test_a_turn_waits_longer_than_a_sweep_may_take(self):
-        self.assertGreater(native_recovery.POOL_WAIT_SECONDS, native_cleanup.SWEEP_SECONDS)
+        # A sweep worker whose parent died holds the pool until its own alarm, a little later.
+        [alarm] = re.findall(r'float\(sys\.argv\[4\]\) \+ (\d+)', native_cleanup._SWEEP_WORKER_CODE)
+        self.assertGreater(native_recovery.POOL_WAIT_SECONDS, native_cleanup.SWEEP_SECONDS + int(alarm))
 
     def test_a_lease_held_past_the_wait_still_refuses(self):
         with self.sweeping(1), self.assertRaises(BlockingIOError):
