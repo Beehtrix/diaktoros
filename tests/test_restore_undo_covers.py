@@ -858,6 +858,19 @@ class WrittenMeanwhile(Fixture):
         code, text = self.restore()
         self.assertEqual(code, 0, text)
 
+    def test_a_restore_refused_over_a_loop_file_says_that_it_can_be_moved_aside(self):
+        """#3885: with something to overwrite, and with nothing."""
+        backup.create(self.archive)
+        bad = config.config_dir() / "bad.json"
+        for wipe in (lambda: None, self.wipe):
+            wipe()
+            bad.write_text("{")
+            code, text = self.restore()
+            self.assertEqual(code, 2, text)
+            self.assertIn(f"cannot restore: {bad}: ", text)
+            self.assertIn("(fix this loop file, or move it aside, and run restore again); nothing "
+                          "was written", text)
+
 
 class ListedTwice(Fixture):
     """Review of #3802, F9: a backup lists a file once for each loop whose ``state_dir`` holds it,

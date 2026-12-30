@@ -662,8 +662,7 @@ def _pre_restore_snapshot(left: dict | None = None,
                              must_read=writes)
     except (backup.BackupError, OSError, sqlite3.Error, config.ConfigError) as exc:
         print(f"cannot restore: the backup of the live install before it failed ({exc}); "
-              "nothing was written — fix what it names (a loop file that does not load can be "
-              "moved aside) and run restore again")
+              "nothing was written — fix what it names and run restore again")
         return None
 
 
@@ -727,7 +726,11 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
     """``_restore``'s writes, in order, under the install lock its caller holds."""
     from ..state import backup, migrate, restore_checks, restore_settle
     with backup.nothing_written():                     # #2594 review: no live write yet
-        config.all_loops()                             # read again after the files (#3882)
+        try:
+            config.all_loops()                         # read again after the files (#3882)
+        except config.ConfigError as exc:
+            raise backup.NothingWritten(f"{exc} (fix this loop file, or move it aside, and run "
+                                        "restore again)") from exc
         found = restore_checks.found_now(manifest)     # before the backup reads them (#3535)
         snapshot = backup.existing(manifest) and _pre_restore_snapshot(
             left, frozenset(f["path"] for f in manifest["files"]))
