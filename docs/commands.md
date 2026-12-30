@@ -2149,12 +2149,12 @@ An archive is treated as outside input. `restore` refuses it (exit `2`, nothing 
   name it with `--allow-state-dir DIR`. **The directory comes from the archive**, not from this
   machine, so check it in the dry run before you allow it. Only the exact directory you name is
   written: naming a parent allows nothing;
+- a loop file in it does not load;
 - a route in it is not one of this plugin's gates, or names one of its scripts but carries
   fields the plugin would not write for it: a different `prompt`, `events`, `profile`,
   `host`, `deliver` or `deliver_extra`, delivery-only mode on a seat, or `enabled: false`. The
   entry is judged against the loop files being restored (the archive's, plus any live loop it
-  does not replace; an archived loop file that does not load still replaces the live one, and
-  claims nothing); a seat route's `deliver`/`deliver_extra` may also equal the live route's
+  does not replace); a seat route's `deliver`/`deliver_extra` may also equal the live route's
   own. The route's HMAC `secret` must equal the live route's (or, with no live route, the one in
   the loop's `route-intent.json`) when this install holds one, so an archive made before
   a secret rotation is refused; a restore onto a machine with neither has nothing to compare,

@@ -1155,8 +1155,9 @@ def relative_path_problem(value) -> str:
     return ""
 
 
-def normalize(raw: dict, source: pathlib.Path | None = None) -> dict:
-    """Fill defaults, expand paths, and refuse anything that would make a run ambiguous."""
+def normalize(raw: dict, source: pathlib.Path | None = None, *, isolated: bool = False) -> dict:
+    """Fill defaults, expand paths, and refuse anything that would make a run ambiguous.
+    ``isolated``: this host will have the isolated worker's runtime file when the loop is used."""
     from . import blocks, lists, loop_checks   # here, not module level (#676)
     if not isinstance(raw, dict):
         raise ConfigError(f"{source or 'config'}: expected a JSON object")
@@ -1179,20 +1180,22 @@ def normalize(raw: dict, source: pathlib.Path | None = None) -> dict:
     loop_checks._check_run_concurrency(loop, seats, where)
     loop["operator_agents"] = lists.check_operator_agents(loop.get("operator_agents"), loop, where)
     loop_checks._check_turn_limits(loop, seats, where)
-    loop_checks._check_isolation(loop, where)
+    if not isolated:
+        loop_checks._check_isolation(loop, where)
     loop["host"] = webhook_host(loop.get("host"))
     if not loop.get("state_dir"):
         loop["state_dir"] = str(default_state_dir(loop["id"]))
     return loop
 
 
-def load_file(path: pathlib.Path) -> dict:
+def load_file(path: pathlib.Path, data: bytes | None = None, *, isolated: bool = False) -> dict:
+    """The loop in ``path``, or the one that is there once it holds ``data`` (see ``normalize``)."""
     try:
-        raw = json.loads(path.read_text())
+        raw = json.loads(path.read_text() if data is None else data.decode())
     except Exception as exc:
         raise ConfigError(f"{path}: {exc}") from exc
     try:
-        return normalize(raw, path)
+        return normalize(raw, path, isolated=isolated)
     except ConfigError:
         raise
     except (TypeError, ValueError, OverflowError, AttributeError, KeyError) as exc:
