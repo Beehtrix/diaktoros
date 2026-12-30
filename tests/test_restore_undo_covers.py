@@ -589,37 +589,77 @@ class WrittenMeanwhile(Fixture):
 
     def test_a_commit_while_the_old_ledger_is_blanked_stops_the_restore(self):
         """#3838: it was reported, and in no file afterwards. ``at``: the header it comes before.
-        ``reset``: the commit starts the ``-wal`` over, so it does not grow, or was empty."""
+        ``reset``: the commit starts the ``-wal`` over, so it does not grow, or was empty.
+        ``then``: it is copied into the ledger at once, page 1 too (review of #3864, F1)."""
+        backup.create(self.archive)
+        cases = [(at, reset, then) for at in range(3) for reset in ("", "RESTART", "TRUNCATE")
+                 for then in ("", "PASSIVE", "TRUNCATE")
+                 if (reset, then) != ("TRUNCATE", "TRUNCATE")]      # #3870
+        for row, (at, reset, then) in enumerate(cases):
+            with self.subTest(at=at, reset=reset, then=then):
+                def write(con, row=row, then=then):
+                    con.execute(f"CREATE TABLE late{row} (x)")
+                    con.execute(f"INSERT INTO late{row} VALUES (?)", (row,))
+                    con.commit()
+                    if then:
+                        con.execute(f"PRAGMA wal_checkpoint({then})").fetchall()
+                self.assert_late_commit_kept(at, reset, write, f"SELECT x FROM late{row}", [(row,)])
+
+    def test_a_small_commit_while_the_old_ledger_is_blanked_stops_the_restore(self):
+        """Review of #3864, F2: it changed only the first bytes of a ``-wal`` it started over."""
         backup.create(self.archive)
         with contextlib.closing(sqlite3.connect(self.db)) as con:
             con.execute("PRAGMA journal_mode=WAL")
             con.execute("CREATE TABLE late (x)")
+            con.executemany("INSERT INTO late VALUES (?)", [(1,), (99,)])
             con.commit()
-            for row, (at, reset) in enumerate((at, reset) for at in range(3)
-                                                 for reset in ("", "RESTART", "TRUNCATE")):
-                with self.subTest(at=at, reset=reset):
-                    migrate.marker_path().unlink(missing_ok=True)
-                    con.execute("DELETE FROM late WHERE x < 0")
-                    con.commit()
-                    if reset:
-                        con.execute(f"PRAGMA wal_checkpoint({reset})").fetchall()
-                    real, opened = Path.open, []
 
-                    def late(path, mode="r", *a, real=real, opened=opened, at=at, row=row, **kw):
-                        if mode == "r+b":
-                            opened.append(path)
-                            if len(opened) == at + 1:
-                                con.execute("INSERT INTO late VALUES (?)", (row,))
-                                con.commit()
-                        return real(path, mode, *a, **kw)
-                    with mock.patch.object(Path, "open", late):
-                        code, text = self.restore()
-                    self.assertEqual(code, 2, text)
-                    self.assertIn(f"{self.db} was written while the restore ran", text)
-                    self.assertNotIn("could not be undone", text)
-                    with contextlib.closing(sqlite3.connect(self.db)) as new:
-                        self.assertEqual(new.execute("SELECT max(x) FROM late").fetchone(), (row,))
-                        self.assertEqual(new.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        def delete(con):
+            con.execute("DELETE FROM late WHERE x = 99")
+            con.commit()
+
+        def insert(con):
+            con.execute("INSERT INTO late VALUES (99)")
+            con.commit()
+        for at in range(3):
+            for last, write, rows in ((delete, insert, [(1,), (99,)]), (insert, delete, [(1,)])):
+                with self.subTest(at=at, rows=rows):
+                    self.assert_late_commit_kept(at, "RESTART", write, "SELECT x FROM late", rows,
+                                                 before=last)
+
+    def assert_late_commit_kept(self, at, reset, write, query, rows, before=None) -> None:
+        """``write`` commits as the header ``at`` is about to be blanked: the restore stops, and
+        the live ledger has the rows, also once every connection is closed."""
+        migrate.marker_path().unlink(missing_ok=True)
+        real, opened = Path.open, []
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("PRAGMA secure_delete=OFF")      # else a small commit is not small
+            if before:
+                con.execute("PRAGMA wal_checkpoint(RESTART)").fetchall()
+                before(con)
+            else:
+                con.execute("CREATE TABLE IF NOT EXISTS other (x)")
+                con.execute("INSERT INTO other VALUES (1)")
+                con.commit()
+            if reset:
+                con.execute(f"PRAGMA wal_checkpoint({reset})").fetchall()
+
+            def late(path, mode="r", *a, **kw):
+                if mode == "r+b":
+                    opened.append(path)
+                    if len(opened) == at + 1:
+                        write(con)
+                return real(path, mode, *a, **kw)
+            with mock.patch.object(Path, "open", late):
+                code, text = self.restore()
+            self.assertEqual(code, 2, text)
+            self.assertIn(f"{self.db} was written while the restore ran", text)
+            self.assertNotIn("could not be undone", text)
+            self.assertEqual(con.execute(query).fetchall(), rows)
+        with contextlib.closing(sqlite3.connect(self.db)) as new:
+            self.assertEqual(new.execute(query).fetchall(), rows)
+            self.assertEqual(new.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
         self.assertEqual(self.litter(), [])
 
     def test_a_ledger_that_was_blanked_is_put_back_whole(self):

@@ -14,7 +14,7 @@ from .restore_checks import as_found, require_same, written_meanwhile
 
 FOREIGN = "another program wrote it"
 
-BLANK = 136        # the longest header of a ledger's files, the ``-shm``'s
+BLANK = (100, 32, 136, 28)     # the headers of a ledger, its ``-wal``, ``-shm`` and ``-journal``
 
 
 def require_links(staged: list[tuple[pathlib.Path, pathlib.Path, bool]]) -> None:
@@ -60,12 +60,13 @@ def blank_ledger(undo: list, staged: list, found: dict | None, blanked: dict) ->
     asides = [aside for _, aside in undo[-4:]]
     was = asides[1].read_bytes() if asides[1] else None
     require_untouched(undo, staged, found)
-    for aside in filter(None, asides):
-        with contextlib.suppress(PermissionError), aside.open("r+b") as file:
-            blanked[aside] = file.read(BLANK)
-            file.seek(0)
-            file.write(bytes(len(blanked[aside])))
-    if was is not None and asides[1].read_bytes()[BLANK:] != was[BLANK:]:
+    for aside, size in zip(asides, BLANK, strict=True):
+        if aside:
+            with contextlib.suppress(PermissionError), aside.open("r+b") as file:
+                blanked[aside] = file.read(size)
+                file.seek(0)
+                file.write(bytes(len(blanked[aside])))
+    if was is not None and asides[1].read_bytes()[BLANK[1]:] != was[BLANK[1]:]:
         raise written_meanwhile(undo[-4][0])
 
 
@@ -75,8 +76,8 @@ def _unblank(asides: list, blanked: dict) -> str:
     try:
         for aside in filter(blanked.get, asides):
             with aside.open("r+b") as file:
-                if not any(file.read(BLANK)):      # a commit since has written its own
-                    file.seek(0)
+                if file.read(len(blanked[aside])) == bytes(len(blanked[aside])):
+                    file.seek(0)       # else a commit since has written its own, or emptied it
                     file.write(blanked[aside])
     except OSError as exc:
         from . import backup  # noqa: PLC0415 - it imports this module
