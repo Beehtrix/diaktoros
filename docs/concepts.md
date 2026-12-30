@@ -342,7 +342,8 @@ closing references in the body: `Fixes #N` (or `Closes`/`Resolves`), `Fixes owne
 `Fixes https://github.com/owner/repo/issues/N`, for this repository only; another repository's
 issue is never one. A reference in code (a code span, a fenced or indented block) or in an HTML
 comment does not count, as GitHub closes nothing for it (#3653); one in raw `<pre>` or `<code>`
-tags, or in a code block inside nested quotes (`> >`), still does. The same reading decides whether
+tags, or in code over several marked lines of a quote inside a quote (`> >`) or of a quote opened
+on a list marker's line (`- >`), still does. The same reading decides whether
 an open PR already fixes an issue handed to the fixer. When the query fails, or GitHub lists
 nothing (it lists only a PR into the default branch), the body alone decides. The fixer gate's cycle check (#754: a blocking finding
 that names an issue the PR closes goes to a ruling, not a fix round) counts the same issues: it

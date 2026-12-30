@@ -69,7 +69,9 @@ HTML = [(re.compile(start, re.I), end and re.compile(end, re.I)) for start, end 
 _SPAN = re.compile(r"\\[!-/:-@\[-`{-~]|`+|" + TAG.pattern.replace("-->|", "", 1))
 _COMMENT = re.compile("<!--")
 _HTML_LINE = "\x01"     # before a line of an HTML block, while ``shown`` reads
+_AFTER = "\x02"         # before a line of text that follows a quote's line, until ``shown`` reads it
 _QUOTE = re.compile(r"[ \t]*> ?")
+_QUOTES = re.compile(r"[ \t]*(?:> {0,3}(?=>))*> ?")       # the markers of a quote in a quote too
 
 
 def width(text: str) -> int:
@@ -341,12 +343,47 @@ def _spans(text: str, tokens=_SPAN) -> str:
 
 
 def _beside_quote(text: str) -> str:
-    """``_spans`` of a paragraph, but for a quote's line that opens it: ``shown`` reads a quote's
-    lines together, and the text that runs on after them by itself."""
-    if not _QUOTE.match(text):
-        return _spans(text)
-    quote, brk, rest = text.partition("\n")
-    return quote + brk + _spans(rest)
+    """``_spans`` of a paragraph. One that a quote's line opens is left unread, its other lines
+    marked ``_AFTER``: ``shown`` reads those with the quote or by themselves (``_quoted``)."""
+    return text.replace("\n", "\n" + _AFTER) if _QUOTE.match(text) else _spans(text)
+
+
+def _open_after(lines: list[str]) -> bool:
+    """Whether a paragraph is open after ``lines``, a quote's without their markers, whether or not
+    a fence or comment left open there is text. ``runs_on`` asks this of a review and refuses any
+    doubt (an inline tag, a deep line, unlike depths); here those would leave quoted code read."""
+    for blocks in (True, False):
+        paras: list[list[str]] = [[]]
+        unfenced([*lines, _AFTER], blocks, lambda text, paras=paras: paras.append(text.split("\n")) or text)
+        last = paras[-1]
+        if len(last) < 2 or last[-1] != _AFTER or not last[-2].strip(" \t-"):
+            return False
+        if len(last) > 2 and not last[-2].strip(" \t="):       # it underlines a heading
+            return False
+    return True
+
+
+def _quoted(lines: list[str]) -> list[str]:
+    """For each line: ``>`` if it is a block quote's, by its marker or as text that lazily goes on
+    the quote's open paragraph; ``_AFTER`` if it is text beside the quote; else empty. A line that
+    opens a block outside the quote, though ``unfenced`` left it as text, is beside it."""
+    kinds: list[str] = []
+    quote: list[str] = []                 # the quote's lines since its last lazy one
+    for line in lines:
+        text = line.removeprefix(_AFTER)
+        if text == line:
+            found = _QUOTES.match(line)
+            kinds.append(">" if found else "")
+            if found:
+                quote.append(line[found.end():])
+            else:
+                quote = []
+            continue
+        lazy = kinds[-1] == ">" and not item_of(text, indent(text), []) \
+            and not any(_opens(text, [text], indent(text), None)[:2]) and _open_after(quote)
+        kinds.append(">" if lazy else _AFTER)
+        quote = ["text"] if lazy else []           # whatever it holds, the paragraph is open
+    return kinds
 
 
 def _shown(lines: list[str], inline) -> list[str]:
@@ -364,14 +401,23 @@ def shown(text: str) -> str:
     and HTML comments, in a block quote too (#3653). ``RAW`` stands where each was, so the words
     on either side of it never join. For a reader that would rather count too much than miss
     text: a fence, span or comment that never closes is text (one in a list item ends with the
-    item), and so is what raw HTML holds, ``<pre>`` and ``<code>`` too, and a code block in a
-    quote inside a quote."""
-    lines = re.sub(f"[{RAW}{_HTML_LINE}]", "\ufffd", text).splitlines()
+    item), and so is what raw HTML holds, ``<pre>`` and ``<code>`` too, and code over several
+    marked lines of a quote inside a quote, or of one opened on a list marker's line."""
+    lines = _shown(re.sub(f"[{RAW}{_HTML_LINE}{_AFTER}]", "\ufffd", text).splitlines(), _beside_quote)
     out: list[str] = []
-    for quote, run in itertools.groupby(_shown(lines, _beside_quote),
-                                        lambda line: bool(_QUOTE.match(line))):
-        out += [">" + line for line in _shown([_QUOTE.sub("", line, count=1) for line in run],
-                                              _spans)] if quote else run
+    in_list = False                       # whether the last quote may sit in a list item
+    for kind_of, run in itertools.groupby(zip(_quoted(lines), lines, strict=True), lambda pair: pair[0]):
+        block = [line for _, line in run]
+        if kind_of == ">":
+            in_list = indent(block[0]) > 0
+            marks = ["" if line.startswith(_AFTER) else ">" for line in block]    # a lazy line has none
+            inner = [_QUOTE.sub("", line, count=1) if mark else line.removeprefix(_AFTER)
+                     for mark, line in zip(marks, block, strict=True)]
+            block = [mark + line for mark, line in zip(marks, _shown(inner, _spans), strict=True)]
+        elif kind_of:                     # in a list its indent says nothing: text, not code
+            block = [line.removeprefix(_AFTER) for line in block]
+            block = _spans("\n".join(block)).split("\n") if in_list else _shown(block, _spans)
+        out += block
     return "\n".join(out).replace(_HTML_LINE, "")
 
 
@@ -380,7 +426,7 @@ def runs_on(quote: list[str]) -> bool:
     (review of #3434): only when a paragraph is open there, so not after an empty line, a heading,
     a break, code, HTML, an empty item or a link's definition (#3443: one that starts its paragraph).
     A doubtful one is not (lines of unlike depth, a deep last line), so its reader counts the line."""
-    marks = [re.match(r"[ \t]*(?:> {0,3}(?=>))*> ?", line).group() for line in quote]
+    marks = [_QUOTES.match(line).group() for line in quote]
     if RAW in "".join(quote) or len({mark.count(">") for mark in marks}) > 1:
         return False
     inner = [line[len(mark):] for line, mark in zip(quote, marks, strict=True)]

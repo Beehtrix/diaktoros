@@ -265,6 +265,30 @@ class ClosingReferences(unittest.TestCase):
                 self.assertEqual(issue_facts.closing_references("acme/w", body), [])
                 self.assertEqual(self.closing(body + "\n\nCloses #5")[0], [5])
 
+    def test_3653_a_quotes_lazy_line_is_read_with_the_quote(self):
+        """Text after a quote's open paragraph is that paragraph's, with no ``>`` of its own."""
+        for body in ("> `Fixes\n#12`", "> `Fixes #12\ncontinued`", "> `a\nFixes #12`",
+                     "> `a\nb\nFixes #12`", "> `a\nb\n> Fixes #12`", "> `a\nb\n> c\nFixes #12`",
+                     "> a\n> `b\n    Fixes #12`", "> a\n>     `b\nFixes #12`", "> <b>x</b> `a\nFixes #12`",
+                     "> - `a\nFixes #12`", "> > `a\nFixes #12`", "> > `a\n> b\nFixes #12`",
+                     "- a\n  > `b\n  Fixes #12`", "> a <!-- b\nFixes #12 -->",
+                     "> ```\n> x\n> ```\n> `a\nFixes #12`", "> # a\n    Fixes #12",
+                     "> `a\n<b>\nFixes #12`"):
+            with self.subTest(body):
+                self.assertEqual(issue_facts.closing_references("acme/w", body), [])
+                self.assertEqual(self.closing(body + "\n\nCloses #5")[0], [5])
+
+    def test_3653_text_beside_a_quote_is_not_read_with_it(self):
+        """A lazy line's own text counts, and so does text after a quote with no paragraph open."""
+        for body in ("> Fixes\n#12", "> a\nFixes #12", "> `a`\nFixes #12 `b`", "> `a\nFixes #12",
+                     "> # `a\nFixes #12 `b", "> > # `a\nFixes #12 `b", "> `a\n> ===\nFixes #12 `b",
+                     "> ```\n> `\nFixes #12 `", "> <!-- a\nFixes #12 -->", "> `a\n>\nFixes #12 `b",
+                     "> <div>`\nFixes #12 `b", "> `a\n2. Fixes #12 `b", "> `a\n- Fixes #12 `b",
+                     "> `a\n<div>\nFixes #12 `b", "> `a\n```\nFixes #12 `b", "> ===\n    Fixes #12",
+                     "- a\n  > # b\n    Fixes #12"):
+            with self.subTest(body):
+                self.assertEqual(issue_facts.closing_references("acme/w", body), [12])
+
     def test_3653_a_shown_reference_beside_code_still_counts(self):
         for body in ("`x` Fixes #12 `y`", "Fixes #12 <!-- note -->", "<!-- note --> Fixes #12",
                      "<!-- a\nb --> Fixes #12", "```\nx\n```\nFixes #12", "- `x`\n- Fixes #12",
@@ -291,7 +315,12 @@ class ClosingReferences(unittest.TestCase):
                 ("instructions", "<?" * (size // 2)), ("tags", "<a b='" * (size // 6)),
                 ("attributes", "<a" + " b" * (size // 2)), ("spaces", "<a" + " " * size),
                 ("items", "- " * (size // 2)), ("escapes", "\\`" * (size // 2)),
-                ("lines", "`\n" * (size // 2))):
+                ("lines", "`\n" * (size // 2)), ("lazy lines", "> `a\nb\n" * (size // 7)),
+                ("text beside quotes", "> # `a\nb\n" * (size // 9)),
+                ("lazy after items", "> " + "- " * (size // 2) + "a\nb"),
+                ("lazy after quotes", ">" * size + "a\nb"),
+                ("lazy after instructions", "> " + "<?" * (size // 2) + "\nb"),
+                ("lazy after fences", "> " + fences.replace("\n", "\n> ") + "\n> a" * (size // 8) + "\nb")):
             with self.subTest(name):
                 start = time.process_time()
                 self.assertEqual(issue_facts.closing_references("acme/w", body + "\n\nFixes #12"), [12])
