@@ -258,6 +258,59 @@ class DigestRetentionTests(unittest.TestCase):
         self.assertEqual(self.statuses(), {"m1": "delivered"})
         self.assertEqual(len(self.posts), 1)
 
+    def queue(self, key, number, now):
+        """Add one member waiting for a digest to the ledger."""
+        path = pathlib.Path(self.state.observations)
+        entries = json.loads(path.read_text())["entries"] if path.exists() else {}
+        self.write({**entries, key: {"status": "queued", "event": "opened", "number": number,
+                                     "head": "a" * 40, "summary": f"opened #{number}",
+                                     "message": f"opened #{number}", "attempts": 0,
+                                     "at": now, "queued_at": now}})
+
+    def test_a_retry_that_may_have_landed_does_not_block_later_events(self):
+        # #3548: the pre-POST failure put the member back in `queued`, and the retry left it there.
+        later = "private:-:nohead:digest:m2"
+        for age in (1, observer.RETENTION_S + 500):
+            with self.subTest(age=age):
+                self.write({})
+                self.posts.clear()
+                self.queue("m1", 7, self.start)
+                self.assertFalse(self.flush(self.start, answer=(False, "no route", False)))
+                self.assertEqual(self.statuses(), {"m1": "queued", DIGEST: "failed"})
+                self.assertEqual(self.retry(self.start + age, answer=(False, "HTTP 500", True)), 0)
+                self.assertEqual(self.statuses(), {"m1": "uncertain", DIGEST: "uncertain"})
+                self.queue("m2", 8, self.start + age)
+                self.assertTrue(self.flush(self.start + age + 1))
+                self.assertEqual(self.statuses(), {"m1": "uncertain", DIGEST: "uncertain",
+                                                   "m2": "delivered", later: "delivered"})
+                self.assertEqual(self.batch(later), ["m2"])        # the old one is not sent again
+                self.assertEqual(len(self.posts), 3)
+                self.assertEqual(self.posts[0], self.posts[1])
+                self.assertNotEqual(self.posts[1], self.posts[2])
+                observer.settle(self.state, DIGEST, delivered=True, now=self.start + age + 2)
+                self.assertEqual(self.statuses()["m1"], "delivered")
+
+    def batch(self, key):
+        return json.loads(pathlib.Path(self.state.observations).read_text())["entries"][key]["batch"]
+
+    def test_an_unreadable_batch_neither_stops_a_retry_nor_orphans_a_member(self):
+        good = {"status": "failed", "retryable": True, "event": "fixed", "number": 9,
+                "message": "fixed #9", "attempts": 1, "at": self.start, "delivery": "delivery-9"}
+        member = {"status": "digesting", "event": "opened", "number": 7, "message": "opened #7",
+                  "attempts": 0, "at": self.start}
+        digest = {"status": "uncertain", "event": observer.DIGEST_EVENT, "at": self.start}
+        for bad in ({"batch": [{"bad": "member"}]}, {"batch": 5}, {"batch": "m1"},
+                    {"batch": None}, {"batch": ["m2", 3]}, {}):
+            with self.subTest(bad=bad), patch.object(observer, "log") as said:
+                self.posts.clear()
+                self.write({"m1": member, DIGEST: {**digest, **bad}, "good": good})
+                self.assertEqual(self.retry(self.start + 1), 1)
+                self.assertEqual(self.posts, ["delivery-9"])
+                self.assertEqual(self.statuses(), {"m1": "digesting", DIGEST: "uncertain",
+                                                   "good": "delivered"})
+                self.assertTrue(any("batch is unreadable" in call.args[0]
+                                    for call in said.call_args_list), said.call_args_list)
+
 
 if __name__ == "__main__":
     unittest.main()

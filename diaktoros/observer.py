@@ -744,9 +744,16 @@ def _quarantine(entries: dict, entry: dict, error: str) -> None:
 def _quarantine_orphans(entries: dict) -> None:
     """Make each ``digesting`` member that no digest in the ledger lists ``uncertain`` (#3549).
     An older version could forget the digest first. Whether the member was sent is unknown, so a
-    person settles it by its own key; it is never resent on its own."""
-    attached = {member for entry in entries.values() if isinstance(entry, dict)
-                for member in entry.get("batch") or []}
+    person settles it by its own key; it is never resent on its own. A digest whose batch cannot
+    be read may list any of them, so one of those leaves every member as it is."""
+    attached: set[str] = set()
+    for entry in entries.values():
+        if isinstance(entry, dict) and ("batch" in entry or entry.get("event") == DIGEST_EVENT):
+            batch = entry.get("batch")
+            if not isinstance(batch, list) or not all(isinstance(m, str) for m in batch):
+                log("observer: a digest's batch is unreadable: no orphaned member was looked for")
+                return
+            attached.update(batch)
     for key, entry in entries.items():
         if isinstance(entry, dict) and entry.get("status") == "digesting" and key not in attached:
             _quarantine(entries, entry, "its digest is gone from the ledger; settle it")
@@ -798,12 +805,15 @@ def _receipt(st, key: str, claim: str, delivered: bool, error: str = "",
                     record["status"] = "delivered"
                     record["at"] = entry["at"]
                     record["error"] = ""
-        elif entry.get("batch"):
-            # A possibly accepted batch must keep members attached, not queue duplicates.
+        elif uncertain:
+            # A possibly accepted batch must keep members attached, not queue duplicates. A retry's
+            # are `queued` since its pre-POST failure: left so, they block every later digest (#3548).
+            _quarantine(data["entries"], entry, entry["error"])
+        else:
             for member in entry.get("batch") or []:
                 record = data["entries"].get(member)
                 if isinstance(record, dict) and record.get("status") == "digesting":
-                    record["status"] = "uncertain" if uncertain else "queued"
+                    record["status"] = "queued"
         _save(st.observations, data)
 
 
