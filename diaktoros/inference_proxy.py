@@ -272,6 +272,10 @@ class ProxyError(Exception):
     pass
 
 
+class ClientGone(ProxyError):
+    """The agent hung up while a DirectSDK reply was read: no fault of the provider's."""
+
+
 def _cap_field(payload: dict, name: str, contract: Contract) -> None:
     value = payload[name]
     if type(value) is not int or value < 1:
@@ -413,10 +417,10 @@ _SECRETISH = re.compile(r'(?i)\b(?:sk|pk|rk|key|token|bearer)[-_a-z0-9]*[\s:=]*[
                         r'|[A-Za-z0-9_\-]{40,}')
 
 
-def provider_error(status: int, raw: bytes) -> str:
+def provider_error(status: int, raw: bytes, cut: str = '') -> str:
     """A failed upstream call, as an operator needs it: the status and the provider's message
     (the JSON ``error.message`` when there is one), bounded and with anything key-shaped
-    redacted. Never raises."""
+    redacted, then why it was ``cut`` short, if it was. Never raises."""
     try:
         text = raw.decode('utf-8', 'replace')
         try:
@@ -428,7 +432,8 @@ def provider_error(status: int, raw: bytes) -> str:
                 text = error
         except ValueError:
             pass
-        return f'HTTP {status}: ' + _SECRETISH.sub('[REDACTED]', _text(text, 400))
+        text = _SECRETISH.sub('[REDACTED]', _text(text, 400))
+        return f'HTTP {status}: ' + '; '.join(part for part in (text, cut) if part)
     except Exception:
         return f'HTTP {status}'
 
@@ -1160,29 +1165,30 @@ class InferenceCapability:
                     _close(data)
                     self.send_error(502)
                     return
+                cut = ''
                 if status == 429:
-                    # The provider's own 429 (the quota refusal above never reaches here): note
-                    # when its window reopens, then relay the answer.
+                    # The provider's own 429, not the quota's above: note when its window reopens.
                     try:
                         data = b''.join(_chunks(data))[:MAX_RESPONSE]
-                    except (OSError, ProxyError, http.client.HTTPException):
-                        data = b''
+                    except (OSError, ProxyError, http.client.HTTPException) as exc:
+                        data, cut = b'', _cut(exc)
                     capability.note_rate_limit(told, data)
                 if hasattr(data, "set_peer"):
                     data.set_peer(self.connection)
                 seen = bytearray()
                 meter = UsageMeter(entry)
                 try:
-                    _relay(self, status, content_type, data, seen, meter,
-                           capability.retry_after(status, told))
+                    cut = _relay(self, status, content_type, data, seen, meter,
+                                 capability.retry_after(status, told)) or cut
                 finally:
+                    if status >= 400:
+                        cut = provider_error(status, bytes(seen), cut)
+                    capability.last_error = cut or capability.last_error
                     meter.finish()
                     capability.add_usage(meter, status, seen)
                     reply = reply_activity(bytes(seen), _is_stream(content_type))
                     capability.last_activity = (f"{capability.last_activity} → then {reply}"
                                                 if reply else capability.last_activity)
-                    if status >= 400:
-                        capability.last_error = provider_error(status, bytes(seen))
 
             def do_GET(self):
                 self.send_error(405)
@@ -1208,24 +1214,27 @@ class InferenceCapability:
 
 
 def _relay(handler, status: int, content_type: str, data, seen: bytearray | None = None,
-           meter: 'UsageMeter | None' = None, retry_after: str | None = None) -> None:
+           meter: 'UsageMeter | None' = None, retry_after: str | None = None) -> str:
     """Answer ``handler`` with an upstream reply: buffered JSON, or SSE streamed as it arrives.
 
     A stream is sent without ``Content-Length`` and ends when the connection closes (HTTP/1.0
     framing), so the client sees every event when the upstream sends it. ``seen``, when given,
     receives a bounded copy of what was relayed (diagnostics: ``reply_activity``).
+
+    Returns why the upstream's reply was not relayed whole, else ''. An agent that hung up is no
+    fault of the reply.
     """
     chunks = _chunks(data)
     try:
         if not _is_stream(content_type):
             try:
                 body = b''.join(chunks)
-            except (OSError, ProxyError, http.client.HTTPException):
+            except (OSError, ProxyError, http.client.HTTPException) as exc:
                 handler.send_error(502)
-                return
+                return _cut(exc)
             if len(body) > MAX_RESPONSE:
                 handler.send_error(502)
-                return
+                return _cut(ProxyError('upstream response too large'))
             if seen is not None:
                 seen.extend(body[:REPLY_COPY])
             if meter is not None:
@@ -1237,25 +1246,35 @@ def _relay(handler, status: int, content_type: str, data, seen: bytearray | None
                 handler.send_header('Retry-After', retry_after)
             handler.end_headers()
             handler.wfile.write(body)
-            return
+            return ''
         handler.send_response(status)
         handler.send_header('Content-Type', content_type)
         handler.send_header('Cache-Control', 'no-cache')
         handler.send_header('Connection', 'close')
+        if retry_after is not None:
+            handler.send_header('Retry-After', retry_after)
         handler.end_headers()
         handler.close_connection = True
         try:
             for chunk in chunks:
-                handler.wfile.write(chunk)
-                handler.wfile.flush()
+                try:
+                    handler.wfile.write(chunk)
+                    handler.wfile.flush()
+                except OSError:
+                    return ''
                 if meter is not None:
                     meter.feed(chunk, True)
                 if seen is not None and len(seen) < REPLY_COPY:
                     seen.extend(chunk[:REPLY_COPY - len(seen)])
-        except (OSError, ProxyError, http.client.HTTPException):
-            return  # truncated stream: the client sees an incomplete event stream
+        except (OSError, ProxyError, http.client.HTTPException) as exc:
+            return _cut(exc)  # truncated stream: the client sees an incomplete event stream
+        return ''
     finally:
         _close(chunks)
+
+
+def _cut(exc: Exception) -> str:
+    return '' if isinstance(exc, ClientGone) else f'reply cut short: {type(exc).__name__}: {exc}'[:300]
 
 
 class _BoundedThreads(socketserver.ThreadingMixIn):

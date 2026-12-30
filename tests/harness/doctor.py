@@ -329,7 +329,9 @@ def fake_hermes_source() -> str:
         env = {"PATH": "/usr/bin:/bin", "HOME": "/dev/null", "GIT_CONFIG_GLOBAL": "/dev/null",
                "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-        for args in (["init", "-q"], ["add", "run_agent.py"], ["commit", "-q", "-m", "fixture"]):
+        for args in (["init", "-q"], ["add", "run_agent.py"],
+                     # No detached upkeep: its lock file comes and goes under ``tree_digest``.
+                     ["-c", "maintenance.auto=false", "commit", "-q", "-m", "fixture"]):
             subprocess.run(["/usr/bin/git", "-C", str(root), *args], check=True, env=env,
                            capture_output=True)
     return str(root)

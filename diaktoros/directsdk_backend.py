@@ -158,7 +158,7 @@ class ProcessReply:
         return self
 
     def __next__(self):
-        from .inference_proxy import ProxyError
+        from .inference_proxy import ClientGone, ProxyError
         while not self.closed:
             # Python's positive socket timeout polls before recv even with MSG_DONTWAIT.
             # An idle, connected client must not consume CLIENT_TIMEOUT then fail inference.
@@ -166,7 +166,7 @@ class ProcessReply:
                 try:
                     if self.peer.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b'':
                         self.close()
-                        raise ProxyError('inference client disconnected')
+                        raise ClientGone('inference client disconnected')
                 except BlockingIOError:
                     pass
             if time.monotonic() >= self.deadline:

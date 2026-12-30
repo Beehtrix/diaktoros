@@ -327,7 +327,7 @@ def _open_new(out: pathlib.Path, chosen: bool) -> tuple[int, pathlib.Path]:
     return fd, out
 
 
-def _loop_files() -> list[tuple[pathlib.Path, bytes, str]]:
+def _loop_files(lock: bool = True) -> list[tuple[pathlib.Path, bytes, str]]:
     """Every loop's config, and the marker of one whose install has not finished (#2923), as
     ``(target, its bytes, "file")``: the marker first, so a restore never has a config in
     place without it.
@@ -337,10 +337,11 @@ def _loop_files() -> list[tuple[pathlib.Path, bytes, str]]:
     between. Listed now and read when the archive is written, a loop could be removed and
     installed again in the gap, and the archive would hold the new, unfinished config with the
     old answer that it was not marked (#2938 review F10). The marker's bytes are always empty:
-    it marks by being there, and what is on disk is never opened."""
+    it marks by being there, and what is on disk is never opened. Not ``lock``: only look, for a
+    dry run, which must not make the lock's file either (#3861)."""
     files: list[tuple[pathlib.Path, bytes, str]] = []
     cfg = config.config_dir()
-    with _loops_at_rest():
+    with _loops_at_rest() if lock else contextlib.nullcontext():
         for path in sorted(cfg.glob("*.json")) if cfg.is_dir() else []:
             if path.is_file() and not path.is_symlink():
                 data = path.read_bytes()
@@ -364,14 +365,14 @@ def _loops_at_rest():
         raise BackupError(f"cannot read the loop files: {exc}") from exc
 
 
-def _listed_files(loops: list[dict]) -> tuple[list[tuple[pathlib.Path, pathlib.Path | None, str]],
-                                              list[str]]:
+def _listed_files(loops: list[dict], lock: bool = True) -> tuple[
+        list[tuple[pathlib.Path, pathlib.Path | None, str]], list[str]]:
     """The files ``create`` archives, as ``(target, source, kind)``, and the temp-shaped names it
     leaves out (``skipped``; the manifest lists them, with any listed file that is gone by the
     time ``create`` reads it): the loop files, the runtime and pacing
     files, the gate-failure ledger and each loop's state directory. The ledger is added later."""
     files: list[tuple[pathlib.Path, pathlib.Path | bytes | None, str]] = []
-    files += _loop_files()
+    files += _loop_files(lock)
     for key in ("runtime", "pacing"):
         path = config.host_path(key)
         if path.is_file() and not path.is_symlink():

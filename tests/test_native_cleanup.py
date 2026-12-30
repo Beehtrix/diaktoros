@@ -448,6 +448,35 @@ class CleanupPoolTests(unittest.TestCase):
             self.assertEqual(pool.sweep()['results'], [])
             self.assertTrue(orphan.exists())
 
+    def test_inventory_keeps_the_healthy_workspace_beside_an_overflowing_timestamp(self):
+        # #3231: an unreadable timestamp is one unknown workspace, not a failed inventory.
+        import json
+        import shutil
+        for field in ('created_at', 'pending_since', 'last_cleanup_at'):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                pool = self.pool(directory)
+                healthy = self.workspace(pool)
+                os.close(healthy._disposal_lease)
+                healthy._disposal_lease = None
+                malformed = pool.volumes / 'dk-volume-malformed'
+                shutil.copytree(healthy.root, malformed)
+                journal = malformed / native_recovery.JOURNAL
+                record = json.loads(journal.read_text())
+                record.update(root=str(malformed),
+                              root_identity=native_recovery._identity(malformed.lstat()))
+                record[field] = 10**400
+                journal.write_text(json.dumps(record))
+                items = {item['root']: item for item in pool._inventory()}
+                self.assertEqual(items[str(healthy.root)]['status'], 'owned')
+                self.assertEqual(items[str(healthy.root)]['state'], 'drained')
+                self.assertEqual(items[str(malformed)]['status'], 'unknown')
+                self.assertIn('invalid ownership record', items[str(malformed)]['reason'])
+                self.assertTrue((healthy.root / 'turn.dmg').exists())
+                self.assertTrue((malformed / 'turn.dmg').exists())
+                with native_recovery.Record(malformed):
+                    pass
+                self.assertTrue(pool.status()['paused'])
+
     def test_status_is_read_only_and_active_preparation_blocks_concurrent_admission(self):
         with tempfile.TemporaryDirectory() as directory:
             pool = self.pool(directory)
