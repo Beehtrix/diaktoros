@@ -40,8 +40,10 @@ def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -
     loops: dict = {}
     replaced: set[str] = set()
     place = os.path.realpath(config.config_dir())
-    runtime = {config.home() / name for name in config.HOST_FILES["runtime"]}
-    isolated = any(pathlib.Path(entry["path"]) in runtime for entry in manifest["files"])
+    writes = {backup._path_key(entry["path"]) for entry in manifest["files"]}
+    new, old = (config.home() / name for name in config.HOST_FILES["runtime"])
+    isolated = (backup._path_key(new) in writes          # as ``host_path`` will choose (#3890)
+                or backup._path_key(old) in writes and not os.path.lexists(new))
     with tarfile.open(archive, "r:gz") as tar:
         for entry in manifest["files"]:
             target = pathlib.Path(entry["path"])

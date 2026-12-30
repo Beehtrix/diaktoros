@@ -252,6 +252,30 @@ class UndoCovers(Fixture):
                 self.assertEqual(config.load_id("one")["concurrency"], 2)
                 self.archive.unlink()
 
+    def test_the_runtime_file_counts_where_the_loader_will_look_for_it(self):
+        """#3890: a home spelled through a symlink refused a good backup; a dangling symlink at the
+        file's present name hides the old one, and the restore stopped half way."""
+        raw = json.loads(self.config.read_text())
+        self.config.write_text(json.dumps({**raw, "clone": "", "concurrency": 2}))
+        new, old = (self.home / name for name in config.HOST_FILES["runtime"])
+        new.replace(old)
+        backup.create(self.archive)
+        for path in (self.config, old, routes.subs_path()):
+            path.unlink()
+        new.symlink_to(self.root / "nowhere")
+        before = self.install()
+        for dry_run in (True, False):
+            code, text = self.restore(dry_run=dry_run)
+            self.assertEqual((code, self.install()), (2, before), text)
+            self.assertIn("REFUSED", text)
+        new.unlink()
+        link = self.root / "link"
+        link.symlink_to(self.home)
+        with mock.patch.dict(os.environ, HERMES_HOME=str(link)):
+            for dry_run in (True, False):
+                code, text = self.restore(dry_run=dry_run)
+                self.assertEqual(code, 0, text)
+
     def with_a_lock(self, lock: Path) -> None:
         """An archive that puts data at ``lock``, where the live install has an empty file."""
         good = self.root / "good.tar.gz"
