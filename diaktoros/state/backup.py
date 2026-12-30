@@ -715,7 +715,7 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
     from . import restore_checks, restore_settle, restore_undo  # noqa: PLC0415 - as above
     staged: list[tuple[pathlib.Path, pathlib.Path, bool]] = []
     undo: list[tuple[pathlib.Path, pathlib.Path | None]] = []
-    blanked: dict[pathlib.Path, bytes] = {}
+    blanked: dict[pathlib.Path, tuple] = {}
     try:
         with nothing_written(), tarfile.open(archive, "r:gz") as tar:   # no live file swapped yet
             for entry in manifest["files"]:
@@ -745,6 +745,8 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
             if aside is not None:
                 aside.unlink(missing_ok=True)
     finally:
+        for file, _ in blanked.values():
+            file.close()
         for tmp, _, _ in staged:
             tmp.unlink(missing_ok=True)
     for directory in manifest.get("state_dirs") or []:
