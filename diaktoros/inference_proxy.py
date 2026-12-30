@@ -272,6 +272,10 @@ class ProxyError(Exception):
     pass
 
 
+class ClientGone(ProxyError):
+    """The agent hung up while a DirectSDK reply was read: no fault of the provider's."""
+
+
 def _cap_field(payload: dict, name: str, contract: Contract) -> None:
     value = payload[name]
     if type(value) is not int or value < 1:
@@ -413,10 +417,10 @@ _SECRETISH = re.compile(r'(?i)\b(?:sk|pk|rk|key|token|bearer)[-_a-z0-9]*[\s:=]*[
                         r'|[A-Za-z0-9_\-]{40,}')
 
 
-def provider_error(status: int, raw: bytes) -> str:
+def provider_error(status: int, raw: bytes, cut: str = '') -> str:
     """A failed upstream call, as an operator needs it: the status and the provider's message
     (the JSON ``error.message`` when there is one), bounded and with anything key-shaped
-    redacted. Never raises."""
+    redacted, then why it was ``cut`` short, if it was. Never raises."""
     try:
         text = raw.decode('utf-8', 'replace')
         try:
@@ -428,7 +432,8 @@ def provider_error(status: int, raw: bytes) -> str:
                 text = error
         except ValueError:
             pass
-        return f'HTTP {status}: ' + _SECRETISH.sub('[REDACTED]', _text(text, 400))
+        text = _SECRETISH.sub('[REDACTED]', _text(text, 400))
+        return f'HTTP {status}: ' + '; '.join(part for part in (text, cut) if part)
     except Exception:
         return f'HTTP {status}'
 
@@ -1160,12 +1165,13 @@ class InferenceCapability:
                     _close(data)
                     self.send_error(502)
                     return
+                cut = ''
                 if status == 429:
                     # The provider's own 429, not the quota's above: note when its window reopens.
                     try:
                         data = b''.join(_chunks(data))[:MAX_RESPONSE]
-                    except (OSError, ProxyError, http.client.HTTPException):
-                        data = b''
+                    except (OSError, ProxyError, http.client.HTTPException) as exc:
+                        data, cut = b'', _cut(exc)
                     capability.note_rate_limit(told, data)
                 if hasattr(data, "set_peer"):
                     data.set_peer(self.connection)
@@ -1173,16 +1179,16 @@ class InferenceCapability:
                 meter = UsageMeter(entry)
                 try:
                     cut = _relay(self, status, content_type, data, seen, meter,
-                                 capability.retry_after(status, told))
-                    capability.last_error = cut or capability.last_error
+                                 capability.retry_after(status, told)) or cut
                 finally:
+                    if status >= 400:
+                        cut = provider_error(status, bytes(seen), cut)
+                    capability.last_error = cut or capability.last_error
                     meter.finish()
                     capability.add_usage(meter, status, seen)
                     reply = reply_activity(bytes(seen), _is_stream(content_type))
                     capability.last_activity = (f"{capability.last_activity} → then {reply}"
                                                 if reply else capability.last_activity)
-                    if status >= 400:
-                        capability.last_error = provider_error(status, bytes(seen))
 
             def do_GET(self):
                 self.send_error(405)
@@ -1268,7 +1274,7 @@ def _relay(handler, status: int, content_type: str, data, seen: bytearray | None
 
 
 def _cut(exc: Exception) -> str:
-    return f'reply cut short: {type(exc).__name__}: {exc}'[:300]
+    return '' if isinstance(exc, ClientGone) else f'reply cut short: {type(exc).__name__}: {exc}'[:300]
 
 
 class _BoundedThreads(socketserver.ThreadingMixIn):

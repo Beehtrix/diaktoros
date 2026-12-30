@@ -88,17 +88,27 @@ class LongStream(unittest.TestCase):
         self.reply = b'{"x": "' + b'y' * inference_proxy.MAX_RESPONSE + b'"}'
         self.assertEqual(self.ask(_UnixHTTP(str(self.cap.socket_path)))[0], 502)
 
-    def test_a_stream_over_its_own_limit_is_cut_and_the_reason_kept(self):
-        self.reply = event(TOKEN) * 1000
-        with mock.patch.object(inference_proxy, 'MAX_STREAM', 100_000):
-            status, body = self.ask(_UnixHTTP(str(self.cap.socket_path)))
-        self.assertEqual(status, 200)
-        self.assertLessEqual(len(body), 100_000)
-        deadline = time.monotonic() + 2
-        while not self.cap.last_error and time.monotonic() < deadline:
-            time.sleep(0.01)                      # recorded after the reply is relayed
-        self.assertEqual(self.cap.last_error,
-                         'reply cut short: ProxyError: upstream response too large')
+    def test_a_reply_over_its_limit_is_cut_and_the_reason_kept(self):
+        stream, whole = event(TOKEN) * 1000, b'{"x": "' + b'y' * 200_000 + b'"}'
+        why = 'reply cut short: ProxyError: upstream response too large'
+        for status, self.reply, limit, answered, told in (
+                (200, stream, 'MAX_STREAM', 200, why),
+                (200, whole, 'MAX_RESPONSE', 502, why),
+                (429, stream, 'MAX_RESPONSE', 429, f'HTTP 429: {why}'),
+                (500, stream, 'MAX_RESPONSE', 500, f'; {why}')):
+            with self.subTest(status=status, limit=limit), \
+                    mock.patch.object(inference_proxy, limit, 100_000):
+                self.status, self.cap.last_error = status, ''
+                self.label = 'application/json' if self.reply is whole else 'text/event-stream'
+                got, body = self.ask(_UnixHTTP(str(self.cap.socket_path)))
+                self.assertEqual(got, answered)
+                self.assertLessEqual(len(body), 100_000)
+                deadline = time.monotonic() + 2
+                while not self.cap.last_error and time.monotonic() < deadline:
+                    time.sleep(0.01)              # recorded after the reply is relayed
+                self.assertTrue(self.cap.last_error.endswith(told), self.cap.last_error[-200:])
+                self.assertTrue(self.cap.last_error.startswith(
+                    f'HTTP {status}: ' if status >= 400 else why), self.cap.last_error[:200])
 
     def through_bridge(self, socket_path):
         got = []

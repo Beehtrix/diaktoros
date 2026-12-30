@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -27,6 +28,8 @@ class Client:
     def create(self, **payload):
         if payload['messages'][0]['content'] == 'WAIT':
             time.sleep(30)
+        if payload['messages'][0]['content'] == 'FAIL':
+            raise RuntimeError('provider')
         answer = {'choices':[{'message':{'content':'OK','reasoning_details':payload['messages'][1].get('reasoning_details',[]),'tool_calls': [{'id':'t1','type':'function','function':{'name':'read_file','arguments':'{}'}}]}}], 'observed':payload}
         if payload.get('stream'):
             return Stream(answer)
@@ -184,6 +187,28 @@ class NativeHostTests(unittest.TestCase):
             _, _, reply = self.endpoint.post(json.dumps(self.payload).encode(), {})
             with self.assertRaises(inference_proxy.ProxyError):
                 b''.join(reply)
+
+    def test_a_provider_failure_is_kept_as_the_reason_and_a_hang_up_is_not(self):
+        for content, want in (('FAIL', 'reply cut short: ProxyError: DirectSDK host process failed'),
+                              ('WAIT', '')):
+            with self.subTest(content), mock.patch.object(
+                    backend, 'DirectSDKBackend', return_value=backend.DirectSDKBackend('rev', {})), \
+                    inference_proxy.InferenceCapability(
+                        self.root / f'cap-{content}', backend.UPSTREAM, model='m', quota=1,
+                        credential=backend.ProcessCredential('rev', {})) as cap:
+                self.payload['messages'][0]['content'] = content
+                relayed = threading.Event()        # set after the reason is kept
+                with mock.patch.object(cap, 'add_usage', side_effect=lambda *_, done=relayed: done.set()):
+                    conn = inference_proxy._UnixHTTP(str(cap.socket_path))
+                    conn.request('POST', '/v1/chat/completions',
+                                 body=json.dumps({**self.payload, 'stream': True}).encode())
+                    response = conn.getresponse()
+                    if want:
+                        response.read()
+                    response.close()
+                    conn.close()
+                    self.assertTrue(relayed.wait(10))
+                self.assertEqual(cap.last_error, want)
 
     def test_real_resolver_accepts_only_named_external_backend(self):
         package = self.source / 'hermes_cli'
