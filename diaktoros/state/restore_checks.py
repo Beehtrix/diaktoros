@@ -14,7 +14,7 @@ import pathlib
 import shlex
 import tarfile
 
-from .. import config, route_intent, routes
+from .. import config, route_intent, routes, run_supervisor
 from ..gate import shims as gate_shims
 
 
@@ -254,6 +254,19 @@ def require_covered(writes, manifest: dict) -> None:
             f"it would not hold {len(left)} file(s) the restore overwrites, which are not this "
             "plugin's to back up; move them aside: " + ", ".join(left[:5])
             + (" ..." if len(left) > 5 else ""))
+
+
+def preview_covered(manifest: dict) -> None:
+    """``require_covered`` for a dry run (#3835): raise ``BackupError`` when the undo backup of a
+    restore of ``manifest`` made now would refuse it. Lists what that backup would hold and writes
+    nothing."""
+    from . import backup
+    writes = [entry["path"] for entry in manifest["files"]]
+    loops = config.all_loops()
+    listed = backup._listed_files(loops)[0]
+    held = [entry[0] for entry in listed] + unlisted_state(writes, listed, loops)
+    require_covered(writes, {"files": [{"path": path} for path in
+                                       [*held, run_supervisor.production_ledger()]]})
 
 
 def one_each(manifest: dict) -> list[dict]:
