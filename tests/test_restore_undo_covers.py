@@ -162,6 +162,26 @@ class UndoCovers(Fixture):
                     foreign.unlink()
             self.config.unlink(missing_ok=True)
 
+    def test_an_archive_whose_loop_file_does_not_load_is_refused_as_its_dry_run_says(self):
+        """#3884: the restore stopped over it half way, with its files in place and the pause on."""
+        good = self.root / "good.tar.gz"
+        backup.create(good)
+        raw = json.loads(self.config.read_text())
+        self.wipe()
+        before = self.install()
+        for change, why in (({"repo": "not-a-repo"}, "does not load ("), ({"id": "two"}, "has the id 'two'")):
+            def edit(manifest):
+                next(e for e in manifest["files"] if e["path"] == str(self.config))["member"] = "files/one"
+                manifest["routes"] = {}
+            tb.rewrite_manifest(good, self.archive, edit, {"files/one": json.dumps({**raw, **change}).encode()})
+            for dry_run in (True, False):
+                with self.subTest(change=change, dry_run=dry_run):
+                    code, text = self.restore(dry_run=dry_run)
+                    self.assertEqual((code, self.install()), (2, before), text)
+                    self.assertIn(f"REFUSED — {self.config}: the archive's loop file {why}", text)
+                    self.assertIn("nothing was written", text)
+                    self.assertIsNone(migrate.migrating())
+
     def with_a_lock(self, lock: Path) -> None:
         """An archive that puts data at ``lock``, where the live install has an empty file."""
         good = self.root / "good.tar.gz"
