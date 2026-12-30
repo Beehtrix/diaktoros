@@ -126,6 +126,21 @@ class UndoCovers(Fixture):
         self.assertEqual((code, text.splitlines()[-1]), (0, "dry run: nothing was written"), text)
         self.assertEqual({path: path.stat().st_mtime_ns for path in self.root.rglob("*")}, before)
 
+    def test_a_dry_run_keeps_its_report_when_a_live_loop_file_does_not_load(self):
+        """#3862: the error took the whole report with it. The restore is refused too."""
+        backup.create(self.archive)
+        bad = config.config_dir() / "bad.json"
+        bad.write_text("{")
+        before = self.install()
+        code, text = self.restore(dry_run=True)
+        self.assertEqual(code, 2, text)
+        self.assertIn(f"restore: will overwrite {self.config}", text)
+        self.assertIn(f"REFUSED — the backup of the live install before it would fail: {bad}: ", text)
+        self.assertEqual(text.splitlines()[-1], "dry run: nothing was written")
+        code, text = self.restore()
+        self.assertEqual((code, self.install()), (2, before), text)
+        self.assertIn(f"failed ({bad}: ", text)
+
     def test_state_in_a_custom_directory_no_loop_uses_now_refuses_the_restore(self):
         for custom, allow in ((self.home / "custom", []), (self.root / "away", ["away"])):
             with self.subTest(custom.name):
