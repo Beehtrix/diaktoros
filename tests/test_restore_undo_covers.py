@@ -897,6 +897,19 @@ class ListedTwice(Fixture):
                 for path in (migrate.marker_path(), *self.undo_archives()):
                     path.unlink(missing_ok=True)
 
+    def test_an_archive_that_lists_the_pause_marker_restores_as_its_dry_run_says(self):
+        """#3863: the dry run was clean, and the restore refused over the marker it had made."""
+        good = self.root / "good.tar.gz"
+        backup.create(good)
+
+        def add(manifest):
+            entry = next(e for e in manifest["files"] if e["path"] == str(self.queue))
+            manifest["files"].append({**entry, "path": str(migrate.marker_path())})
+        tb.rewrite_manifest(good, self.archive, add)
+        self.queue.write_text(LIVE)
+        self.assert_undoable(self.queue)
+        self.assertIsNone(migrate.migrating())
+
     def test_a_marker_an_archive_kept_does_not_refuse_the_restore_over_another_pause(self):
         """Review of #3852: ``migrating.left`` is in an archive taken over an interrupted
         migration, and this restore makes that name itself when it finds another one."""
