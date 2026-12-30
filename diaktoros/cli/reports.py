@@ -68,7 +68,8 @@ def cmd_calls(args) -> int:
     if args.json:
         print(json.dumps({"since": since, "logins": logins}, indent=2, sort_keys=True))
         return 0
-    start = time.strftime("%Y-%m-%d %H:00", time.localtime(since // 3600 * 3600))
+    # The buckets are UTC hours: in a zone 30 or 45 minutes off, one starts at :30 or :45 (#3560).
+    start = time.strftime("%Y-%m-%d %H:%M", time.localtime(since // 3600 * 3600))
     print(f"GitHub calls this host counted since {start} (whole hours, local time)")
     if not logins:
         print("  none counted yet")
