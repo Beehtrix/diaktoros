@@ -8,7 +8,6 @@ over the size ratchet).
 """
 from __future__ import annotations
 
-import json
 import os
 import pathlib
 import shlex
@@ -39,6 +38,8 @@ def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -
     in ``problems``: the restore would stop over it half way (#3884)."""
     loops: dict = {}
     replaced: set[str] = set()
+    runtime = {config.home() / name for name in config.HOST_FILES["runtime"]}
+    isolated = any(pathlib.Path(entry["path"]) in runtime for entry in manifest["files"])
     with tarfile.open(archive, "r:gz") as tar:
         for entry in manifest["files"]:
             target = pathlib.Path(entry["path"])
@@ -46,10 +47,9 @@ def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -
                 continue
             replaced.add(target.stem)        # a live loop's id is its file's stem
             try:
-                loop = config.normalize(json.load(tar.extractfile(tar.getmember(entry["member"]))),
-                                        target)
-            except (KeyError, OSError, ValueError, TypeError, AttributeError, tarfile.TarError,
-                    config.ConfigError) as exc:
+                loop = config.load_file(target, tar.extractfile(tar.getmember(entry["member"])).read(),
+                                        isolated=isolated)
+            except (KeyError, OSError, AttributeError, tarfile.TarError, config.ConfigError) as exc:
                 problems.append(f"{target}: the archive's loop file does not load ({exc})")
                 continue
             if loop["id"] == target.stem:

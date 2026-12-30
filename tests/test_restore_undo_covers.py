@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
-from diaktoros import cli, config  # noqa: E402
+from diaktoros import cli, config, routes  # noqa: E402
 from diaktoros.state import backup, migrate, restore_undo  # noqa: E402
 
 SAVED, LIVE = '{"owner/one#7": {"head": "abc"}}', '{"newer": true}'
@@ -166,21 +166,40 @@ class UndoCovers(Fixture):
         """#3884: the restore stopped over it half way, with its files in place and the pause on."""
         good = self.root / "good.tar.gz"
         backup.create(good)
-        raw = json.loads(self.config.read_text())
+        raw = self.config.read_text()
         self.wipe()
         before = self.install()
-        for change, why in (({"repo": "not-a-repo"}, "does not load ("), ({"id": "two"}, "has the id 'two'")):
+        for data, why in ((raw.replace("owner/one", "not-a-repo").encode(), "does not load ("),
+                          (json.dumps({**json.loads(raw), "id": "two"}).encode(), "has the id 'two'"),
+                          (raw.encode("utf-8-sig"), "does not load ("),       # review of #3887, F2
+                          (raw.encode("utf-16"), "does not load (")):
             def edit(manifest):
                 next(e for e in manifest["files"] if e["path"] == str(self.config))["member"] = "files/one"
                 manifest["routes"] = {}
-            tb.rewrite_manifest(good, self.archive, edit, {"files/one": json.dumps({**raw, **change}).encode()})
+            tb.rewrite_manifest(good, self.archive, edit, {"files/one": data})
             for dry_run in (True, False):
-                with self.subTest(change=change, dry_run=dry_run):
+                with self.subTest(data=data[:20], dry_run=dry_run):
                     code, text = self.restore(dry_run=dry_run)
                     self.assertEqual((code, self.install()), (2, before), text)
                     self.assertIn(f"REFUSED — {self.config}: the archive's loop file {why}", text)
                     self.assertIn("nothing was written", text)
                     self.assertIsNone(migrate.migrating())
+
+    def test_a_loop_that_needs_the_runtime_file_is_restored_with_it(self):
+        """Review of #3887, F1: it does not load on a host that has lost that file too."""
+        raw = json.loads(self.config.read_text())
+        self.config.write_text(json.dumps({**raw, "clone": "", "concurrency": 2}))
+        for name in config.HOST_FILES["runtime"]:
+            with self.subTest(name=name):
+                (self.home / "diaktoros-runtime.json").replace(self.home / name)
+                backup.create(self.archive)
+                for path in (self.config, self.home / name, routes.subs_path()):
+                    path.unlink()
+                for dry_run in (True, False):
+                    code, text = self.restore(dry_run=dry_run)
+                    self.assertEqual(code, 0, text)
+                self.assertEqual(config.load_id("one")["concurrency"], 2)
+                self.archive.unlink()
 
     def with_a_lock(self, lock: Path) -> None:
         """An archive that puts data at ``lock``, where the live install has an empty file."""
