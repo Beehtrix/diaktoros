@@ -1120,7 +1120,15 @@ recorded, so an edit made while the results are being written counts too, and a 
 that is removed or no longer loads at any point in the run fails every stage.
 `setup` never changes `unattended_fixer_push`.
 
-`setup` asks "Adjudicate a PR whose rounds are spent? Profile [blank = no]" (or takes
+Seven of `setup`'s questions can be answered with none: the fixer's check, the adjudicator, the
+host notice route, the required checks (none = every check), the human-only paths, the shadow
+profile and the review-only authors. Where the settings form has no value the question says
+`blank: none` (or `blank: every check`). Where it has one, the question shows it: Enter keeps it
+and `-` turns it down for this loop. An empty flag (`--shadow-profile=`, `--required-check=`)
+says none too, and `--yes` takes the form's values. With `--no-fixer` the loop needs at least one
+review-only author, so that question does not offer none.
+
+`setup` asks "Adjudicate a PR whose rounds are spent? Hermes profile" (or takes
 `--adjudicator-profile`) and, on a profile, passes `--adjudicator-route <id>-breach` to `init`;
 [`set`](#set) turns adjudication on or off later ([configuration](configuration.md#adjudication)).
 It never turns on issue triage: see [`triage`](#triage).
