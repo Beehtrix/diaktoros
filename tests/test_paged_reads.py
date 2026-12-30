@@ -87,8 +87,6 @@ PAGED_BY_HAND = {
     "diaktoros/release_notes.py::_range::/repos/{}/compare/{}...{}?per_page=100&page={}":
         "pages to total_commits within COMPARE_PAGES_MAX; fewer commits than total_commits is "
         "a gap that names where the notes stop (#3154)",
-    "diaktoros/trace.py::fetch_delivery::{}?per_page=100&page={}":
-        "searches MAX_DELIVERY_PAGES pages per hook and says that bound when nothing matched",
     "diaktoros/cli/lifecycle.py::_hook_find_command::repos/{}/hooks?per_page=100":
         "not a read: a printed `gh api --paginate` command, and gh reads every page",
 }

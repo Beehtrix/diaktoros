@@ -12,6 +12,8 @@ judge the gateway's answer to this repository's latest delivery (``latest``), th
 that the App's secret is the route's, as ``check_deliveries`` judges a repo hook's; and
 ``selftest --ping`` redelivers the App's newest ping (``ping``). An App's webhook has no ping
 endpoint, and a ping is the one delivery the gateway answers without waking a gate.
+
+``trace --delivery`` also searches a repo hook's log through ``pages``: GitHub pages both alike.
 """
 from __future__ import annotations
 
@@ -40,12 +42,14 @@ def _next(headers) -> str:
     return found.group(1)[len(gh.API):]
 
 
-def pages(loop: dict, max_pages: int = MAX_PAGES):
-    """The App's log a page at a time, newest first: ``(items, "")`` per page, or one final
-    ``(None, why)`` when a page cannot be read."""
-    path = f"/app/hook/deliveries?per_page={PAGE}"
+def pages(loop: dict, max_pages: int = MAX_PAGES, path: str = "/app/hook/deliveries",
+          call=_call):
+    """A delivery log a page at a time, newest first: ``(items, "")`` per page, or one final
+    ``(None, why)`` when a page cannot be read. The App's own log, or a repo hook's with its
+    ``path`` and a ``call(loop, path)`` that reads it: GitHub pages both by cursor only (#3566)."""
+    path = f"{path}?per_page={PAGE}"
     for _ in range(max_pages):
-        found = _call(loop, path)
+        found = call(loop, path)
         items = found.data
         if found.error or not isinstance(items, list) or not all(
                 isinstance(item, dict) for item in items):
