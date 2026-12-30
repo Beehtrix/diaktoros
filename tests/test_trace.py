@@ -243,19 +243,61 @@ class Delivery(unittest.TestCase):
                  {"id": 9, "config": {"url": "https://gw.example/p/critic/webhooks/widgets-review"}}]
         seen = []
 
-        def api(loop, path, method="GET", body=None, login=None):
+        def request(loop, path, method="GET", body=None, login=None):
             seen.append(path)
             if path.startswith("/repos/acme/widgets/hooks/9/deliveries?"):
-                return [{"id": 77, "guid": "abc-guid"}]
+                return gh.Response([{"id": 77, "guid": "abc-guid"}], "", 200, {})
             if path == "/repos/acme/widgets/hooks/9/deliveries/77":
-                return {"event": "pull_request", "request": {"payload": {"action": "opened"}}}
-            return []
+                return gh.Response({"event": "pull_request",
+                                    "request": {"payload": {"action": "opened"}}}, "", 200, {})
+            return gh.Response([], "", 200, {})
         with mock.patch.object(gh, "hooks_read", return_value=(hooks, "")), \
-                mock.patch.object(gh, "api", side_effect=api):
+                mock.patch.object(gh, "request", side_effect=request):
             body, event, route = trace.fetch_delivery(self.loop, "abc-guid", "admin")
         self.assertEqual((body, event, route), ({"action": "opened"}, "pull_request",
                                                 "widgets-review"))
         self.assertFalse(any("/hooks/5/" in path for path in seen), "a foreign hook was read")
+
+    def search(self, guid):
+        """``fetch_delivery``'s answer (or its refusal's text) for ``guid`` on a hook with 300
+        deliveries, listed as GitHub does: only ``cursor`` moves the page, ``page`` is ignored.
+        Also the listing calls made, as ``(path, login)``."""
+        base = "/repos/acme/widgets/hooks/9/deliveries"
+        hooks = [{"id": 9, "config": {"url": "https://gw.example/webhooks/widgets-review"}}]
+        listed = []
+
+        def request(loop, path, method="GET", body=None, login=None):
+            if not path.startswith(base + "?"):
+                number = int(path.rsplit("/", 1)[1])
+                return gh.Response({"event": "pull_request",
+                                    "request": {"payload": {"number": number}}}, "", 200, {})
+            listed.append((path, login))
+            start = int(path.split("cursor=")[1]) if "cursor=" in path else 0
+            link = f'<{gh.API}{base}?per_page=100&cursor={start + 100}>; rel="next"'
+            return gh.Response([{"id": n, "guid": f"guid-{n}"} for n in range(start, start + 100)],
+                               "", 200, {"link": link} if start + 100 < 300 else {})
+        with mock.patch.object(gh, "hooks_read", return_value=(hooks, "")), \
+                mock.patch.object(gh, "request", side_effect=request):
+            try:
+                return trace.fetch_delivery(self.loop, guid, "admin"), listed
+            except trace.TraceError as exc:
+                return str(exc), listed
+
+    def test_a_guid_past_the_newest_page_is_found_by_cursor(self):
+        # #3566: page=2 and page=3 returned the newest 100 again.
+        for position, calls in ((5, 1), (100, 2), (150, 2), (250, 3), (299, 3)):
+            with self.subTest(position=position):
+                found, listed = self.search(f"guid-{position}")
+                self.assertEqual(found, ({"number": position}, "pull_request", "widgets-review"))
+                self.assertEqual(len(listed), calls)
+                self.assertEqual({login for _, login in listed}, {"admin"})
+
+    def test_an_absent_guid_is_refused_after_three_different_pages(self):
+        found, listed = self.search("guid-none")
+        self.assertIn("the last 300 per hook were searched", found)
+        self.assertEqual(len(listed), 3)
+        self.assertEqual(len({path for path, _ in listed}), 3)
+        self.assertFalse([path for path, _ in listed if "&page=" in path])
 
     def test_an_unknown_delivery_or_unreadable_hooks_is_a_clear_refusal(self):
         with mock.patch.object(gh, "hooks_read", return_value=(None, "HTTP 404")), \

@@ -481,6 +481,65 @@ class Files(unittest.IsolatedAsyncioTestCase):
         watched = {events.config.config_file_id(path.name) for path in self.directory.iterdir()}
         self.assertEqual(loaded | {"demo", None}, watched)
 
+    BAD_STATE_DIR = "~no-such-dk-user-523012/state"
+
+    async def test_unexpandable_state_dir_does_not_stop_hints_for_other_loops(self):
+        # #3226: one loop's unknown ~user made every scan the same "unavailable" sentinel.
+        broken = self.directory / "broken.json"
+        broken.write_text(json.dumps({"state_dir": self.BAD_STATE_DIR}))
+        repaired = self.home / "repaired-state"
+        repaired.mkdir()
+        # The default overflow_gap (30s) outlasts the test, so every hint here is a change.
+        async with self.manager.subscribe() as queue:
+            await self.settled()
+            self.assertTrue(queue.empty())
+            for value in ("1", "22"):
+                (self.state / "watchdog.json").write_text(value)
+                await asyncio.wait_for(queue.get(), 1)
+                # A scan between the file's creation and its write may see two changes;
+                # let the held one out before asserting silence.
+                await asyncio.sleep(.3)
+                while not queue.empty():
+                    queue.get_nowait()
+                await asyncio.sleep(.3)
+                self.assertTrue(queue.empty(), "a bad config must not cause a retry loop")
+            broken.write_text(json.dumps({"state_dir": str(repaired)}))
+            await asyncio.wait_for(queue.get(), 1)
+            await asyncio.sleep(.3)
+            while not queue.empty():
+                queue.get_nowait()
+            self.assertFalse(self.snapshot()[1], "a repaired config completes the scan again")
+            (repaired / "watchdog.json").write_text("{}")
+            await asyncio.wait_for(queue.get(), 1)
+
+    async def test_unexpandable_state_dir_falls_back_to_the_overflow_gap(self):
+        # Its root is unwatched, so an unchanged scan still hints, once per overflow_gap.
+        (self.directory / "broken.json").write_text(json.dumps({"state_dir": self.BAD_STATE_DIR}))
+        before = self.snapshot()
+        self.assertTrue(before[1])
+        paths = [path for path, _ in before[0]]
+        self.assertIn(str(self.directory / "broken.json"), paths)
+        self.assertIn(str(self.state), paths)
+        manager = events.DesktopEvents(self.snapshot, interval=.01, min_gap=0, overflow_gap=.4)
+        async with manager.subscribe() as queue:
+            await asyncio.sleep(.2)
+            self.assertTrue(queue.empty(), "an unexpandable state_dir must not invalidate per scan")
+            await asyncio.wait_for(queue.get(), 1)
+
+    def test_other_malformed_configs_do_not_stop_the_scan(self):
+        # Neither error is an OSError: lstat refuses a NUL with ValueError, and JSON nested
+        # too deeply is a RecursionError.
+        for name, text in (("nul", json.dumps({"state_dir": "/bad\0path"})),
+                           ("deep", "[" * 200_000)):
+            with self.subTest(name):
+                bad = self.directory / f"{name}.json"
+                bad.write_text(text)
+                before = self.snapshot()
+                self.assertIn(str(bad), [path for path, _ in before[0]])
+                (self.state / "watchdog.json").write_text(name)
+                self.assertNotEqual(before, self.snapshot())
+                bad.unlink()
+
     async def test_burst_is_rate_limited_and_the_trailing_change_is_never_dropped(self):
         manager = events.DesktopEvents(self.snapshot, interval=.01, min_gap=.3)
         async with manager.subscribe() as queue:

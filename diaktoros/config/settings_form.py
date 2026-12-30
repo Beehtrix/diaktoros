@@ -607,6 +607,16 @@ def _on_off_value(value, where: str, name: str):
     raise config.ConfigError(f"{where}: {name} must be on or off, got {value!r}")
 
 
+def shadow_form(settings: dict | None, profile) -> dict:
+    """The form's shadow fields other than the profile, by ``shadow_block``'s names; None for a
+    blank one. All None when ``profile`` is ``off``: they say how the form's shadow runs, so
+    with shadow reviews turned off there is nothing for them to set (#3706)."""
+    off = str(profile or "").strip().lower() == "off"
+    return {key: None if off else _form_value(settings, f"shadow_{key}")
+            for key in ("every", "escalate", "file_issues", "issues_daily", "always_paths",
+                        "never_paths")}
+
+
 def shadow_block(current, profile, every, where: str, escalate=None,
                  file_issues=None, issues_daily=None, always_paths=None,
                  never_paths=None) -> dict | None:
@@ -818,13 +828,9 @@ def _apply_checks(overlaid, d, settings) -> None:  # noqa: ANN001
             lists.split_generated(d["generated"]), "settings")
     if _form_value(settings, "fixer_check") is not None:
         overlaid["fixer_check"] = lists.check_fixer_check(d["fixer_check"], "settings")
-    shadow = shadow_block(overlaid.get("shadow"), _form_value(settings, "shadow_profile"),
-                          _form_value(settings, "shadow_every"), "settings",
-                          escalate=_form_value(settings, "shadow_escalate"),
-                          file_issues=_form_value(settings, "shadow_file_issues"),
-                          issues_daily=_form_value(settings, "shadow_issues_daily"),
-                          always_paths=_form_value(settings, "shadow_always_paths"),
-                          never_paths=_form_value(settings, "shadow_never_paths"))
+    profile = _form_value(settings, "shadow_profile")
+    shadow = shadow_block(overlaid.get("shadow"), profile, where="settings",
+                          **shadow_form(settings, profile))
     if shadow is not None:
         overlaid["shadow"] = shadow
 

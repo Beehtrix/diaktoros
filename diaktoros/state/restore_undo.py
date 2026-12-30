@@ -95,7 +95,7 @@ def _unblank(asides: list, blanked: dict) -> str:
             file.write(kept)
     except OSError as exc:
         from . import backup  # noqa: PLC0415 - it imports this module
-        return (f"{exc}; one of the ledger's files has a blank header now, and the newest "
+        return (f"{exc}; one of the ledger's files may have a blank header now, and the newest "
                 f"pre-restore backup in {backup.backups_dir()} holds its rows")
     return ""
 

@@ -58,6 +58,38 @@ class Markers(unittest.TestCase):
             with self.subTest(marker):
                 self.assertIs(may_hold(marker, PY312), held)
 
+    def test_a_compatible_release_with_the_text_first_keeps_its_order(self):
+        for marker, held in (
+                ("'3.13' ~= python_version", True), ("'3.11' ~= python_version", False),
+                ("'3.12' ~= python_version", True), ("'4.0' ~= python_version", False),
+                ("'3.13.1' ~= python_version", True),
+                # three components: the minor version has to match too
+                ("'3.12.9' ~= python_full_version", True),
+                ("'3.12.6' ~= python_full_version", False),
+                ("'3.13.0' ~= python_full_version", False),
+                ("'3.12.9' ~= implementation_version", True),
+                # text that is a version, but not a plain release
+                ("'3.12.8rc1' ~= python_full_version", True),
+                ("'3.13rc1' ~= python_full_version", False),
+                ("'3.13rc1' ~= python_version", True), ("'1!3.13' ~= python_version", False),
+                # inside groups
+                ("os_name == 'nt' or ('3.13' ~= python_version and os_name == 'posix')", True),
+                ("os_name == 'posix' and ('3.11' ~= python_version or os_name == 'nt')", False),
+                # still not told
+                ("'3.13.*' ~= python_version", None), ("'3.13' ~= platform_release", None),
+                *((f"'{text}' ~= python_version", None) for text in NOT_VERSIONS)):
+            with self.subTest(marker[:60]):
+                self.assertIs(may_hold(marker, PY312), held)
+        with self.assertRaises(MarkerRefused):
+            may_hold("'3.13' ~= python_version python_version", PY312)
+
+    def test_a_compatible_release_ignores_trailing_zeros(self):
+        for marker, held in (("python_full_version ~= '3.0.0'", True),
+                             ("'3.0.1' ~= python_full_version", True),
+                             ("'3.1.0' ~= python_full_version", False)):
+            with self.subTest(marker):
+                self.assertIs(may_hold(marker, Target("3.0.0")), held)
+
     def test_an_extra_known_not_to_be_asked_for_is_definite(self):
         never = frozenset({"group-7-project-old"})
         for marker, held in (("extra == 'group-7-project-old'", False),
@@ -118,6 +150,11 @@ backports.zstd==1.8.1 ; python_version < "3.13"
         text = 'tomli==2.0.1 ; python_version < "3.13"\n'
         self.assertEqual(pins(self.read(text)), {"tomli==2.0.1"})
         self.assertEqual(pins(self.read(text, PY313)), set())
+
+    def test_a_compatible_release_with_the_text_first_pins_what_is_needed(self):
+        lock = self.read("needed==1.0 ; '3.13' ~= python_version\n"
+                         "dropped==1.0 ; '3.11' ~= python_version\n")
+        self.assertEqual((pins(lock), lock.refused), ({"needed==1.0"}, ()))
 
     def test_each_refused_kind_is_named_with_its_reason(self):
         for line, entry, reason in (
@@ -369,6 +406,14 @@ class OtherLocks(unittest.TestCase):
             ("from-legacy==1.0", python_lock.OTHER_INDEX)})
         with self.assertRaisesRegex(LockfileRefused, "lock version 2"):
             python_lock.read_lock("poetry.lock", b'[metadata]\nlock-version = "1.1"\n', PY312)
+
+    def test_a_compatible_release_with_the_text_first_in_a_lock(self):
+        text = "".join((
+            '[metadata]\nlock_version = "4.5.1"\n',
+            self.entry("needed", 'marker = "\'3.13\' ~= python_version"\n'),
+            self.entry("dropped", 'marker = "\'3.11\' ~= python_version"\n')))
+        lock = python_lock.read_lock("pdm.lock", text.encode(), PY312)
+        self.assertEqual((pins(lock), lock.refused), ({"needed==1.0"}, ()))
 
     def test_pdm(self):
         text = "".join((

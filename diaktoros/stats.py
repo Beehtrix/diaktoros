@@ -413,29 +413,47 @@ def _iso(text) -> float | None:
     return iso_epoch(text if isinstance(text, str) else None)
 
 
+def _opened_prs(loop: dict, since: float, until: float | None) -> tuple[list[dict], bool, bool]:
+    """The PRs opened in ``[since, until)``, each once, with ``github``'s ``partial`` and
+    ``capped``. Pages are offsets into a list that moves while it is read, so a PR opened between
+    two reads repeats one on the next page (#3555). A repeat is dropped and is ``partial``: the
+    list moved, so nothing proves no PR was missed. So is a row with no number or no readable
+    date, which can't be counted or placed in the window."""
+    from . import gh
+    prs, seen, partial = [], set(), False
+    for page in range(1, GITHUB_PAGES_MAX + 1):
+        batch = gh.api(loop, f"/repos/{loop['repo']}/pulls?state=all&sort=created&direction=desc"
+                             f"&per_page=100&page={page}", login=loop.get("read_token"))
+        if not isinstance(batch, list):
+            return prs, True, False
+        past_start = False
+        for pr in batch:
+            row = pr if isinstance(pr, dict) else {}
+            number, at = row.get("number"), _iso(row.get("created_at"))
+            # Only a PR from before the window ends the paging: newer ones are skipped (#3310),
+            # and an unreadable date says nothing about where the window ends (#3555).
+            past_start = past_start or (at is not None and at < since)
+            if type(number) is not int or at is None or number in seen:
+                partial = True
+                continue
+            seen.add(number)
+            if since <= at < _end(until):
+                prs.append(row)
+        if len(batch) < 100 or past_start:
+            return prs, partial, False
+    return prs, partial, True
+
+
 def github(loop: dict, since: float, until: float | None = None) -> dict:
     """The PRs opened in ``[since, until)`` and their reviews, read as the reader: whether each
     is merged or open, and its reviews, are as GitHub has them now (#3310). ``partial`` says a
-    read failed; ``capped`` says the window held more PRs than the GITHUB_PAGES_MAX pages
-    read, with no read failing. Either way the counts are a lower bound."""
+    read failed or the PR list was inconsistent (``_opened_prs``); ``capped`` says the window
+    may hold more PRs than the GITHUB_PAGES_MAX pages read. Either way the counts are a lower
+    bound."""
     from . import gh
-    repo, reader = loop["repo"], loop.get("read_token")
+    reader = loop.get("read_token")
     reviewers = {login.lower() for login in loop.get("reviewers") or []}
-    prs, partial, capped = [], False, False
-    for page in range(1, GITHUB_PAGES_MAX + 1):
-        batch = gh.api(loop, f"/repos/{repo}/pulls?state=all&sort=created&direction=desc"
-                             f"&per_page=100&page={page}", login=reader)
-        if not isinstance(batch, list):
-            partial = True
-            break
-        opened = [(_iso(pr.get("created_at")) or 0) if isinstance(pr, dict) else 0
-                  for pr in batch]
-        prs.extend(pr for pr, at in zip(batch, opened, strict=True) if since <= at < _end(until))
-        # Only a PR from before the window ends the paging: newer ones are skipped (#3310).
-        if len(batch) < 100 or any(at < since for at in opened):
-            break
-    else:
-        capped = True
+    prs, partial, capped = _opened_prs(loop, since, until)
     authors, merge_times, first, rounds = Counter(), defaultdict(list), defaultdict(list), Counter()
     verdicts, merged, still_open = Counter(), 0, 0
     for pr in prs:
@@ -1312,7 +1330,8 @@ def _github_parts(gh_report: dict) -> tuple[list[str], list[tuple[str, list[str]
     notes = [f"PRs opened {gh_report['opened']} · merged {gh_report['merged']} · "
              f"open {gh_report['open']} (merges, open PRs and reviews as of now, after the "
              "window too)"
-             + ("  (a GitHub read failed: these are lower bounds)" if gh_report["partial"] else "")
+             + ("  (a GitHub read failed or its PR list was inconsistent: these are lower bounds)"
+                if gh_report["partial"] else "")
              + (f"  (the window may hold more than the {GITHUB_PAGES_MAX * 100} newest PRs "
                 "read: these are lower bounds)" if gh_report.get("capped") else "")]
     if gh_report["authors"]:

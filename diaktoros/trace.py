@@ -34,7 +34,6 @@ PLUGIN = pathlib.Path(__file__).resolve().parents[1]
 # The events a loop's repo hooks deliver, and the seat route each one feeds (``issues`` only
 # when the loop has a triage route: see ``role_for``).
 EVENT_ROLE = {"pull_request": "reviewer", "pull_request_review": "fixer", "issues": "triage"}
-MAX_DELIVERY_PAGES = 3
 # Not copied: the crate cache and isolated run trees are large and no gate reads them; the ledger
 # is copied by sqlite's backup API rather than byte for byte.
 _SKIP_NAMES = shutil.ignore_patterns("deps", "isolated-runs", "*.sqlite", "*.sqlite-wal",
@@ -216,8 +215,8 @@ def fetch_delivery(loop: dict, delivery: str, login: str | None) -> tuple[dict, 
     webhook has no repo hooks: its deliveries are in the App's own log, read with the App's JWT
     (#1239 part 2), and they reach the App's route.
     """
+    from . import app_deliveries
     if config.app_ingress(loop):
-        from . import app_deliveries
         payload, event, error = app_deliveries.find(loop, delivery)
         if error:
             raise TraceError(error)
@@ -236,16 +235,13 @@ def fetch_delivery(loop: dict, delivery: str, login: str | None) -> tuple[dict, 
         base = f"/repos/{loop['repo']}/hooks/{hook['id']}/deliveries"
         number = wanted if wanted.isdigit() else None
         if number is None:
-            for page in range(1, MAX_DELIVERY_PAGES + 1):
-                listing = gh.api(loop, f"{base}?per_page=100&page={page}", login=login)
-                if not isinstance(listing, list):
-                    unread.append(f"hook {hook['id']} page {page}: "
-                                  f"{gh.last_error() or 'no delivery list returned'}")
+            listings = app_deliveries.pages(
+                loop, path=base, call=lambda own, path: gh.request(own, path, login=login))
+            for page, (listing, error) in enumerate(listings, 1):
+                if error:
+                    unread.append(f"hook {hook['id']} page {page}: {error}")
                     break
-                if not listing:
-                    break
-                match = next((d for d in listing if isinstance(d, dict)
-                              and str(d.get("guid") or "") == wanted), None)
+                match = next((d for d in listing if str(d.get("guid") or "") == wanted), None)
                 if match:
                     number = str(match.get("id"))
                     break
@@ -260,7 +256,7 @@ def fetch_delivery(loop: dict, delivery: str, login: str | None) -> tuple[dict, 
         raise TraceError(f"delivery {wanted!r} not found, but the search is incomplete: the "
                          f"delivery list could not be read ({'; '.join(unread)})")
     raise TraceError(f"no delivery {wanted!r} on this loop's repo hooks (the last "
-                     f"{MAX_DELIVERY_PAGES * 100} per hook were searched)")
+                     f"{app_deliveries.SEARCHED} per hook were searched)")
 
 
 def facts(event: str, payload: dict) -> list[str]:

@@ -193,7 +193,10 @@ Scans cap entries at 4096 and config bytes at 1 MiB. A directory named
 `isolated-runs`, `deps` or `ci-cache` anywhere below a scanned root is stamped but
 not descended (`PRUNED_DIRS`): no view reads inside them. A scan that hit its cap
 cannot prove the rest unchanged, so while nothing it saw changed it invalidates at
-most once per 30 seconds (`OVERFLOW_GAP`), not on every scan. The scanner sends at most
+most once per 30 seconds (`OVERFLOW_GAP`), not on every scan. A loop whose `state_dir`
+cannot be expanded (an unknown `~user`) has no root to watch: the other loops are still
+scanned and hinted, its config file is still watched, and the scan counts as incomplete,
+with the same 30-second fallback, until the path expands. The scanner sends at most
 one invalidation per 5 seconds (`MIN_GAP`); a change inside that gap is sent when
 it ends. A socket has at most one pending hint. The last socket
 leaving cancels and joins the scanner, including in-flight thread IO; server

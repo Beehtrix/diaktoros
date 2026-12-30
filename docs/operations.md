@@ -192,7 +192,11 @@ These things differ from a webhook loop:
   last minute gives no fingerprint yet: runs are full until it is older than that, and a
   timestamp that does not parse is never a fingerprint.
   And no run is quiet while the last sweep left something unresolved in its own record: a
-  standing stall alert, a GitHub read alert, a stacked pull request waiting on its parent.
+  standing stall alert, a GitHub read alert, a stacked pull request waiting on its parent, a
+  stale approval, or a gate's failed read whose covering reviewer turn has not settled it yet.
+  Any other alert already sent (a gate failure, a token's expiry or refusal, an unreadable hook
+  list) leaves only its cooldown mark, which does not keep later runs full: those checks run on
+  quiet runs too, and the run that alerts again is a full one.
   What a webhook loop gives up, only where its job runs faster than 12 minutes: its
   clock-driven checks come at the full sweep's cadence instead of the job's.
 - **Pausing is a flag, not a hook.** `hermes dk arm --pause --loop <id>` sets it in the loop's
