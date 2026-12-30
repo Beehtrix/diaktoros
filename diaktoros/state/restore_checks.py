@@ -36,14 +36,18 @@ def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -
     and it still replaces the live loop file of that name, so that loop's claims do not count
     either (review on #917: a broken archived file borrowed the live loop's routes). It is named
     in ``problems``: the restore would stop over it half way (#3884)."""
+    from . import backup
     loops: dict = {}
     replaced: set[str] = set()
-    runtime = {config.home() / name for name in config.HOST_FILES["runtime"]}
-    isolated = any(pathlib.Path(entry["path"]) in runtime for entry in manifest["files"])
+    place = os.path.realpath(config.config_dir())
+    writes = {backup._path_key(entry["path"]) for entry in manifest["files"]}
+    new, old = (config.home() / name for name in config.HOST_FILES["runtime"])
+    isolated = (backup._path_key(new) in writes          # as ``host_path`` will choose (#3890)
+                or backup._path_key(old) in writes and not os.path.lexists(new))
     with tarfile.open(archive, "r:gz") as tar:
         for entry in manifest["files"]:
             target = pathlib.Path(entry["path"])
-            if target.suffix != ".json" or target.parent != config.config_dir():
+            if not target.name.endswith(".json") or os.path.dirname(backup._path_key(target)) != place:
                 continue
             replaced.add(target.stem)        # a live loop's id is its file's stem
             try:
@@ -52,10 +56,11 @@ def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -
             except (KeyError, OSError, AttributeError, tarfile.TarError, config.ConfigError) as exc:
                 problems.append(f"{target}: the archive's loop file does not load ({exc})")
                 continue
-            if loop["id"] == target.stem:
+            if loop["id"] == config.config_file_id(target.name):
                 loops[loop["id"]] = loop
             else:
-                problems.append(f"{target}: the archive's loop file has the id {loop['id']!r}")
+                problems.append(f"{target}: the archive's loop file has the id {loop['id']!r}, and "
+                                "does not load as that from a file of this name")
     live, _ = config.readable_loops()
     return list(loops.values()) + [loop for loop in live if loop["id"] not in replaced]
 
