@@ -36,14 +36,16 @@ def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -
     and it still replaces the live loop file of that name, so that loop's claims do not count
     either (review on #917: a broken archived file borrowed the live loop's routes). It is named
     in ``problems``: the restore would stop over it half way (#3884)."""
+    from . import backup
     loops: dict = {}
     replaced: set[str] = set()
+    place = os.path.realpath(config.config_dir())
     runtime = {config.home() / name for name in config.HOST_FILES["runtime"]}
     isolated = any(pathlib.Path(entry["path"]) in runtime for entry in manifest["files"])
     with tarfile.open(archive, "r:gz") as tar:
         for entry in manifest["files"]:
             target = pathlib.Path(entry["path"])
-            if target.suffix != ".json" or target.parent != config.config_dir():
+            if not target.name.endswith(".json") or os.path.dirname(backup._path_key(target)) != place:
                 continue
             replaced.add(target.stem)        # a live loop's id is its file's stem
             try:

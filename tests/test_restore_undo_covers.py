@@ -212,6 +212,30 @@ class UndoCovers(Fixture):
                     self.assertIn("nothing was written", text)
                     self.assertIsNone(migrate.migrating())
 
+    def test_every_archived_file_the_loader_would_read_is_judged(self):
+        """#3889: one listed by its real path where the loop directory is a symlink, and one named
+        ``.json``, stopped the restore half way."""
+        good = self.root / "good.tar.gz"
+        backup.create(good)
+        valid = self.config.read_bytes()
+        self.wipe()
+        real = self.root / "real"
+        config.config_dir().rename(real)
+        config.config_dir().symlink_to(real)
+        before = self.install()
+        for path, data in ((real / "one.json", b"{"), (self.config.with_name(".json"), valid)):
+            def edit(manifest, path=path):
+                next(e for e in manifest["files"] if e["path"] == str(self.config)).update(
+                    path=str(path), member="files/one")
+                manifest["routes"] = {}
+            tb.rewrite_manifest(good, self.archive, edit, {"files/one": data})
+            for dry_run in (True, False):
+                with self.subTest(path=path, dry_run=dry_run):
+                    code, text = self.restore(dry_run=dry_run)
+                    self.assertEqual((code, self.install()), (2, before), text)
+                    self.assertIn(f"REFUSED — {path}: the archive's loop file", text)
+                    self.assertIsNone(migrate.migrating())
+
     def test_a_loop_that_needs_the_runtime_file_is_restored_with_it(self):
         """Review of #3887, F1: it does not load on a host that has lost that file too."""
         raw = json.loads(self.config.read_text())
