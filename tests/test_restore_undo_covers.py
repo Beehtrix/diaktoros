@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
-from diaktoros import cli, config  # noqa: E402
+from diaktoros import cli, config, routes  # noqa: E402
 from diaktoros.state import backup, migrate, restore_undo  # noqa: E402
 
 SAVED, LIVE = '{"owner/one#7": {"head": "abc"}}', '{"newer": true}'
@@ -126,6 +126,33 @@ class UndoCovers(Fixture):
         self.assertEqual((code, text.splitlines()[-1]), (0, "dry run: nothing was written"), text)
         self.assertEqual({path: path.stat().st_mtime_ns for path in self.root.rglob("*")}, before)
 
+    def test_a_dry_run_keeps_its_report_when_a_live_loop_file_does_not_load(self):
+        """#3862: the error took the whole report with it. The restore is refused too."""
+        backup.create(self.archive)
+        bad = config.config_dir() / "bad.json"
+        bad.write_text("{")
+        before = self.install()
+        code, text = self.restore(dry_run=True)
+        self.assertEqual(code, 2, text)
+        self.assertIn(f"restore: will overwrite {self.config}", text)
+        self.assertIn(f"REFUSED — the backup of the live install before it would fail: {bad}: ", text)
+        self.assertEqual(text.splitlines()[-1], "dry run: nothing was written")
+        code, text = self.restore()
+        self.assertEqual((code, self.install()), (2, before), text)
+        self.assertIn(f"{bad}: ", text)       # #3883 words the rest anew
+
+    def test_a_dry_run_keeps_its_report_when_the_install_cannot_be_read(self):
+        """The same for an ``OSError`` (review of #3881, F1): the restore's own backup catches it."""
+        backup.create(self.archive)
+        with mock.patch.object(backup, "_listed_files", side_effect=OSError(errno.EIO, "I/O error")):
+            code, text = self.restore(dry_run=True)
+            self.assertEqual((code, text.splitlines()[-1]), (2, "dry run: nothing was written"), text)
+            self.assertIn(f"restore: will overwrite {self.config}", text)
+            self.assertIn("would fail: [Errno 5] I/O error", text)
+            code, text = self.restore()
+            self.assertEqual(code, 2, text)
+            self.assertIn("failed ([Errno 5] I/O error)", text)
+
     def test_state_in_a_custom_directory_no_loop_uses_now_refuses_the_restore(self):
         for custom, allow in ((self.home / "custom", []), (self.root / "away", ["away"])):
             with self.subTest(custom.name):
@@ -161,6 +188,45 @@ class UndoCovers(Fixture):
                     self.assert_refused_untouched(foreign)
                     foreign.unlink()
             self.config.unlink(missing_ok=True)
+
+    def test_an_archive_whose_loop_file_does_not_load_is_refused_as_its_dry_run_says(self):
+        """#3884: the restore stopped over it half way, with its files in place and the pause on."""
+        good = self.root / "good.tar.gz"
+        backup.create(good)
+        raw = self.config.read_text()
+        self.wipe()
+        before = self.install()
+        for data, why in ((raw.replace("owner/one", "not-a-repo").encode(), "does not load ("),
+                          (json.dumps({**json.loads(raw), "id": "two"}).encode(), "has the id 'two'"),
+                          (raw.encode("utf-8-sig"), "does not load ("),       # review of #3887, F2
+                          (raw.encode("utf-16"), "does not load (")):
+            def edit(manifest):
+                next(e for e in manifest["files"] if e["path"] == str(self.config))["member"] = "files/one"
+                manifest["routes"] = {}
+            tb.rewrite_manifest(good, self.archive, edit, {"files/one": data})
+            for dry_run in (True, False):
+                with self.subTest(data=data[:20], dry_run=dry_run):
+                    code, text = self.restore(dry_run=dry_run)
+                    self.assertEqual((code, self.install()), (2, before), text)
+                    self.assertIn(f"REFUSED — {self.config}: the archive's loop file {why}", text)
+                    self.assertIn("nothing was written", text)
+                    self.assertIsNone(migrate.migrating())
+
+    def test_a_loop_that_needs_the_runtime_file_is_restored_with_it(self):
+        """Review of #3887, F1: it does not load on a host that has lost that file too."""
+        raw = json.loads(self.config.read_text())
+        self.config.write_text(json.dumps({**raw, "clone": "", "concurrency": 2}))
+        for name in config.HOST_FILES["runtime"]:
+            with self.subTest(name=name):
+                (self.home / "diaktoros-runtime.json").replace(self.home / name)
+                backup.create(self.archive)
+                for path in (self.config, self.home / name, routes.subs_path()):
+                    path.unlink()
+                for dry_run in (True, False):
+                    code, text = self.restore(dry_run=dry_run)
+                    self.assertEqual(code, 0, text)
+                self.assertEqual(config.load_id("one")["concurrency"], 2)
+                self.archive.unlink()
 
     def with_a_lock(self, lock: Path) -> None:
         """An archive that puts data at ``lock``, where the live install has an empty file."""
@@ -775,6 +841,23 @@ class WrittenMeanwhile(Fixture):
         self.assertFalse(self.config.exists())
         self.assertEqual(self.undo_archives(), [])
 
+    def test_a_loop_file_that_does_not_load_refuses_the_restore_onto_an_empty_install(self):
+        """#3882: no undo backup reads it there, and the restore stopped over it half way."""
+        backup.create(self.archive)
+        self.wipe()
+        bad = config.config_dir() / "bad.json"
+        bad.write_text("{")
+        before = self.install()
+        for dry_run in (True, False):
+            code, text = self.restore(dry_run=dry_run)
+            self.assertEqual((code, self.install()), (2, before), text)
+            self.assertIn(f"{bad}: ", text)
+        self.assertIn("nothing was written", text)
+        self.assertIsNone(migrate.migrating())
+        bad.unlink()
+        code, text = self.restore()
+        self.assertEqual(code, 0, text)
+
 
 class ListedTwice(Fixture):
     """Review of #3802, F9: a backup lists a file once for each loop whose ``state_dir`` holds it,
@@ -852,6 +935,19 @@ class ListedTwice(Fixture):
                 self.assertEqual(paused and {key: paused[key] for key in left}, interrupted)
                 for path in (migrate.marker_path(), *self.undo_archives()):
                     path.unlink(missing_ok=True)
+
+    def test_an_archive_that_lists_the_pause_marker_restores_as_its_dry_run_says(self):
+        """#3863: the dry run was clean, and the restore refused over the marker it had made."""
+        good = self.root / "good.tar.gz"
+        backup.create(good)
+
+        def add(manifest):
+            entry = next(e for e in manifest["files"] if e["path"] == str(self.queue))
+            manifest["files"].append({**entry, "path": str(migrate.marker_path())})
+        tb.rewrite_manifest(good, self.archive, add)
+        self.queue.write_text(LIVE)
+        self.assert_undoable(self.queue)
+        self.assertIsNone(migrate.migrating())
 
     def test_a_marker_an_archive_kept_does_not_refuse_the_restore_over_another_pause(self):
         """Review of #3852: ``migrating.left`` is in an archive taken over an interrupted

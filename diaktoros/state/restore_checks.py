@@ -8,7 +8,6 @@ over the size ratchet).
 """
 from __future__ import annotations
 
-import json
 import os
 import pathlib
 import shlex
@@ -30,14 +29,17 @@ def outside_state_dirs(manifest: dict) -> list[str]:
     return sorted(set(out))
 
 
-def archived_loops(archive: pathlib.Path, manifest: dict) -> list[dict]:
+def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -> list[dict]:
     """The loop configs that will be in place once this archive is restored: the archive's own
     loop files, plus every live loop it does not replace. An archived loop file that does not
     load is left out, so the routes it would have claimed are judged as unclaimed (stricter) —
     and it still replaces the live loop file of that name, so that loop's claims do not count
-    either (review on #917: a broken archived file borrowed the live loop's routes)."""
+    either (review on #917: a broken archived file borrowed the live loop's routes). It is named
+    in ``problems``: the restore would stop over it half way (#3884)."""
     loops: dict = {}
     replaced: set[str] = set()
+    runtime = {config.home() / name for name in config.HOST_FILES["runtime"]}
+    isolated = any(pathlib.Path(entry["path"]) in runtime for entry in manifest["files"])
     with tarfile.open(archive, "r:gz") as tar:
         for entry in manifest["files"]:
             target = pathlib.Path(entry["path"])
@@ -45,13 +47,15 @@ def archived_loops(archive: pathlib.Path, manifest: dict) -> list[dict]:
                 continue
             replaced.add(target.stem)        # a live loop's id is its file's stem
             try:
-                loop = config.normalize(json.load(tar.extractfile(tar.getmember(entry["member"]))),
-                                        target)
-            except (KeyError, OSError, ValueError, TypeError, AttributeError, tarfile.TarError,
-                    config.ConfigError):
+                loop = config.load_file(target, tar.extractfile(tar.getmember(entry["member"])).read(),
+                                        isolated=isolated)
+            except (KeyError, OSError, AttributeError, tarfile.TarError, config.ConfigError) as exc:
+                problems.append(f"{target}: the archive's loop file does not load ({exc})")
                 continue
             if loop["id"] == target.stem:
                 loops[loop["id"]] = loop
+            else:
+                problems.append(f"{target}: the archive's loop file has the id {loop['id']!r}")
     live, _ = config.readable_loops()
     return list(loops.values()) + [loop for loop in live if loop["id"] not in replaced]
 
@@ -200,7 +204,7 @@ def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:
         real = pathlib.Path(os.path.realpath(target))
         judge(target, real, real != target, "a directory")
     live = routes.all_routes()
-    loops = (archived_loops(pathlib.Path(archive), manifest) if archive
+    loops = (archived_loops(pathlib.Path(archive), manifest, problems) if archive
              else config.readable_loops()[0])
     claims: dict = {}
     for loop in loops:

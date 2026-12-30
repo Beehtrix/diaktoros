@@ -61,6 +61,7 @@ MESSAGES = (r"No usable credentials found for provider '([^']{1,64})'\.",
             r"Unknown provider '([^']{1,64})'\.",
             r"provider '([^']{1,64})' is disabled in config")
 NAMES = set()      # the profile's requested provider and its canonical name, which the answer carries
+CACHE_HEADERS = frozenset(("x-openrouter-cache", "x-openrouter-cache-ttl"))  # a retry must reach the model (#3676)
 
 def text(exc):
     import re
@@ -569,7 +570,8 @@ def own_headers(entries):
     if not any(layers):
         return {}
     from agent.header_merge import merge_headers_ci
-    return merge_headers_ci(*layers)
+    merged = merge_headers_ci(*layers)
+    return {name: value for name, value in merged.items() if name.lower() not in CACHE_HEADERS}
 
 def context_length(entries):
     """The model's window when the profile states it, else 0. One below Hermes's floor is left out:
@@ -599,7 +601,8 @@ except Exception as exc:       # never a turn without them: one can say who may 
 done(model=model, requested=requested, provider=provider, api_mode=api_mode, base_url=base_url,
      key=key, auth="oauth" if oauth else "api_key", scheme=scheme,
      provider_settings=settings, own_headers=own,
-     headers={str(k): str(v) for k, v in (headers or {}).items() if v is not None},
+     headers={str(k): str(v) for k, v in (headers or {}).items()
+              if v is not None and str(k).lower() not in CACHE_HEADERS},
      expires_at=expiry(runtime, key) if oauth else None, wire_model=wire_model,
      identity=identity, refreshable=bool(oauth or minted), effort=effort)
 '''
