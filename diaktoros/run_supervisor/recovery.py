@@ -9,7 +9,6 @@ from .. import util
 # A gate answers within about 20 seconds in all (``gate.failures``), so its sweep of each pool is
 # short. Half of it is left for disk commands (``native_cleanup.disk_seconds``): a busy image gets
 # its forced eject after a second or two, and one still attached waits for the watchdog's sweep.
-# An idle one takes about 0.1 to 0.3 s in all on GitHub's hosted Macs (4 of 409 over a second).
 GATE_SWEEP_SECONDS = 4
 
 
