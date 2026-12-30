@@ -66,19 +66,35 @@ def blank_ledger(undo: list, staged: list, found: dict | None, blanked: dict) ->
                 blanked[aside] = file.read(size)
                 file.seek(0)
                 file.write(bytes(len(blanked[aside])))
-    if was is not None and asides[1].read_bytes()[BLANK[1]:] != was[BLANK[1]:]:
-        raise written_meanwhile(undo[-4][0])
+    if was is not None:
+        now = asides[1].read_bytes()
+        if asides[1] in blanked:
+            blanked[asides[1]] += now[32:]     # all of it: a program can still empty it
+        if now[32:] != was[32:]:
+            raise written_meanwhile(undo[-4][0])
 
 
 def _unblank(asides: list, blanked: dict) -> str:
     """Write back what ``blank_ledger`` kept, or say why that failed: a ledger whose header is
-    still blank is not put back."""
+    still blank is not put back. A header a commit has written since stays. The ``-wal`` is before
+    the ledger's header: no program can write until that is back, and a commit would start a blank
+    ``-wal`` over. The ``-shm`` is left blank, and SQLite rebuilds it: what it holds, a program that
+    only read may have made from the blank ``-wal``."""
     try:
-        for aside in filter(blanked.get, asides):
-            with aside.open("r+b") as file:
-                if file.read(len(blanked[aside])) == bytes(len(blanked[aside])):
-                    file.seek(0)       # else a commit since has written its own, or emptied it
-                    file.write(blanked[aside])
+        for at in (1, 2, 1, 0, 3) if blanked and len(asides) == 4 else ():
+            kept = blanked.get(asides[at])
+            if not kept:
+                continue
+            with asides[at].open("r+b") as file:
+                now = file.read(len(kept))
+                file.seek(0)
+                if at == 2:
+                    file.write(bytes(len(kept)))
+                elif not any(now[:BLANK[at]]):
+                    if len(now) == len(kept):
+                        file.write(kept[:BLANK[at]])
+                    elif not any(asides[0].read_bytes()[:BLANK[0]]):
+                        file.write(kept)       # emptied while it was blank, not into the ledger
     except OSError as exc:
         from . import backup  # noqa: PLC0415 - it imports this module
         return (f"{exc}; its header is blank now, and the newest pre-restore backup in "

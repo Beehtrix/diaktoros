@@ -603,7 +603,8 @@ class WrittenMeanwhile(Fixture):
                     con.commit()
                     if then:
                         con.execute(f"PRAGMA wal_checkpoint({then})").fetchall()
-                self.assert_late_commit_kept(at, reset, write, f"SELECT x FROM late{row}", [(row,)])
+                self.assert_late_commit_kept(at, reset, write, f"SELECT x FROM late{row}", [(row,)],
+                                             read=not then)
 
     def test_a_small_commit_while_the_old_ledger_is_blanked_stops_the_restore(self):
         """Review of #3864, F2: it changed only the first bytes of a ``-wal`` it started over."""
@@ -627,7 +628,21 @@ class WrittenMeanwhile(Fixture):
                     self.assert_late_commit_kept(at, "RESTART", write, "SELECT x FROM late", rows,
                                                  before=last)
 
-    def assert_late_commit_kept(self, at, reset, write, query, rows, before=None) -> None:
+    @contextlib.contextmanager
+    def read_before_rollback(self, con):
+        """``con`` reads the ledger while it is blank: SQLite refuses, but has rebuilt the ``-shm``
+        from the blank ``-wal`` (review of #3864, F4)."""
+        real = restore_undo.roll_back
+
+        def roll_back(*a, **kw):
+            with contextlib.suppress(sqlite3.DatabaseError):
+                con.execute("SELECT count(*) FROM sqlite_master").fetchall()
+            return real(*a, **kw)
+        with mock.patch.object(restore_undo, "roll_back", roll_back) if con \
+                else contextlib.nullcontext():
+            yield
+
+    def assert_late_commit_kept(self, at, reset, write, query, rows, before=None, read=False) -> None:
         """``write`` commits as the header ``at`` is about to be blanked: the restore stops, and
         the live ledger has the rows, also once every connection is closed."""
         migrate.marker_path().unlink(missing_ok=True)
@@ -651,7 +666,7 @@ class WrittenMeanwhile(Fixture):
                     if len(opened) == at + 1:
                         write(con)
                 return real(path, mode, *a, **kw)
-            with mock.patch.object(Path, "open", late):
+            with mock.patch.object(Path, "open", late), self.read_before_rollback(con if read else None):
                 code, text = self.restore()
             self.assertEqual(code, 2, text)
             self.assertIn(f"{self.db} was written while the restore ran", text)
@@ -664,19 +679,113 @@ class WrittenMeanwhile(Fixture):
 
     def test_a_ledger_that_was_blanked_is_put_back_whole(self):
         backup.create(self.archive)
+        for row, read in enumerate((False, True)):
+            migrate.marker_path().unlink(missing_ok=True)
+            with self.subTest(read=read), contextlib.closing(sqlite3.connect(self.db)) as con:
+                con.execute("PRAGMA journal_mode=WAL")
+                con.execute("CREATE TABLE IF NOT EXISTS late (x)")
+                con.execute("INSERT INTO late VALUES (?)", (row,))
+                con.commit()
+                before = [Path(f"{self.db}{end}").read_bytes() for end in ("", "-wal")]
+                with tb.swap_fails_once(self.db, []), self.read_before_rollback(con if read else None):
+                    code, text = self.restore()
+                self.assertEqual(code, 2, text)
+                self.assertEqual(before, [Path(f"{self.db}{end}").read_bytes()
+                                          for end in ("", "-wal")])
+                con.execute("INSERT INTO late VALUES (9)")
+                con.commit()
+            with contextlib.closing(sqlite3.connect(self.db)) as con:
+                self.assertEqual(con.execute("SELECT x FROM late WHERE x < 9").fetchall(),
+                                 [(n,) for n in range(row + 1)])
+                self.assertEqual(con.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        self.assertEqual(self.litter(), [])
+
+    def test_a_commit_copied_into_the_ledger_before_the_rollback_is_not_put_back_over(self):
+        """A checkpoint just before the ``-shm`` is blanked gave the ledger its header again, so the
+        program goes on: what was in the ``-wal`` then is older than the ledger now."""
+        backup.create(self.archive)
+        real, back, opened = Path.open, restore_undo.roll_back, []
         with contextlib.closing(sqlite3.connect(self.db)) as con:
             con.execute("PRAGMA journal_mode=WAL")
-            con.execute("CREATE TABLE late (x)")
+            con.execute("CREATE TABLE other (x)")
             con.commit()
-            before = [Path(f"{self.db}{end}").read_bytes() for end in ("", "-wal", "-shm")]
-            with tb.swap_fails_once(self.db, []):
+
+            def late(path, mode="r", *a, **kw):
+                if mode == "r+b":
+                    opened.append(path)
+                    if len(opened) == 3:
+                        con.execute("CREATE TABLE late (x)")
+                        con.commit()
+                        con.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+                return real(path, mode, *a, **kw)
+
+            def roll_back(*a, **kw):
+                con.execute("INSERT INTO late VALUES (1)")
+                con.commit()
+                con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+                return back(*a, **kw)
+            with mock.patch.object(Path, "open", late), \
+                    mock.patch.object(restore_undo, "roll_back", roll_back):
                 code, text = self.restore()
             self.assertEqual(code, 2, text)
-            self.assertEqual(before[:2], [Path(f"{self.db}{end}").read_bytes()
-                                          for end in ("", "-wal")])
-            con.execute("INSERT INTO late VALUES (1)")
+        with contextlib.closing(sqlite3.connect(self.db)) as con:
+            self.assertEqual(con.execute("SELECT x FROM late").fetchall(), [(1,)])
+            self.assertEqual(con.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+
+    def test_the_old_ledger_used_during_a_rollback_keeps_its_rows(self):
+        """``at``: the header the use comes before, as each is written back. The transaction was
+        open before: SQLite does not refuse it at its commit. The others found by a random test: a
+        commit started the ``-wal`` over once the ledger had its header, a checkpoint emptied it."""
+        backup.create(self.archive)
+
+        def insert(con):
+            with contextlib.suppress(sqlite3.DatabaseError):      # where it is refused, not reported
+                con.execute("INSERT INTO late VALUES (99)")
+                con.commit()
+                return [(99,)]
+            return []
+
+        def empty(con):
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            return []
+
+        def commit(con):
             con.commit()
-        self.assertEqual(self.litter(), [])
+            return [(99,)]
+        for row, (use, at) in enumerate([(commit, 0), *((use, at) for use in (insert, empty)
+                                                        for at in range(4))]):
+            migrate.marker_path().unlink(missing_ok=True)
+            with self.subTest(use=use.__name__, at=at), \
+                    contextlib.closing(sqlite3.connect(self.db)) as con:
+                con.execute("PRAGMA journal_mode=WAL")
+                con.execute("CREATE TABLE IF NOT EXISTS late (x)")
+                con.execute("DELETE FROM late")
+                con.execute("INSERT INTO late VALUES (?)", (row,))
+                con.commit()
+                if use is commit:
+                    con.execute("INSERT INTO late VALUES (99)")
+                real, back, opened, rows = Path.open, restore_undo.roll_back, [], [(row,)]
+
+                def used(path, mode="r", *a, real=real, opened=opened, rows=rows, con=con, use=use,
+                         at=at, **kw):
+                    if mode == "r+b" and opened:
+                        opened.append(path)
+                        if len(opened) == at + 2:
+                            rows.extend(use(con))
+                    return real(path, mode, *a, **kw)
+
+                def roll_back(*a, back=back, opened=opened, **kw):
+                    opened.append(None)
+                    return back(*a, **kw)
+                with mock.patch.object(Path, "open", used), tb.swap_fails_once(self.db, []), \
+                        mock.patch.object(restore_undo, "roll_back", roll_back):
+                    code, text = self.restore()
+                self.assertEqual(code, 2, text)
+                self.assertGreater(len(opened), at + 1)
+                con.close()
+                with contextlib.closing(sqlite3.connect(self.db)) as con:
+                    self.assertEqual(con.execute("SELECT x FROM late").fetchall(), rows)
+                    self.assertEqual(con.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
 
     def test_a_ledger_whose_header_cannot_be_written_back_is_named_and_the_rest_put_back(self):
         backup.create(self.archive)
