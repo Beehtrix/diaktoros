@@ -9,6 +9,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import socketserver
 import tempfile
 import threading
 import time
@@ -51,6 +52,7 @@ class LongStream(unittest.TestCase):
                 except OSError:
                     pass
 
+        self.upstream = Upstream
         upstream = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Upstream)
         thread = threading.Thread(target=upstream.serve_forever)
         thread.start()
@@ -86,7 +88,29 @@ class LongStream(unittest.TestCase):
         self.reply = b'{"x": "' + b'y' * inference_proxy.MAX_RESPONSE + b'"}'
         self.assertEqual(self.ask(_UnixHTTP(str(self.cap.socket_path)))[0], 502)
 
-    def test_it_passes_the_bridge_inside_the_sandbox(self):
+    def test_a_reply_over_its_limit_is_cut_and_the_reason_kept(self):
+        stream, whole = event(TOKEN) * 1000, b'{"x": "' + b'y' * 200_000 + b'"}'
+        why = 'reply cut short: ProxyError: upstream response too large'
+        for status, self.reply, limit, answered, told in (
+                (200, stream, 'MAX_STREAM', 200, why),
+                (200, whole, 'MAX_RESPONSE', 502, why),
+                (429, stream, 'MAX_RESPONSE', 429, f'HTTP 429: {why}'),
+                (500, stream, 'MAX_RESPONSE', 500, f'; {why}')):
+            with self.subTest(status=status, limit=limit), \
+                    mock.patch.object(inference_proxy, limit, 100_000):
+                self.status, self.cap.last_error = status, ''
+                self.label = 'application/json' if self.reply is whole else 'text/event-stream'
+                got, body = self.ask(_UnixHTTP(str(self.cap.socket_path)))
+                self.assertEqual(got, answered)
+                self.assertLessEqual(len(body), 100_000)
+                deadline = time.monotonic() + 2
+                while not self.cap.last_error and time.monotonic() < deadline:
+                    time.sleep(0.01)              # recorded after the reply is relayed
+                self.assertTrue(self.cap.last_error.endswith(told), self.cap.last_error[-200:])
+                self.assertTrue(self.cap.last_error.startswith(
+                    f'HTTP {status}: ' if status >= 400 else why), self.cap.last_error[:200])
+
+    def through_bridge(self, socket_path):
         got = []
         with http.server.HTTPServer(('127.0.0.1', 0), http.server.BaseHTTPRequestHandler) as free:
             port = free.server_port
@@ -96,8 +120,27 @@ class LongStream(unittest.TestCase):
             return 0
         with mock.patch.object(inference_proxy, 'BRIDGE_PORT', port), \
                 mock.patch.object(inference_proxy.subprocess, 'call', side_effect=hermes):
-            inference_proxy.bridge(['hermes'], str(self.cap.socket_path))
-        self.assertEqual([(status, len(body)) for status, body in got], [(200, len(self.reply))])
+            inference_proxy.bridge(['hermes'], str(socket_path))
+        return got[0]
+
+    def test_it_passes_the_bridge_inside_the_sandbox(self):
+        status, body = self.through_bridge(self.cap.socket_path)
+        self.assertEqual((status, len(body)), (200, len(self.reply)))
+
+    def test_the_bridge_keeps_the_limit_itself(self):
+        self.reply = event(TOKEN) * 1000
+        path = self.cap.socket_path.with_name('host.sock')     # a host with no limit of its own
+        host = socketserver.UnixStreamServer(str(path), self.upstream)
+        thread = threading.Thread(target=host.serve_forever)
+        thread.start()
+        self.addCleanup(path.unlink)
+        self.addCleanup(thread.join)
+        self.addCleanup(host.server_close)
+        self.addCleanup(host.shutdown)
+        with mock.patch.object(inference_proxy, 'MAX_STREAM', 100_000):
+            status, body = self.through_bridge(path)
+        self.assertEqual(status, 200)
+        self.assertLessEqual(len(body), 100_000)
 
 
 if __name__ == '__main__':
