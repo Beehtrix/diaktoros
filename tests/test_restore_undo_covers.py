@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
 from diaktoros import cli, config, routes  # noqa: E402
-from diaktoros.state import backup, migrate, restore_undo  # noqa: E402
+from diaktoros.state import backup, migrate, restore_checks, restore_undo  # noqa: E402
 
 SAVED, LIVE = '{"owner/one#7": {"head": "abc"}}', '{"newer": true}'
 
@@ -859,17 +859,25 @@ class WrittenMeanwhile(Fixture):
         self.assertEqual(code, 0, text)
 
     def test_a_restore_refused_over_a_loop_file_says_that_it_can_be_moved_aside(self):
-        """#3885: with something to overwrite, and with nothing."""
+        """#3885: with something to overwrite, also where it is damaged after the restore's own
+        look and before the undo backup's, and with nothing."""
         backup.create(self.archive)
         bad = config.config_dir() / "bad.json"
-        for wipe in (lambda: None, self.wipe):
-            wipe()
-            bad.write_text("{")
-            code, text = self.restore()
-            self.assertEqual(code, 2, text)
-            self.assertIn(f"cannot restore: {bad}: ", text)
-            self.assertIn("(fix this loop file, or move it aside, and run restore again); nothing "
-                          "was written", text)
+        real = restore_checks.found_now
+        for name, wipe in (("before", None), ("between", None), ("empty", self.wipe)):
+            with self.subTest(name), mock.patch.object(
+                    restore_checks, "found_now",
+                    lambda manifest: (real(manifest), bad.write_text("{"))[0]):
+                bad.unlink(missing_ok=True)
+                if wipe:
+                    wipe()
+                if name != "between":
+                    bad.write_text("{")
+                code, text = self.restore()
+                self.assertEqual(code, 2, text)
+                self.assertIn(f"cannot restore: {bad}: ", text)
+                self.assertIn("(fix this loop file, or move it aside, and run restore again); "
+                              "nothing was written", text)
 
 
 class ListedTwice(Fixture):
