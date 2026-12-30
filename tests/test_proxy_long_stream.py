@@ -35,7 +35,7 @@ def event(payload: dict) -> bytes:
 class LongStream(unittest.TestCase):
     def setUp(self):
         self.reply, self.label = event(TOKEN) * MAX_OUTPUT_TOKENS + event(LAST), 'text/event-stream'
-        self.status = 200
+        self.status, self.promised = 200, None      # ``promised``: a Content-Length to send
         case = self
 
         class Upstream(http.server.BaseHTTPRequestHandler):
@@ -46,6 +46,8 @@ class LongStream(unittest.TestCase):
                 self.rfile.read(int(self.headers['Content-Length']))
                 self.send_response(case.status)
                 self.send_header('Content-Type', case.label)
+                if case.promised is not None:
+                    self.send_header('Content-Length', str(case.promised))
                 self.end_headers()
                 try:
                     self.wfile.write(case.reply)
@@ -109,6 +111,29 @@ class LongStream(unittest.TestCase):
                 self.assertTrue(self.cap.last_error.endswith(told), self.cap.last_error[-200:])
                 self.assertTrue(self.cap.last_error.startswith(
                     f'HTTP {status}: ' if status >= 400 else why), self.cap.last_error[:200])
+
+    def test_a_reply_that_ends_early_is_no_whole_one(self):
+        for self.label, self.reply, answered in (('text/event-stream', event(TOKEN), 200),
+                                                 ('application/json', b'{"choices": []}', 502)):
+            with self.subTest(self.label):
+                self.promised, self.cap.last_error = len(self.reply) + 5, ''
+                self.assertEqual(self.ask(_UnixHTTP(str(self.cap.socket_path)))[0], answered)
+                deadline = time.monotonic() + 2
+                while not self.cap.last_error and time.monotonic() < deadline:
+                    time.sleep(0.01)              # recorded after the reply is relayed
+                self.assertEqual(self.cap.last_error,
+                                 'reply cut short: ProxyError: upstream closed 5 bytes early')
+
+    def test_an_agent_that_hangs_up_on_a_stream_is_no_provider_error(self):
+        relayed = threading.Event()               # set after a reason is kept
+        with mock.patch.object(self.cap, 'add_usage', side_effect=lambda *_: relayed.set()):
+            conn = _UnixHTTP(str(self.cap.socket_path))
+            conn.request('POST', '/v1/chat/completions', body=b'{"stream": true}')
+            response = conn.getresponse()         # 5 MB follow: more than the socket holds
+            response.close()
+            conn.close()
+            self.assertTrue(relayed.wait(10))
+        self.assertEqual(self.cap.last_error, '')
 
     def through_bridge(self, socket_path):
         got = []

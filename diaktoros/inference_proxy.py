@@ -823,6 +823,8 @@ class _NoRedirectConnection:
                 while True:
                     data = response.read1(65536)
                     if not data:
+                        if response.length:        # ``read1`` says nothing of a short body
+                            raise ProxyError(f'upstream closed {response.length} bytes early')
                         return
                     total += len(data)
                     if total > limit:
