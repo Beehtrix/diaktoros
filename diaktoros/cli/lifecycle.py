@@ -699,6 +699,12 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
     lines.append(f"restore: {read} member(s) read back; any ledger snapshot passed SQLite's "
                  "integrity check")
     if args.dry_run:
+        try:
+            restore_checks.preview_covered(manifest)
+        except backup.BackupError as exc:
+            print("\n".join([*lines, "restore: REFUSED — the backup of the live install before it "
+                             f"would fail: {exc}", unwritten]))
+            return 2
         print("\n".join([*lines, unwritten]))
         return 0
     # Everything a restore writes that makes a loop an install (its files, then its routes,

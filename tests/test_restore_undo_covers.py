@@ -35,8 +35,8 @@ class Fixture(tb.Base):
         self.queue = self.state / "queue.json"
         self.archive = self.root / "b.tar.gz"
 
-    def restore(self, archive=None, **kw) -> tuple[int, str]:
-        return self.run_cmd(cli.cmd_restore, file=str(archive or self.archive), dry_run=False,
+    def restore(self, archive=None, dry_run=False, **kw) -> tuple[int, str]:
+        return self.run_cmd(cli.cmd_restore, file=str(archive or self.archive), dry_run=dry_run,
                             force=True, **kw)
 
     def undo_archives(self) -> list[Path]:
@@ -48,7 +48,10 @@ class Fixture(tb.Base):
                 for p in sorted(top.rglob("*")) if p.is_file() and p.suffix != ".lock"}
 
     def assert_undoable(self, queue: Path) -> None:
-        """The restore goes ahead, and restoring the undo archive brings the replaced file back."""
+        """The restore goes ahead, as its dry run says (#3835), and restoring the undo archive brings
+        the replaced file back."""
+        code, text = self.restore(dry_run=True)
+        self.assertEqual((code, self.undo_archives()), (0, []), text)
         code, text = self.restore()
         self.assertEqual(code, 0, text)
         self.assertEqual(queue.read_text(), SAVED)
@@ -60,11 +63,12 @@ class Fixture(tb.Base):
 
     def assert_refused_untouched(self, named: Path, **kw) -> None:
         before = self.install()
-        code, text = self.restore(**kw)
-        self.assertEqual(code, 2, text)
-        self.assertIn("it would not hold 1 file(s) the restore overwrites", text)
-        self.assertIn(f"move them aside: {named})", text)
-        self.assertIn("nothing was written", text)
+        for dry_run in (True, False):              # the preview refuses what the restore does (#3835)
+            code, text = self.restore(dry_run=dry_run, **kw)
+            self.assertEqual(code, 2, text)
+            self.assertIn("it would not hold 1 file(s) the restore overwrites", text)
+            self.assertIn(f"move them aside: {named}{'' if dry_run else ')'}", text)
+            self.assertIn("nothing was written", text)
         self.assertEqual(self.install(), before)
         self.assertEqual(self.undo_archives(), [])
         self.assertIsNone(migrate.migrating())
@@ -706,6 +710,49 @@ class ListedTwice(Fixture):
                     for undo in self.undo_archives():
                         undo.unlink()
                     other.unlink(missing_ok=True)
+
+    def test_an_undo_in_the_state_directory_itself_leaves_the_install_as_paused_as_it_was(self):
+        """#3834: the undo archive holds the marker of the restore it was taken in, and putting it
+        back left the install paused. A pause that a migration left is kept."""
+        self.config.write_text(json.dumps({**json.loads(self.config.read_text()),
+                                           "state_dir": str(self.home / "state")}))
+        backup.create(self.archive)
+        left = {"pid": 1, "started": 1.0}
+        for interrupted in (None, left):
+            with self.subTest(interrupted=interrupted):
+                self.queue.write_text(LIVE)
+                if interrupted:
+                    migrate.marker_path().write_text(json.dumps(interrupted))
+                self.assertEqual(self.restore()[0], 0)
+                self.assertIsNone(migrate.migrating())
+                [undo] = self.undo_archives()
+                self.assertIn(str(migrate.marker_path()),
+                              [entry["path"] for entry in backup.read_manifest(undo)["files"]])
+                code, text = self.restore(undo)
+                self.assertEqual(self.queue.read_text(), LIVE)
+                self.assertEqual(code, 1 if interrupted else 0, text)
+                self.assertEqual("NOT FINISHED" in text, bool(interrupted))
+                paused = migrate.migrating()
+                self.assertEqual(paused and {key: paused[key] for key in left}, interrupted)
+                for path in (migrate.marker_path(), *self.undo_archives()):
+                    path.unlink(missing_ok=True)
+
+    def test_a_marker_an_archive_kept_does_not_refuse_the_restore_over_another_pause(self):
+        """Review of #3852: ``migrating.left`` is in an archive taken over an interrupted
+        migration, and this restore makes that name itself when it finds another one."""
+        now = self.config.read_text()
+        self.config.write_text(json.dumps({**json.loads(now), "state_dir": str(self.home / "state")}))
+        migrate.marker_path().write_text(json.dumps({"pid": 1, "started": 1.0}))
+        with migrate.hold() as left:
+            backup.create(self.archive, held=True, half_moved=left)
+        self.assertIn(str(migrate._kept_path()),
+                      [entry["path"] for entry in backup.read_manifest(self.archive)["files"]])
+        self.config.write_text(now)
+        self.queue.write_text(LIVE)
+        migrate.marker_path().write_text(json.dumps({"pid": 2, "started": 2.0}))
+        code, text = self.restore()
+        self.assertEqual((code, self.queue.read_text()), (1, SAVED), text)
+        self.assertEqual(migrate.migrating()["pid"], 1)
 
 
 if __name__ == "__main__":

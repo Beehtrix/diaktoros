@@ -108,7 +108,8 @@ python -m diaktoros.native_cleanup /exact/reported/private/pool --sweep
 ```
 
 Never delete a backing image that might still be attached or kill a process from
-a diagnostic PID list. Unknown ownership and interrupted setup stay retained.
+a diagnostic PID list. Unknown ownership stays retained; interrupted setup does
+until the host reboots, and the next sweep then removes it.
 The bounded worker reports a timeout without claiming disposal and allows a later
 sweep to retry. A missing image alone is not process-exit proof.
 

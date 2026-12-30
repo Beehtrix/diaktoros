@@ -14,7 +14,7 @@ import pathlib
 import shlex
 import tarfile
 
-from .. import config, route_intent, routes
+from .. import config, route_intent, routes, run_supervisor
 from ..gate import shims as gate_shims
 
 
@@ -256,18 +256,34 @@ def require_covered(writes, manifest: dict) -> None:
             + (" ..." if len(left) > 5 else ""))
 
 
+def preview_covered(manifest: dict) -> None:
+    """``require_covered`` for a dry run (#3835): raise ``BackupError`` when the undo backup of a
+    restore of ``manifest`` made now would refuse it. Lists what that backup would hold and writes
+    nothing."""
+    from . import backup
+    writes = [entry["path"] for entry in manifest["files"]]
+    loops = config.all_loops()
+    listed = backup._listed_files(loops)[0]
+    held = [entry[0] for entry in listed] + unlisted_state(writes, listed, loops)
+    require_covered(writes, {"files": [{"path": path} for path in
+                                       [*held, run_supervisor.production_ledger()]]})
+
+
 def one_each(manifest: dict) -> list[dict]:
     """The entries of ``manifest`` a restore puts back, one for each file. A backup lists a file
     once for every loop whose ``state_dir`` holds it, and the ledger with its sidecars again where
     one holds that. The last entry of a file is the one that counts, as when each was put back in
-    turn, and a ledger's snapshot has what its sidecars held. The empty lock file this restore
-    holds is not one: a new file in its place would let a second restore in."""
+    turn, and a ledger's snapshot has what its sidecars held. The files of the pause this
+    restore holds are not among them: a new lock file would let a second restore in, and the marker
+    of the pause a backup was taken under would outlast this one (#3834). A migration that was
+    unfinished then is in ``migrating``."""
     from . import backup, migrate
     last = {backup._path_key(entry["path"]): entry for entry in manifest["files"]}
     for key in [key for key, entry in last.items() if entry.get("kind") == "ledger"]:
         for suffix in ("-wal", "-shm", "-journal"):
             last.pop(key + suffix, None)
-    last.pop(backup._path_key(migrate.lock_path()), None)
+    for path in (migrate.marker_path(), migrate.lock_path(), migrate._kept_path()):
+        last.pop(backup._path_key(path), None)
     return list(last.values())
 
 
