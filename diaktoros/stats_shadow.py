@@ -29,22 +29,43 @@ def _citation(text: str) -> tuple[str, int | None] | None:
     return found.group(1).lstrip("./"), int(found.group(2)) if found.group(2) else None
 
 
-def _matches(a, b) -> bool:
-    return (a is not None and b is not None and a[0] == b[0]
-            and (a[1] is None or b[1] is None or abs(a[1] - b[1]) <= CITE_NEAR))
+def _near_pairs(mine: list[int], theirs: list[int]) -> int:
+    """The most one-to-one pairs of cited lines at most ``CITE_NEAR`` apart. In line order, the
+    earlier of two lines too far apart can fit nothing later either, so it is set aside."""
+    mine, theirs = sorted(mine), sorted(theirs)
+    i = j = pairs = 0
+    while i < len(mine) and j < len(theirs):
+        if abs(mine[i] - theirs[j]) <= CITE_NEAR:
+            pairs, i, j = pairs + 1, i + 1, j + 1
+        elif mine[i] < theirs[j]:
+            i += 1
+        else:
+            j += 1
+    return pairs
+
+
+def _by_file(texts: list) -> dict[str, list[int | None]]:
+    """The cited lines (None for a citation with no line) per cited file; uncited texts are left
+    out."""
+    lines = defaultdict(list)
+    for cite in map(_citation, texts):
+        if cite is not None:
+            lines[cite[0]].append(cite[1])
+    return lines
 
 
 def _match_findings(shadow: list, real: list) -> tuple[int, int, int]:
-    """``(matched, shadow only, reviewer only)``: each finding pairs with at most one."""
-    left = [_citation(t) for t in real]
+    """``(matched, shadow only, reviewer only)``: each finding pairs with at most one, and as many
+    pair as can, so the order of either list does not matter (#3577)."""
+    ours, others = _by_file(shadow), _by_file(real)
     matched = 0
-    for text in shadow:
-        cite = _citation(text)
-        hit = next((i for i, other in enumerate(left) if _matches(cite, other)), None)
-        if hit is not None:
-            matched += 1
-            left.pop(hit)
-    return matched, len(shadow) - matched, len(left)
+    for path in ours.keys() & others.keys():
+        mine, theirs = ours[path], others[path]
+        near = _near_pairs([n for n in mine if n is not None], [n for n in theirs if n is not None])
+        # A citation with no line fits any in its file, so each adds a pair to the numbered ones
+        # until one side runs out.
+        matched += min(len(mine), len(theirs), near + mine.count(None) + theirs.count(None))
+    return matched, len(shadow) - matched, len(real) - matched
 
 
 # Values bound into one ``IN (...)`` list at most: under SQLite's oldest default limit (999
