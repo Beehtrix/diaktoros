@@ -278,6 +278,26 @@ class ClosingReferences(unittest.TestCase):
                 self.assertEqual(issue_facts.closing_references("acme/w", body), [])
                 self.assertEqual(self.closing(body + "\n\nCloses #5")[0], [5])
 
+    def test_3653_code_in_nested_quotes_and_items_closes_nothing(self):
+        for body in ("> > ```\n> > Fixes #12\n> > ```", "> > `a\n> > Fixes #12`", "> >     Fixes #12",
+                     "> > <!--\n> > Fixes #12\n> > -->", "- > ```\n  > Fixes #12\n  > ```",
+                     "- > `a\n  > Fixes #12`", "> - ```\n>   Fixes #12\n>   ```", "- - `a\n    Fixes #12`",
+                     "> > `a\n> > `b\nc `Fixes #12`", "> > `a\n    # Fixes #12`"):
+            with self.subTest(body):
+                self.assertEqual(issue_facts.closing_references("acme/w", body), [])
+                self.assertEqual(self.closing(body + "\n\nCloses #5")[0], [5])
+
+    def test_3653_a_span_pairs_only_within_its_own_paragraph_or_cell(self):
+        """Backticks pair in the order GitHub reads them, so shown text between two code spans, or
+        between backticks of two blocks, still counts."""
+        for body in ("> > `a\n> > `a\nFixes #12`", "> > `a`\n> > Fixes #12 `b`", "> > > `a\n> > `a\nFixes #12`",
+                     "- > `a\n  > `a\nFixes #12`", "> > `a\n> >\n> > Fixes #12 `b", "> > # `a\n> Fixes #12 `b",
+                     "- # `a\n  Fixes #12 `b", "> - # `a\n>   Fixes #12 `b", "`a\n===\nFixes #12 `b",
+                     "> > Fixes\n> > #12", "- > # `a\nFixes #12 `b",
+                     "| a | b |\n|---|---|\n| ` | Fixes #12 |\n| ` | c |"):
+            with self.subTest(body):
+                self.assertEqual(issue_facts.closing_references("acme/w", body), [12])
+
     def test_3653_text_beside_a_quote_is_not_read_with_it(self):
         """A lazy line's own text counts, and so does text after a quote with no paragraph open."""
         for body in ("> Fixes\n#12", "> a\nFixes #12", "> `a`\nFixes #12 `b`", "> `a\nFixes #12",
@@ -298,9 +318,8 @@ class ClosingReferences(unittest.TestCase):
                      "<details>\n<summary>`x`</summary>\n\nFixes #12\n\n</details>",
                      "a ` b\nFixes #12", "`a\n\nFixes #12 `", "\\`Fixes #12\\`", "\\<!-- Fixes #12 -->",
                      "a \\``` Fixes #12", "`<!--` Fixes #12 `-->`", "```\nFixes #12", "<!-- Fixes #12", "a <!-- Fixes #12",
-                     # Not read as code: raw tags, and a block in a quote inside a quote.
-                     "<pre>Fixes #12</pre>", "<code>Fixes #12</code>",
-                     "> > ```\n> > Fixes #12\n> > ```"):
+                     # Not read as code: raw tags.
+                     "<pre>Fixes #12</pre>", "<code>Fixes #12</code>"):
             with self.subTest(body):
                 self.assertEqual(issue_facts.closing_references("acme/w", body), [12])
 
@@ -314,7 +333,10 @@ class ClosingReferences(unittest.TestCase):
                 ("quote lines", ">\n" * (size // 2)), ("cdata", "<![CDATA[" * (size // 9)),
                 ("instructions", "<?" * (size // 2)), ("tags", "<a b='" * (size // 6)),
                 ("attributes", "<a" + " b" * (size // 2)), ("spaces", "<a" + " " * size),
-                ("items", "- " * (size // 2)), ("escapes", "\\`" * (size // 2)),
+                ("items", "- " * (size // 2)), ("table", "a|b\n-|-\n" + "`|\n" * (size // 3)),
+                ("pipes", "|" * (size // 2) + "\n" + "|-" * (size // 4)),
+                ("dashes", "-" * size + "x|"), ("columns", "a\n" + "-|" * (size // 2) + "x"),
+                ("nested lines", ("> " * 30 + "`a\n") * (size // 63)), ("escapes", "\\`" * (size // 2)),
                 ("lines", "`\n" * (size // 2)), ("lazy lines", "> `a\nb\n" * (size // 7)),
                 ("text beside quotes", "> # `a\nb\n" * (size // 9)),
                 ("lazy after items", "> " + "- " * (size // 2) + "a\nb"),

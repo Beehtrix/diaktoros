@@ -612,6 +612,7 @@ class Gate(Base):
                               ("Quotes `Fixes #12`", False), ("<!-- Fixes #12 -->", False),
                               ("```\nFixes #12\n```", False), ("`x` Fixes #12", True),
                               ("> `Fixes\n#12`", False), ("> Fixes\n#12", True),
+                              ("> > `a\n> > `a\nFixes #12`", True),
                               ("Fixes #012", True), ("Closes ACME/Widgets#12", True),
                               ("Resolves https://github.com/acme/widgets/issues/12", True)):
             with self.subTest(body):
@@ -625,7 +626,8 @@ class Gate(Base):
 
     def test_2310_the_sweep_release_reads_closing_references_as_issue_facts_does(self):
         for body, skipped in (("Fixes acme/widgets#12x", False), ("Fixes #012", True),
-                              ("Quotes `Fixes #12`", False), ("> `Fixes\n#12`", False)):
+                              ("Quotes `Fixes #12`", False), ("> `Fixes\n#12`", False),
+                              ("> > `a\n> > `a\nFixes #12`", True)):
             with self.subTest(body):
                 self.origin, self.open_prs = 7, []
                 self.origin_pr = {"number": 7, "state": "open", "merged": False}

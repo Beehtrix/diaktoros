@@ -30,7 +30,6 @@ statuses nor its HTML are read (#2642 F2).
 from __future__ import annotations
 
 import functools
-import itertools
 import re
 
 RAW = "\x00"            # raw HTML, kept in place of what it holds: refused on an APPROVE
@@ -63,15 +62,6 @@ HTML = [(re.compile(start, re.I), end and re.compile(end, re.I)) for start, end 
     (r"<!--", r"-->"), (r"<\?", r"\?>"), (r"<![A-Za-z]", r">"), (r"<!\[CDATA\[", r"\]\]>"),
     (rf"</?(?:{_BLOCK_TAGS})(?:\s|/?>|$)", None),
     (rf"(?:<[A-Za-z][A-Za-z0-9-]*{_ATTR}*\s*/?>|</[A-Za-z][A-Za-z0-9-]*\s*>)\s*$", None))]
-
-# What ``shown`` reads inside a paragraph: an escape, a backtick run, a comment or a tag; in an
-# HTML block, where a backtick is text, comments alone. Each is found in linear time.
-_SPAN = re.compile(r"\\[!-/:-@\[-`{-~]|`+|" + TAG.pattern.replace("-->|", "", 1))
-_COMMENT = re.compile("<!--")
-_HTML_LINE = "\x01"     # before a line of an HTML block, while ``shown`` reads
-_AFTER = "\x02"         # before a line of text that follows a quote's line, until ``shown`` reads it
-_QUOTE = re.compile(r"[ \t]*> ?")
-_QUOTES = re.compile(r"[ \t]*(?:> {0,3}(?=>))*> ?")       # the markers of a quote in a quote too
 
 
 def width(text: str) -> int:
@@ -207,31 +197,7 @@ def _closing(lines: list[str]):
     return closes
 
 
-def _opens(line: str, para: list, past: int, closes) -> tuple:
-    """The block a line opens, ``past`` columns past its item's content: ``fence_of``'s match,
-    ``html_end``'s answer, and whether the line is too deep to open either. ``closes(block)``,
-    given for a line outside a list, says whether the block ever closes; else it is text."""
-    if past > 3:         # text: it ends nothing (sixteenth review)
-        return None, None, True
-    found, opener = fence_of(line), html_end(line.lstrip(), para)
-    if closes:
-        found = found if found and closes(found) else None
-        opener = opener if opener and closes(opener) else None
-    return found, opener, False
-
-
-def _html_line(line: str, shut, comment: bool, keep: bool) -> str:
-    """What ``unfenced`` leaves of an HTML block's line (``shut``: the match that ends the block
-    there): ``RAW``, or nothing of a comment. With ``keep`` (``shown``) the line stays, marked
-    ``_HTML_LINE``, less the comment that ends on it."""
-    if not keep:
-        return RAW if not comment or tail(line, shut) else ""
-    if not comment:
-        return _HTML_LINE + line
-    return _HTML_LINE + RAW + line[shut.end():] if shut else RAW
-
-
-def unfenced(lines: list[str], blocks: bool = False, inline=None) -> list[str]:
+def unfenced(lines: list[str], blocks: bool = False) -> list[str]:
     """``lines`` with each fenced code block (its fences too) and HTML comment blanked: code or
     hidden text, not items, statuses or headings (seventh review on #2573: a ``diff`` given as
     evidence read as unmarked items), and every other HTML block ``RAW`` (#2636). The lines left
@@ -240,18 +206,13 @@ def unfenced(lines: list[str], blocks: bool = False, inline=None) -> list[str]:
 
     With ``blocks``, for a reader of the blocks alone (``findings``): the lines left keep their
     inline HTML, a fence may open on a list marker's line, and the opening line of a block that
-    never closes (``_closing``; one in a list ends with its item) is text.
-
-    ``inline``, given with ``blocks`` (``shown``), reads each paragraph's text in place of
-    ``visible``; a hidden line is then ``RAW``, and an HTML block's text is kept."""
+    never closes (``_closing``; one in a list ends with its item) is text."""
     out, fence, cols, kinds, html, para = [], None, [], [], None, []
     closes = _closing(lines) if blocks else None
-    read = inline or (None if blocks else visible)
-    hidden = RAW if inline else ""
 
     def flush():                          # the paragraph so far, read inline as one text
-        if read and para:
-            out[len(out) - len(para):] = read("\n".join(para)).split("\n")
+        if not blocks:
+            out[len(out) - len(para):] = visible("\n".join(para)).split("\n") if para else []
         para.clear()
     for line in lines:
         at, ended = indent(line), False
@@ -261,7 +222,7 @@ def unfenced(lines: list[str], blocks: bool = False, inline=None) -> list[str]:
             col, end, comment = html               # inside an HTML block, through its end
             shut = end.search(line) if end is not None else None
             html = None if shut else html
-            out.append(_html_line(line, shut, comment, bool(inline)))
+            out.append(RAW if not comment or tail(line, shut) else "")
             continue
         html = None                                # a blank line ends one with no closing tag
         if fence is not None:
@@ -273,18 +234,23 @@ def unfenced(lines: list[str], blocks: bool = False, inline=None) -> list[str]:
                 if found and at - col <= 3 and found.group(1)[0] == char \
                         and len(found.group(1)) >= size and not found.group(2).strip():
                     fence = None
-                out.append(hidden)
+                out.append("")
                 continue
         if not line.strip():
             flush()
             out.append(line)
             continue
         item, rule = item_of(line, at, cols), rule_of(line, at, cols)
-        found, opener, deep = _opens(line, para, at - max((c for c in cols if c <= at), default=0),
-                                     closes and at < min(cols, default=at + 1) and (
-                                         lambda block: closes(len(out), block)))
+        found, opener = fence_of(line), html_end(line.lstrip(), para)
+        # A fence or comment line too deep for its item is text: it ends nothing (sixteenth review).
+        base = max((c for c in cols if c <= at), default=0)
+        deep = at - base > 3
+        found, opener = (None, None) if deep else (found, opener)
+        if closes and base == 0:
+            found = found if found and closes(len(out), found) else None
+            opener = opener if opener and closes(len(out), opener) else None
         if deep and not para and not item:        # indented code: blanked, as fenced code is
-            out.append(hidden)
+            out.append("")
             continue
         if item and para and not interrupts(item, at, cols, kinds):   # the paragraph's text
             item, line = None, " " * max(at, cols[-1] if cols else 0) + line.lstrip()
@@ -301,11 +267,11 @@ def unfenced(lines: list[str], blocks: bool = False, inline=None) -> list[str]:
             end, comment = opener[0], line.lstrip().startswith("<!--")
             shut = shut_by(line, end)
             html = None if shut else (col, end, comment)
-            out.append(_html_line(line, shut, comment, bool(inline)))
+            out.append(RAW if not comment or tail(line, shut) else "")
             continue
         if found:
             fence = (found.group(1)[0], len(found.group(1)), col)
-            out.append(hidden)
+            out.append("")
             continue
         if item:
             cols.append(item_col(item))
@@ -313,7 +279,7 @@ def unfenced(lines: list[str], blocks: bool = False, inline=None) -> list[str]:
             found = fence_of(line[item.end(2):]) if blocks else None
             if found:                              # it opens on the marker's line
                 fence = (found.group(1)[0], len(found.group(1)), cols[-1])
-                out.append(hidden)
+                out.append("")
                 continue
         out.append(line)
         para.append(line)
@@ -323,9 +289,20 @@ def unfenced(lines: list[str], blocks: bool = False, inline=None) -> list[str]:
     return out
 
 
+# What ``shown`` reads inside a paragraph: an escape, a backtick run, a comment or a tag; in an
+# HTML block, where a backtick is text, comments alone. Each is found in linear time.
+_SPAN = re.compile(r"\\[!-/:-@\[-`{-~]|`+|" + TAG.pattern.replace("-->|", "", 1))
+_COMMENT = re.compile("<!--")
+_QUOTE = re.compile(r" {0,3}> ?")
+_UNDERLINE = re.compile(r" {0,3}(?:=+|-+) *$")       # makes the paragraph above it a heading
+_COLUMNS = re.compile(r" {0,3}\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *$")     # a table's second line
+_PIPE = re.compile(r"(?<!\\)\|")
+_DEEPEST = 32           # quotes and items ``shown`` follows into each other; a deeper marker is text
+
+
 def _spans(text: str, tokens=_SPAN) -> str:
     """``text`` (a paragraph, or an HTML block with ``_COMMENT``) with each code span and comment
-    ``RAW`` and its line breaks kept. One that never closes is text."""
+    ``RAW``. One that never closes is text."""
     last = {run.group(): run.start() for run in re.finditer("`+", text)}    # each length's last run
     last_end = text.rfind("-->")
     out, at = [], 0
@@ -336,89 +313,146 @@ def _spans(text: str, tokens=_SPAN) -> str:
             end = text.index("-->", start + 2) + 3
         elif mark[0] == "`" and last.get(mark, -1) > start:      # none: an escape cut the run
             end = re.compile(rf"(?<!`){mark}(?!`)").search(text, stop).end()
-        hides = end > stop
-        out += [text[at:start], RAW + "\n" * text.count("\n", start, end) if hides else mark]
+        out += [text[at:start], RAW if end > stop else mark]
         at = end
     return "".join(out) + text[at:]
 
 
-def _beside_quote(text: str) -> str:
-    """``_spans`` of a paragraph. One that a quote's line opens is left unread, its other lines
-    marked ``_AFTER``: ``shown`` reads those with the quote or by themselves (``_quoted``)."""
-    return text.replace("\n", "\n" + _AFTER) if _QUOTE.match(text) else _spans(text)
+def _cells(row: str) -> list[str]:
+    row = row.strip(" ")
+    return _PIPE.split(row.removeprefix("|").removesuffix("|"))
 
 
-def _open_after(lines: list[str]) -> bool:
-    """Whether a paragraph is open after ``lines``, a quote's without their markers, whether or not
-    a fence or comment left open there is text. ``runs_on`` asks this of a review and refuses any
-    doubt (an inline tag, a deep line, unlike depths); here those would leave quoted code read."""
-    for blocks in (True, False):
-        paras: list[list[str]] = [[]]
-        unfenced([*lines, _AFTER], blocks, lambda text, paras=paras: paras.append(text.split("\n")) or text)
-        last = paras[-1]
-        if len(last) < 2 or last[-1] != _AFTER or not last[-2].strip(" \t-"):
+def _paragraph(lines: list[str]) -> str:
+    """A paragraph's lines read by ``_spans``; from a table's header on, a cell at a time, as no
+    code span or comment runs from one cell into another."""
+    for at, line in enumerate(lines[1:]):
+        if "|" in line and _COLUMNS.match(line) and len(_cells(line)) == len(_cells(lines[at])):
+            rows = ["|".join(map(_spans, _cells(row))) for row in lines[at:]]
+            return "\n".join([_spans("\n".join(lines[:at])), *rows])
+    return _spans("\n".join(lines))
+
+
+def _deep(line: str) -> int:
+    """The spaces a line starts with, its tabs expanded; a no-break space is text, not indent."""
+    return len(line) - len(line.lstrip(" "))
+
+
+class _Shown:
+    """``shown``'s reading of a body, a line at a time, as CommonMark reads blocks: the quotes and
+    list items a line goes on in, those it opens, then the block its text belongs to."""
+
+    def __init__(self):
+        self.out: list[str] = []
+        self.boxes: list[int] = []       # open quotes (0) and items (their content's column)
+        self.para: list[str] = []        # the open paragraph's lines, without their markers
+        self.block = None                # the open fence (its match) or HTML block (``html_end``'s)
+        self.held: list[str] = []        # that block's lines
+
+    def end_para(self) -> None:
+        if self.para:
+            self.out.append(_paragraph(self.para))
+            self.para = []
+
+    def end_block(self, closed: bool = False) -> None:
+        """End the open fence or HTML block. A fence is hidden, but for one outside every quote
+        and item that never closes: what follows it may not be meant as code."""
+        text = "\n".join(self.held)
+        if isinstance(self.block, re.Match):
+            as_text = "\n\n".join(map(_spans, re.split(r"\n *\n", text)))
+            self.out.append(RAW if closed or self.boxes else as_text)
+        elif self.block:
+            self.out.append(_spans(text, _COMMENT))
+        self.block, self.held = None, []
+
+    def goes_on(self, line: str) -> bool:
+        """Whether ``line`` is the open block's, which it may close."""
+        if isinstance(self.block, re.Match):
+            mark, found = self.block.group(1), FENCE.match(line)
+            shut = found and _deep(line) <= 3 and found.group(1).startswith(mark) and not found.group(2).strip()
+        elif self.block[0] is None and not line.strip(" "):
+            self.end_block()
             return False
-        if len(last) > 2 and not last[-2].strip(" \t="):       # it underlines a heading
-            return False
-    return True
+        else:
+            shut = self.block[0] and self.block[0].search(line)
+        self.held.append(line)
+        if shut:
+            self.end_block(closed=True)
+        return True
 
+    def within(self, line: str) -> tuple[int, str]:
+        """How many of the open quotes and items ``line`` goes on in by its own markers and indent,
+        and what it holds there."""
+        for depth, box in enumerate(self.boxes):
+            quote = None if box else _QUOTE.match(line)
+            if not (quote or box and (_deep(line) >= box or not line.strip(" "))):
+                return depth, line
+            line = line[quote.end() if quote else box:]
+        return len(self.boxes), line
 
-def _quoted(lines: list[str]) -> list[str]:
-    """For each line: ``>`` if it is a block quote's, by its marker or as text that lazily goes on
-    the quote's open paragraph; ``_AFTER`` if it is text beside the quote; else empty. A line that
-    opens a block outside the quote, though ``unfenced`` left it as text, is beside it."""
-    kinds: list[str] = []
-    quote: list[str] = []                 # the quote's lines since its last lazy one
-    for line in lines:
-        text = line.removeprefix(_AFTER)
-        if text == line:
-            found = _QUOTES.match(line)
-            kinds.append(">" if found else "")
-            if found:
-                quote.append(line[found.end():])
-            else:
-                quote = []
-            continue
-        lazy = kinds[-1] == ">" and not item_of(text, indent(text), []) \
-            and not any(_opens(text, [text], indent(text), None)[:2]) and _open_after(quote)
-        kinds.append(">" if lazy else _AFTER)
-        quote = ["text"] if lazy else []           # whatever it holds, the paragraph is open
-    return kinds
+    def opens(self, line: str, para: list) -> tuple[int, str] | None:
+        """The quote or item ``line`` opens, as in ``boxes``, and what it holds there."""
+        if len(self.boxes) >= _DEEPEST:
+            return None
+        if quote := _QUOTE.match(line):
+            return 0, line[quote.end():]
+        item = item_of(line, 0, [])
+        if not item or para and not interrupts(item, 0, [], []):
+            return None
+        return item_col(item), line[item_col(item):]
 
+    def read(self, line: str) -> None:
+        depth, line = self.within(line)
+        inside = depth == len(self.boxes)
+        if self.block and not inside:
+            self.end_block()
+        if self.block and self.goes_on(line):
+            return
+        para = self.para if inside else []            # the paragraph the line is in by its markers
+        while line.strip(" ") and _deep(line) <= 3 and (box := self.opens(line, para)):
+            self.end_para()
+            self.boxes[depth:] = [box[0]]
+            self.out.append(RAW)
+            depth, para, line = depth + 1, [], box[1]
+        self.leaf(line, depth, para)
 
-def _shown(lines: list[str], inline) -> list[str]:
-    """``shown`` for the blocks of ``lines``; an HTML block's lines keep their ``_HTML_LINE``."""
-    out: list[str] = []
-    for html, run in itertools.groupby(unfenced(lines, blocks=True, inline=inline),
-                                       lambda line: line.startswith(_HTML_LINE)):
-        block = list(run)
-        out += _spans("\n".join(block), _COMMENT).split("\n") if html else block
-    return out
+    def leaf(self, line: str, depth: int, para: list) -> None:
+        """Read what a line holds inside its ``depth`` quotes and items. Text goes on an open
+        paragraph, lazily too, without the markers of the quotes and items that hold it."""
+        blank, deep = not line.strip(" "), _deep(line) > 3
+        plain = blank or deep
+        rule = not plain and (BREAK.match(line) or para and _UNDERLINE.match(line))
+        block = None if plain or rule else fence_of(line) or html_end(line.lstrip(" "), self.para)
+        if self.para and not (blank or rule or block):
+            self.para.append(line)
+            return
+        self.end_para()
+        del self.boxes[depth:]
+        if block:
+            self.block, self.held = block, [line]
+            if not isinstance(block, re.Match) and shut_by(line, block[0]):
+                self.end_block(closed=True)
+        elif deep and not blank:                      # indented code
+            self.out.append(RAW)
+        elif rule:
+            self.out.append(_spans(line))
+        elif not blank:
+            self.para.append(line)
 
 
 def shown(text: str) -> str:
     """``text`` without what GitHub shows as code or hides: fenced and indented code, code spans
-    and HTML comments, in a block quote too (#3653). ``RAW`` stands where each was, so the words
-    on either side of it never join. For a reader that would rather count too much than miss
-    text: a fence, span or comment that never closes is text (one in a list item ends with the
-    item), and so is what raw HTML holds, ``<pre>`` and ``<code>`` too, and code over several
-    marked lines of a quote inside a quote, or of one opened on a list marker's line."""
-    lines = _shown(re.sub(f"[{RAW}{_HTML_LINE}{_AFTER}]", "\ufffd", text).splitlines(), _beside_quote)
-    out: list[str] = []
-    in_list = False                       # whether the last quote may sit in a list item
-    for kind_of, run in itertools.groupby(zip(_quoted(lines), lines, strict=True), lambda pair: pair[0]):
-        block = [line for _, line in run]
-        if kind_of == ">":
-            in_list = indent(block[0]) > 0
-            marks = ["" if line.startswith(_AFTER) else ">" for line in block]    # a lazy line has none
-            inner = [_QUOTE.sub("", line, count=1) if mark else line.removeprefix(_AFTER)
-                     for mark, line in zip(marks, block, strict=True)]
-            block = [mark + line for mark, line in zip(marks, _shown(inner, _spans), strict=True)]
-        elif kind_of:                     # in a list its indent says nothing: text, not code
-            block = [line.removeprefix(_AFTER) for line in block]
-            block = _spans("\n".join(block)).split("\n") if in_list else _shown(block, _spans)
-        out += block
-    return "\n".join(out).replace(_HTML_LINE, "")
+    and HTML comments, in quotes and list items too (#3653). ``RAW`` stands where each was and
+    where a quote or an item starts, so the words on either side never join. For a reader that
+    would rather count too much than miss text: a span or comment that never closes is text, so is
+    a fence outside every quote and item, and so is what raw HTML holds, ``<pre>`` and ``<code>``
+    too."""
+    reading = _Shown()
+    for line in re.split(r"\r\n?|\n", text.replace(RAW, "\ufffd")):
+        reading.read(line.expandtabs(4))
+    reading.end_para()
+    reading.end_block()
+    return "\n".join(reading.out)
 
 
 def runs_on(quote: list[str]) -> bool:
@@ -426,7 +460,7 @@ def runs_on(quote: list[str]) -> bool:
     (review of #3434): only when a paragraph is open there, so not after an empty line, a heading,
     a break, code, HTML, an empty item or a link's definition (#3443: one that starts its paragraph).
     A doubtful one is not (lines of unlike depth, a deep last line), so its reader counts the line."""
-    marks = [_QUOTES.match(line).group() for line in quote]
+    marks = [re.match(r"[ \t]*(?:> {0,3}(?=>))*> ?", line).group() for line in quote]
     if RAW in "".join(quote) or len({mark.count(">") for mark in marks}) > 1:
         return False
     inner = [line[len(mark):] for line, mark in zip(quote, marks, strict=True)]

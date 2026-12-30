@@ -396,6 +396,11 @@ class Publish(tif.BrokerWrite):
         self.assertEqual(len(self.pushed), 1)
         self.assertEqual(issue_facts.closing_references(tif.REPO, self.posts()[0][1]["body"]), [A, B, C])
 
+    def test_3653_a_closing_reference_shown_between_code_spans_is_refused(self):
+        with self.assertRaisesRegex(broker_ipc.ProtocolError, "the description closes #99"):
+            self.server._dispatch(self.open_pr(body="> > `a\n> > `a\nFixes #99`"))
+        self.assertEqual((self.pushed, self.posts()), ([], []))
+
     def test_a_members_plan_first_refusal_is_not_a_plan_to_post(self):
         def authorize(loop, *, repo, number, plan_first=False):
             raise broker.PlanRequired(f"issue #{number} needs a plan first")
