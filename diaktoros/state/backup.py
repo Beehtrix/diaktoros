@@ -659,11 +659,12 @@ def _stage(data, target: pathlib.Path) -> pathlib.Path:
 
 def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
              undo: list[tuple[pathlib.Path, pathlib.Path | None]],
-             found: dict | None = None) -> None:
+             found: dict | None = None, blanked: dict | None = None) -> None:
     """Put each staged file in place, journalling in ``undo`` how to take it back: each live file
     it displaces (and, for the ledger, its ``-wal``/``-shm``/``-journal`` sidecars, which belong
     to the live database, not the restored one) is renamed aside first, as ``(path, aside)``; a
-    path that did not exist is ``(path, None)``. The staged file stays, for ``roll_back``."""
+    path that did not exist is ``(path, None)``. The staged file stays, for ``roll_back``.
+    The old ledger is made unusable (``blanked``) before its name is given away."""
     from . import restore_checks, restore_undo  # noqa: PLC0415 - they import the gates
     for tmp, target, ledger in staged:
         sides = [pathlib.Path(str(target) + s) for s in ("-wal", "-shm", "-journal")] if ledger else []
@@ -675,6 +676,9 @@ def _swap_in(staged: list[tuple[pathlib.Path, pathlib.Path, bool]],
                     restore_checks.require_same(path, aside, found, wal=path != target)
             else:
                 undo.append((path, None))
+        if ledger and blanked is not None:
+            restore_undo.require_untouched(undo, staged, found)
+            restore_undo.blank_ledger([aside for _, aside in undo[-4:]], blanked)
         restore_undo.put_new(tmp, target)
 
 
@@ -711,6 +715,7 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
     from . import restore_checks, restore_settle, restore_undo  # noqa: PLC0415 - as above
     staged: list[tuple[pathlib.Path, pathlib.Path, bool]] = []
     undo: list[tuple[pathlib.Path, pathlib.Path | None]] = []
+    blanked: dict[pathlib.Path, bytes] = {}
     try:
         with nothing_written(), tarfile.open(archive, "r:gz") as tar:   # no live file swapped yet
             for entry in manifest["files"]:
@@ -728,10 +733,10 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
             restore_undo.require_links(staged)
             made = {tmp: restore_checks.as_found(tmp) for tmp, _, _ in staged}
         try:
-            _swap_in(staged, undo, found)
-            restore_undo.require_untouched(undo, staged, found)
+            _swap_in(staged, undo, found, blanked)
+            restore_undo.require_untouched(undo, staged, found, blanked)
         except BaseException as exc:
-            left = restore_undo.roll_back(undo, staged, made)
+            left = restore_undo.roll_back(undo, staged, made, blanked)
             if left:
                 raise BackupError(f"restore failed ({exc}) and could not be undone for: "
                                   + "; ".join(left)) from exc
