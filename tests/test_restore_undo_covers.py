@@ -141,6 +141,18 @@ class UndoCovers(Fixture):
         self.assertEqual((code, self.install()), (2, before), text)
         self.assertIn(f"failed ({bad}: ", text)
 
+    def test_a_dry_run_keeps_its_report_when_the_install_cannot_be_read(self):
+        """The same for an ``OSError`` (review of #3881, F1): the restore's own backup catches it."""
+        backup.create(self.archive)
+        with mock.patch.object(backup, "_listed_files", side_effect=OSError(errno.EIO, "I/O error")):
+            code, text = self.restore(dry_run=True)
+            self.assertEqual((code, text.splitlines()[-1]), (2, "dry run: nothing was written"), text)
+            self.assertIn(f"restore: will overwrite {self.config}", text)
+            self.assertIn("would fail: [Errno 5] I/O error", text)
+            code, text = self.restore()
+            self.assertEqual(code, 2, text)
+            self.assertIn("failed ([Errno 5] I/O error)", text)
+
     def test_state_in_a_custom_directory_no_loop_uses_now_refuses_the_restore(self):
         for custom, allow in ((self.home / "custom", []), (self.root / "away", ["away"])):
             with self.subTest(custom.name):
