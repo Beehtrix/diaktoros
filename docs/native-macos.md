@@ -97,7 +97,9 @@ credentials remain host-side behind the scoped sockets.
 
 A busy eject can outlive the agent. Verified process completion with pending
 storage is different from unknown process completion. Recovery sweeps only the
-two exact owned pools. Inspect a reported pool before requesting a sweep:
+two exact owned pools. A webhook gate's sweep takes at most 4 seconds per pool and
+leaves pause notices to the watchdog's sweep, which prints and sends them. Inspect
+a reported pool before requesting a sweep:
 
 ```sh
 python -m diaktoros.native_cleanup /EXACT/REPORTED/POOL

@@ -37,10 +37,10 @@ signal.setitimer(signal.ITIMER_REAL, float(sys.argv[4]) + 2)
 sys.path.insert(0, sys.argv[1])
 from diaktoros.native_cleanup import Manager
 from diaktoros.native_cleanup import observer_notice
-value = Manager(Path(sys.argv[2]), create=False).sweep(
-    seconds=float(sys.argv[4]),
+deliver = {} if sys.argv[5:] else dict(
     notify=lambda message: print(message, flush=True),
     notify_record=lambda identity, message: observer_notice(Path(sys.argv[2]), identity, message))
+value = Manager(Path(sys.argv[2]), create=False).sweep(seconds=float(sys.argv[4]), **deliver)
 with os.fdopen(int(sys.argv[3]), 'w') as target:
     json.dump(value, target)
     target.flush()
@@ -52,8 +52,9 @@ def disk_seconds(seconds: float) -> float:
     return seconds - min(SWEEP_RESERVE, seconds / 2)
 
 
-def bounded_sweep(root: Path, *, seconds=SWEEP_SECONDS):
+def bounded_sweep(root: Path, *, seconds=SWEEP_SECONDS, deliver=True):
     """Bound the host's wait for inventory, disk retries and disposal together.
+    ``deliver``: print waiting notices on stdout and send them; else they wait for a sweep that does.
 
     Only a new waitable worker's group is signalling authority. Timed-out
     receipts remain discovery/retry evidence, never proof of image disposal.
@@ -66,7 +67,8 @@ def bounded_sweep(root: Path, *, seconds=SWEEP_SECONDS):
     with tempfile.TemporaryFile() as result:
         worker = subprocess.Popen(
             [sys.executable, '-I', '-B', '-c', _SWEEP_WORKER_CODE, source,
-             str(Path(root).absolute()), str(result.fileno()), str(seconds)],
+             str(Path(root).absolute()), str(result.fileno()), str(seconds),
+             *([] if deliver else ['keep-notices'])],
             stdin=subprocess.DEVNULL, pass_fds=(result.fileno(),), start_new_session=True)
         try:
             worker.wait(timeout=max(0, seconds - (time.monotonic() - started)))
@@ -254,6 +256,9 @@ class Manager:
 
     def _refresh(self, lease, state, summary):
         if summary['paused'] != state['paused']:
+            if len(state['notices']) >= 8:
+                # Changes only gates saw: nobody was told of these, and the one below says how it is now.
+                state['notices'] = [n for n in state['notices'] if n['state'] != 'pending']
             if len(state['notices']) >= 8:
                 raise AdmissionRefused('cleanup notification outbox is full')
             paused = summary['paused']
