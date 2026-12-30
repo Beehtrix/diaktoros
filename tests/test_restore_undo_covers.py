@@ -117,6 +117,15 @@ class UndoCovers(Fixture):
         self.assertIn(str(self.queue), held)
         self.assertFalse(held & {str(other), str(self.state / "later.json")})
 
+    def test_a_dry_run_makes_no_file_not_even_the_install_lock(self):
+        """#3861: the look at what the undo backup would hold took the host's install lock."""
+        backup.create(self.archive)
+        (config.config_dir() / "install.lock").unlink()
+        before = {path: path.stat().st_mtime_ns for path in self.root.rglob("*")}
+        code, text = self.restore(dry_run=True)
+        self.assertEqual((code, text.splitlines()[-1]), (0, "dry run: nothing was written"), text)
+        self.assertEqual({path: path.stat().st_mtime_ns for path in self.root.rglob("*")}, before)
+
     def test_state_in_a_custom_directory_no_loop_uses_now_refuses_the_restore(self):
         for custom, allow in ((self.home / "custom", []), (self.root / "away", ["away"])):
             with self.subTest(custom.name):

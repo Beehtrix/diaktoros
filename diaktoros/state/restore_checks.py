@@ -263,7 +263,7 @@ def preview_covered(manifest: dict) -> None:
     from . import backup
     writes = [entry["path"] for entry in manifest["files"]]
     loops = config.all_loops()
-    listed = backup._listed_files(loops)[0]
+    listed = backup._listed_files(loops, lock=False)[0]
     held = [entry[0] for entry in listed] + unlisted_state(writes, listed, loops)
     require_covered(writes, {"files": [{"path": path} for path in
                                        [*held, run_supervisor.production_ledger()]]})
