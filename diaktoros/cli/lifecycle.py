@@ -650,8 +650,9 @@ def _pre_restore_snapshot(left: dict | None = None,
                           writes: frozenset[str] = frozenset()) -> pathlib.Path | None:
     """Back up the live install before a restore overwrites it (#1049), through ``backup.create``
     as an ``--out`` archive (so it prunes nothing and is never pruned), and return its path. On
-    failure print why and return None: the restore then writes nothing, since without the
-    snapshot a mistaken or failed restore would leave no way back. It is taken under restore's
+    failure print why and return None (a loop file that does not load raises): the restore then
+    writes nothing, since without the snapshot a mistaken or failed restore would leave no way
+    back. It is taken under restore's
     own marker (``held``), recording what an interrupted run left (``left``, #1054). A path the
     restore is about to write (``writes``) that vanishes while the snapshot reads it fails the
     snapshot, so the restore writes nothing: unlike a plain ``backup`` (#1694), the undo archive
@@ -660,10 +661,9 @@ def _pre_restore_snapshot(left: dict | None = None,
     try:
         return backup.create(backup.pre_restore_out(), held=True, half_moved=left,
                              must_read=writes)
-    except (backup.BackupError, OSError, sqlite3.Error, config.ConfigError) as exc:
+    except (backup.BackupError, OSError, sqlite3.Error) as exc:
         print(f"cannot restore: the backup of the live install before it failed ({exc}); "
-              "nothing was written — fix what it names (a loop file that does not load can be "
-              "moved aside) and run restore again")
+              "nothing was written — fix what it names and run restore again")
         return None
 
 
@@ -727,10 +727,14 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
     """``_restore``'s writes, in order, under the install lock its caller holds."""
     from ..state import backup, migrate, restore_checks, restore_settle
     with backup.nothing_written():                     # #2594 review: no live write yet
-        config.all_loops()                             # read again after the files (#3882)
-        found = restore_checks.found_now(manifest)     # before the backup reads them (#3535)
-        snapshot = backup.existing(manifest) and _pre_restore_snapshot(
-            left, frozenset(f["path"] for f in manifest["files"]))
+        try:
+            config.all_loops()                         # read again after the files (#3882)
+            found = restore_checks.found_now(manifest)     # before the backup reads them (#3535)
+            snapshot = backup.existing(manifest) and _pre_restore_snapshot(
+                left, frozenset(f["path"] for f in manifest["files"]))
+        except config.ConfigError as exc:
+            raise backup.NothingWritten(f"{exc} (fix this loop file, or move it aside, and run "
+                                        "restore again)") from exc
     if snapshot is None:
         return 2
     if snapshot:
