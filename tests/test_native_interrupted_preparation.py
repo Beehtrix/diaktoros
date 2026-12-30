@@ -66,6 +66,40 @@ class InterruptedPreparation(unittest.TestCase):
                 self.assertEqual(list(pool.volumes.iterdir()), [])
                 self.next_turn(pool)
 
+    def test_a_workspace_still_mounted_after_a_reboot_is_kept(self):
+        real = Path.stat
+
+        def mounted(path, **options):
+            info = real(path, **options)            # mode, inode, device, ...
+            return os.stat_result((*info[:2], info.st_dev + 1, *info[3:])) if path.name == 'mount' else info
+        for left in ('registered', 'created'):
+            with self.subTest(left=left):
+                pool = self.pool(left)
+                w = native_storage.Workspace(64, cleanup_manager=pool)
+                with mock.patch.object(native_recovery, 'boot_identity', return_value=OLD):
+                    receipt = pool.prepare(w)
+                w.mount.mkdir(mode=0o700)
+                (w.mount / 'work').write_text('kept')
+                if left == 'created':
+                    w.image.write_bytes(b'fixture image')
+                    w.image.chmod(0o600)
+                    receipt.update('created', image_identity=native_recovery._identity(w.image.lstat()))
+                receipt.close()
+                os.close(w._disposal_lease)
+                with mock.patch.object(Path, 'stat', mounted):
+                    self.assertTrue(self.sweep(pool, boot=NEW)['paused'])
+                self.assertEqual((w.mount / 'work').read_text(), 'kept')
+
+    def test_a_failed_registration_is_the_error_the_turn_reports(self):
+        # Another error in its place would also decide whether the run is tried again.
+        full = OSError(errno.ENOSPC, 'No space left on device')
+        with mock.patch.object(native_storage.sys, 'platform', 'darwin'), \
+                mock.patch.object(native_storage.Path, 'is_file', return_value=True), \
+                mock.patch.object(native_recovery, 'register', side_effect=full), \
+                self.assertRaises(OSError) as raised:
+            native_storage.Workspace(64, cleanup_manager=self.pool()).__enter__()
+        self.assertIs(raised.exception, full)
+
     def test_a_registration_that_fails_leaves_nothing_behind(self):
         real = os.open
 
