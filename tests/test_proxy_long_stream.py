@@ -96,6 +96,7 @@ class LongStream(unittest.TestCase):
         for status, self.reply, limit, answered, told in (
                 (200, stream, 'MAX_STREAM', 200, why),
                 (200, whole, 'MAX_RESPONSE', 502, why),
+                (400, whole, 'MAX_RESPONSE', 400, f'; {why}'),
                 (429, stream, 'MAX_RESPONSE', 429, f'; {why}'),
                 (500, stream, 'MAX_RESPONSE', 500, f'; {why}')):
             with self.subTest(status=status, limit=limit), \
