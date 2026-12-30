@@ -322,7 +322,7 @@ It does not depend on `comment_webhook`. The watchdog sweep reads the comments o
 
 This is a fragment: merge it into the existing loop without replacing the working seats, and add the adjudicator's token path. Omit `login` and its token entirely for operator-only rulings.
 
-`init --adjudicator-route` and `setup` (which asks "Adjudicate a PR whose rounds are spent? Profile") create the route at install. On an existing loop, turn adjudication on or off with `set`:
+`init --adjudicator-route` and `setup` (which asks "Adjudicate a PR whose rounds are spent? Hermes profile") create the route at install. On an existing loop, turn adjudication on or off with `set`:
 
 ```bash
 hermes dk set --loop "<loop-id>" --adjudicator-profile "<profile>"   # route <id>-breach; --adjudicator-route NAME overrides
