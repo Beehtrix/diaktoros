@@ -76,9 +76,10 @@ PAGED_BY_HAND = {
         "pages until a short page; a failed page or 100 full pages is unknown",
     "diaktoros/doctor/hook_checks.py::_hook_listing::/repos/{}/hooks?per_page=100":
         "pages until a short page; a failed or malformed page is None (unknown)",
-    "diaktoros/stats.py::github::/repos/{}/pulls?state=all&sort=created&direction=desc"
+    "diaktoros/stats.py::_opened_prs::/repos/{}/pulls?state=all&sort=created&direction=desc"
     "&per_page=100&page={}":
-        "pages newest first until the window ends; past GITHUB_PAGES_MAX it says 'capped'",
+        "pages newest first until the window ends; past GITHUB_PAGES_MAX it says 'capped'; "
+        "a repeated or unreadable row is 'partial' (#3555)",
     "diaktoros/release_notes.py::_listed::/repos/{}/pulls?state=closed&sort=updated"
     "&direction=desc&per_page=100&page={}":
         "pages newest-updated first until every commit of the range is matched, the list is "

@@ -645,7 +645,10 @@ Two sources:
   by author; open → merge time; each reviewer's verdicts and time to their first review; and
   how many change-request rounds the loop's reviewer needed per PR. Only the opening is held
   to the window: merges, reviews and rounds are read as GitHub has them now, so a past window
-  counts those that came after its end.
+  counts those that came after its end. The counts are marked as lower bounds when a read
+  failed, when the PR list was inconsistent (a PR opened while the pages were read repeats one,
+  which is counted once; a row with no number or readable date is not counted), or when the
+  window may hold more than the 1,000 newest PRs read.
 
 Read-only: the ledger is opened read-only, and GitHub is only read.
 
