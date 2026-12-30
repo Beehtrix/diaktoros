@@ -269,7 +269,7 @@ class Manager:
 
     def prepare(self, workspace):
         """Serialize admission and receipt registration before any image command."""
-        with recovery.Record(self.root, create=True) as lease:
+        with recovery.Record(self.root, create=True, wait=recovery.POOL_WAIT_SECONDS) as lease:
             state = self._load(lease)
             state['requested_bytes'] = workspace.size_bytes
             summary = self._summary(self._inventory(), workspace.size_bytes)
