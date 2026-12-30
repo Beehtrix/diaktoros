@@ -12,9 +12,10 @@ unreadable is an exclusion, never a guess. An issue-fix hold (``st.fix_holds()``
 the issue waits for its origin PR to merge, so it never excludes that PR (#759).
 
 Order: a stacked PR (its base is another PR's branch) comes after that parent, and is excluded
-while the parent is not itself ready. PRs that change the same files are merged one after another
-(lowest number first), each annotated with the one before it, since the later ones need
-re-checking once the earlier one has landed.
+while the parent is not itself ready. PRs stacked on each other in a cycle have no order: each is
+excluded, and so is whatever is stacked on them (#3225). PRs that change the same files are merged
+one after another (lowest number first), each annotated with the one before it, since the later
+ones need re-checking once the earlier one has landed.
 
 The watchdog sweep (``sweep`` below, never ``hermes dk ready``) sends one ``ready_set`` notice on a change (#654).
 
@@ -24,7 +25,7 @@ gates, as everywhere else. Branch protection is not read; ``mergeable_state`` ``
 from __future__ import annotations
 
 from . import (behind_declined, ci, config, explain, gate, gh, review_grant, ruled_round,
-               ruled_unchecked, stale_approval, transition)
+               ruled_unchecked, stack_order, stale_approval, transition)
 from .gate import failures as gate_failures
 
 # GitHub mergeable_state values that leave a PR mergeable (``unstable`` is only a non-required
@@ -445,18 +446,6 @@ def unlifted(reviews: list) -> list[str]:
             "dismissed" for r in gate.blocking_reviews(reviews)]
 
 
-def _depth(by_number: dict, number: int) -> int:
-    depth, seen = 0, {number}
-    pr = by_number[number]
-    while True:
-        parent = pr["_parent"]
-        if parent is None or parent in seen:
-            return depth
-        seen.add(parent)
-        depth += 1
-        pr = by_number[parent]
-
-
 def build(loop: dict, st, prs: list[dict], reads: dict) -> tuple[list[dict], list[dict]]:
     """``(ready in merge order, excluded)`` from the open PRs and per-number reads.
 
@@ -498,15 +487,21 @@ def build_kinds(loop: dict, st, prs: list[dict],
         info[number] = {"number": number, "title": str(pr.get("title") or "")[:80], "why": why,
                         "_parent": parent, "files": read.get("files")}
     # A stacked PR is ready only once its parent is; parents are judged first (shallowest first).
-    for number in sorted(info, key=lambda n: (_depth(info, n), n)):
+    order, cycles = stack_order.merge_order({n: e["_parent"] for n, e in info.items()})
+    for number in order:
         entry = info[number]
         parent = entry["_parent"]
-        if parent is not None and info[parent]["why"]:
+        if number in cycles:
+            # #3225: no member can merge first, and nothing in the loop retargets one: a person does.
+            ring = " → ".join(f"#{n}" for n in (*cycles[number], cycles[number][0]))
+            entry["why"].append((FAILURE, f"cyclic PR stack ({ring}, each based on the next one's "
+                                          "branch): no merge order until one is retargeted or "
+                                          "closed"))
+        elif parent is not None and info[parent]["why"]:
             entry["why"].append((PENDING, f"stacked on #{parent}, which is not ready"))
         if entry["files"] is None and not entry["why"]:
             entry["why"].append((PENDING, "changed files unreadable: merge order unknown"))
-    ready = sorted((e for e in info.values() if not e["why"]),
-                   key=lambda e: (_depth(info, e["number"]), e["number"]))
+    ready = [info[n] for n in order if not info[n]["why"]]
     out: list[dict] = []
     for entry in ready:
         after = [f"#{entry['_parent']}"] if entry["_parent"] is not None else []

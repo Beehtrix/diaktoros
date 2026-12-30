@@ -6,6 +6,7 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 
 import io
 import pathlib
+import re
 import sys
 import tempfile
 import types
@@ -132,6 +133,51 @@ class Ready(unittest.TestCase):
         text = self.run_ready()
         self.assertNotIn("2. #2", text)
         self.assertIn("stacked on #1, which is not ready", text)
+
+    CYCLE = ("cyclic PR stack ({}, each based on the next one's branch): no merge order until one "
+             "is retargeted or closed")
+
+    def ready_order(self, text):
+        return [int(n) for n in re.findall(r"^  \d+\. #(\d+)", text, re.M)]
+
+    def test_cyclic_stacks_are_excluded_and_other_chains_stay_ready(self):
+        """#3225: two- and three-PR cycles, their descendants, and a healthy chain, in the
+        listing's order and reversed."""
+        self.add(1, base="b2")
+        self.add(2, base="b1")
+        self.add(3, base="b5")
+        self.add(4, base="b3")
+        self.add(5, base="b4")
+        self.add(6, base="b2")                     # on the two-PR cycle
+        self.add(7, base="b6")                     # and on that child
+        self.add(9)                                # a healthy chain, the parent numbered higher
+        self.add(8, base="b9")
+        forward = self.run_ready()
+        self.prs = dict(reversed(self.prs.items()))
+        for text in (forward, self.run_ready()):
+            self.assertEqual(self.ready_order(text), [9, 8])
+            self.assertIn("#8 (after #9)", text)
+            self.assertEqual(text.count(self.CYCLE.format("#1 → #2 → #1")), 2)
+            self.assertEqual(text.count(self.CYCLE.format("#3 → #5 → #4 → #3")), 3)
+            self.assertEqual(text.count("stacked on #2, which is not ready"), 1)
+            self.assertEqual(text.count("stacked on #6, which is not ready"), 1)
+
+    def test_a_cycle_with_one_unready_member_names_the_cycle_on_each(self):
+        self.add(1, base="b2", approved=False)
+        self.add(2, base="b1")
+        text = self.run_ready()
+        self.assertEqual(self.ready_order(text), [])
+        self.assertEqual(text.count(self.CYCLE.format("#1 → #2 → #1")), 2)
+        self.assertEqual(text.count("not approved at head"), 1)
+        self.assertNotIn("which is not ready", text)       # the cycle is the reason, not a wait
+
+    def test_every_ready_parent_precedes_its_child(self):
+        self.add(1, base="b3")
+        self.add(2)
+        self.add(3, base="b4")
+        self.add(4)
+        self.add(5, base="b2")
+        self.assertEqual(self.ready_order(self.run_ready()), [2, 4, 3, 5, 1])
 
     def test_same_file_prs_are_one_after_another(self):
         self.add(3, files=("x.py", "y.py"))
