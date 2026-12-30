@@ -334,6 +334,27 @@ def _save(path: pathlib.Path, data: dict) -> None:
         raise
 
 
+def _is_digest(entry, key: str = "") -> bool:
+    """Is ``entry`` a digest's record? By its own fields or, where damage took those, its key."""
+    if isinstance(entry, dict) and ("batch" in entry or entry.get("event")):
+        return "batch" in entry or entry["event"] == DIGEST_EVENT
+    return f":{DIGEST_EVENT}:" in key
+
+
+def _members(entry: dict) -> list[str]:
+    """The member keys a digest's record names; none for a single notice or a damaged batch."""
+    batch = entry.get("batch")
+    return [m for m in batch if isinstance(m, str)] if isinstance(batch, list) else []
+
+
+def _unreadable_digest(key: str, entry) -> bool:
+    """Is this a digest whose members cannot all be told? ``flush`` never writes an empty batch,
+    so an empty one is damage too."""
+    if not _is_digest(entry, key):
+        return False
+    return not isinstance(entry, dict) or not _members(entry) or _members(entry) != entry["batch"]
+
+
 def expired(entry: dict, now: float) -> bool:
     """Is ``entry`` finished and past ``RETENTION_S``, so the next pruning write forgets it?
 
@@ -342,7 +363,7 @@ def expired(entry: dict, now: float) -> bool:
     them ``digesting`` with nothing to send or settle them by.
     """
     status = entry.get("status")
-    if status not in ("delivered", "failed") or (status == "failed" and entry.get("batch")):
+    if status not in ("delivered", "failed") or (status == "failed" and _is_digest(entry)):
         return False
     at = state.mark_at(entry)  # the one reading rule for ``at`` (#80)
     # A finished entry whose age cannot be read is junk: drop it rather than raise.
@@ -350,7 +371,14 @@ def expired(entry: dict, now: float) -> bool:
 
 
 def _prune(data: dict, now: float) -> None:
+    """Forget junk and ``expired`` entries. A digest whose batch cannot be read stays while any
+    member is ``digesting``: it may be that member's, and once it is gone ``_quarantine_orphans``
+    would take the member for an orphan (#3549)."""
+    waiting = any(isinstance(entry, dict) and entry.get("status") == "digesting"
+                  for entry in data["entries"].values())
     for key, entry in list(data["entries"].items()):
+        if waiting and _unreadable_digest(key, entry):
+            continue
         if not isinstance(entry, dict) or expired(entry, now):
             data["entries"].pop(key, None)
 
@@ -415,9 +443,9 @@ def settle(st, key: str, delivered: bool, now: float | None = None) -> str:
             raise SettleError(f"{key!r} is {status!r}, not 'uncertain': only an uncertain "
                               "entry can be settled")
         for other, rec in entries.items():
-            if isinstance(rec, dict) and key in (rec.get("batch") or []):
+            if isinstance(rec, dict) and key in _members(rec):
                 raise SettleError(f"{key!r} belongs to the digest {other!r}: settle that key")
-        members = [m for m in entry.get("batch") or [] if isinstance(entries.get(m), dict)]
+        members = [m for m in _members(entry) if isinstance(entries.get(m), dict)]
         if delivered:
             entry.update(status="delivered", error="", retryable=False, at=now,
                          delivered_at=now, settled_by="operator", settled_at=now)
@@ -735,7 +763,7 @@ def _quarantine(entries: dict, entry: dict, error: str) -> None:
     under a ``failed`` digest key."""
     entry["status"] = "uncertain"
     entry["error"] = error
-    for member in entry.get("batch") or []:
+    for member in _members(entry):
         record = entries.get(member)
         if isinstance(record, dict) and record.get("status") in ("digesting", "queued"):
             record["status"] = "uncertain"
@@ -747,13 +775,11 @@ def _quarantine_orphans(entries: dict) -> None:
     person settles it by its own key; it is never resent on its own. A digest whose batch cannot
     be read may list any of them, so one of those leaves every member as it is."""
     attached: set[str] = set()
-    for entry in entries.values():
-        if isinstance(entry, dict) and ("batch" in entry or entry.get("event") == DIGEST_EVENT):
-            batch = entry.get("batch")
-            if not isinstance(batch, list) or not all(isinstance(m, str) for m in batch):
-                log("observer: a digest's batch is unreadable: no orphaned member was looked for")
-                return
-            attached.update(batch)
+    for key, entry in entries.items():
+        if _unreadable_digest(key, entry):
+            log("observer: a digest's batch is unreadable: no orphaned member was looked for")
+            return
+        attached.update(_members(entry) if isinstance(entry, dict) else [])
     for key, entry in entries.items():
         if isinstance(entry, dict) and entry.get("status") == "digesting" and key not in attached:
             _quarantine(entries, entry, "its digest is gone from the ledger; settle it")
@@ -799,7 +825,7 @@ def _receipt(st, key: str, claim: str, delivered: bool, error: str = "",
         entry["error"] = "" if delivered else (error or "delivery failed")
         if delivered:
             entry["delivered_at"] = entry["at"]
-            for member in entry.get("batch") or []:
+            for member in _members(entry):
                 record = data["entries"].get(member)
                 if isinstance(record, dict):
                     record["status"] = "delivered"
@@ -810,7 +836,7 @@ def _receipt(st, key: str, claim: str, delivered: bool, error: str = "",
             # are `queued` since its pre-POST failure: left so, they block every later digest (#3548).
             _quarantine(data["entries"], entry, entry["error"])
         else:
-            for member in entry.get("batch") or []:
+            for member in _members(entry):
                 record = data["entries"].get(member)
                 if isinstance(record, dict) and record.get("status") == "digesting":
                     record["status"] = "queued"
@@ -1057,7 +1083,7 @@ def retry(loop: dict, st) -> int:
                 if (status == "failed" and entry.get("retryable") is True
                         and int(entry.get("attempts") or 0) < MAX_ATTEMPTS):
                     pending.append((key, dict(entry)))
-                elif status == "failed" and entry.get("retryable") is True and entry.get("batch"):
+                elif status == "failed" and entry.get("retryable") is True and _is_digest(entry, key):
                     # #1970: a digest whose last allowed attempt failed before its POST. Left
                     # `failed`, its members stay `queued` for ever; settle it like #1320's.
                     _quarantine(data["entries"], entry,
@@ -1065,7 +1091,7 @@ def retry(loop: dict, st) -> int:
                 elif (status == "pending" and now - float(entry.get("at") or 0) > STALE_CLAIM_S
                         and _never_posted(entry)
                         and (int(entry.get("attempts") or 0) < MAX_ATTEMPTS
-                             or not entry.get("batch"))):
+                             or not _is_digest(entry, key))):
                     # #1314: the sender stopped before the POST began (no posting mark), so the
                     # gateway never saw it: a definite pre-POST failure, resent like one. A
                     # legacy claim, written before senders marked the POST, proves nothing and
@@ -1109,7 +1135,7 @@ def resend(loop: dict, st, key: str) -> bool:
         data = _read(st.observations)
         entry = data["entries"].get(key)
         if (not isinstance(entry, dict) or entry.get("status") != "failed"
-                or entry.get("retryable") is not True or entry.get("batch")):
+                or entry.get("retryable") is not True or _is_digest(entry, key)):
             return False
         data["entries"][key] = claim = {**_claim(entry), "at": now, "manual_resend": True}
         _save(st.observations, data)
@@ -1136,8 +1162,8 @@ def _resend(loop: dict, st, pending: list, now: float) -> int:
         block = {"event": entry.get("event") or "notice", "loop": loop.get("id"),
                  "pr": entry.get("number") or "", "head": entry.get("head") or "",
                  "url": entry.get("url") or "", "at": now_iso(), "message": text}
-        if entry.get("batch"):
-            block["count"] = len(entry["batch"])
+        if _members(entry):
+            block["count"] = len(_members(entry))
         if not _mark_posting(st, key, entry["claim"]):
             continue
         delivered, error, uncertain = _post(loop, block, tag, delivery,

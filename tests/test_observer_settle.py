@@ -311,6 +311,69 @@ class DigestRetentionTests(unittest.TestCase):
                 self.assertTrue(any("batch is unreadable" in call.args[0]
                                     for call in said.call_args_list), said.call_args_list)
 
+    BAD_BATCHES = ({"batch": None}, {}, {"batch": []}, {"batch": 5}, {"batch": "m1"},
+                   {"batch": [{"bad": "member"}]}, {"batch": ["m2", 3]})
+
+    def damaged(self, digest):
+        """A ledger with one waiting member and ``digest``, whose batch may have named it."""
+        self.posts.clear()
+        self.write({"m1": {"status": "digesting", "event": "opened", "number": 7,
+                           "message": "opened #7", "attempts": 0, "at": self.start},
+                    DIGEST: digest})
+
+    def test_an_expired_digest_with_an_unreadable_batch_does_not_orphan_its_member(self):
+        # Pruned first, the digest would take with it the only sign that its batch was unreadable.
+        late = self.start + observer.RETENTION_S + 500
+        spent = {"event": observer.DIGEST_EVENT, "message": "1 transition", "retryable": True,
+                 "attempts": observer.MAX_ATTEMPTS, "at": self.start}
+        cases = [({**spent, "status": status, **bad}, after)
+                 for status, after in (("failed", "uncertain"), ("delivered", "delivered"))
+                 for bad in self.BAD_BATCHES]
+        cases += [({"status": "delivered", "at": self.start}, "delivered"), (None, None)]
+        for digest, after in cases:
+            with self.subTest(digest=digest), patch.object(observer, "log") as said:
+                self.damaged(digest)
+                # notify prunes too, and may run before the sweep.
+                self.at(late, lambda: observer.notify(self.loop, self.state, "opened", 8, "b" * 40))
+                self.posts.clear()
+                for sweep in (1, 2):
+                    self.assertEqual(self.retry(late + sweep), 0)
+                entries = json.loads(pathlib.Path(self.state.observations).read_text())["entries"]
+                self.assertEqual(entries["m1"]["status"], "digesting")
+                self.assertIn(DIGEST, entries)
+                self.assertEqual((entries[DIGEST] or {}).get("status"), after)
+                self.assertEqual(self.posts, [])
+                self.assertTrue(any("batch is unreadable" in call.args[0]
+                                    for call in said.call_args_list), said.call_args_list)
+
+    def test_an_owed_digest_with_an_unreadable_batch_is_settled_and_sent_once(self):
+        late = self.start + observer.RETENTION_S + 500
+        for bad in self.BAD_BATCHES:
+            with self.subTest(bad=bad):
+                self.damaged({"event": observer.DIGEST_EVENT, "message": "1 transition",
+                              "status": "uncertain", "attempts": 1, "at": self.start,
+                              "delivery": "d-1", **bad})
+                observer.settle(self.state, DIGEST, delivered=False, now=self.start)
+                self.assertEqual(self.retry(late), 1)
+                self.assertEqual(self.retry(late + 1), 0)
+                self.assertEqual(self.posts, ["d-1"])
+                self.assertEqual(self.statuses(), {"m1": "digesting", DIGEST: "delivered"})
+
+    def test_a_single_notice_whose_key_mentions_a_digest_is_not_one(self):
+        key = "private:7:head:ci_failed:build:digest:x"
+        self.write({key: {"event": "ci_failed", "status": "failed", "retryable": True,
+                          "attempts": observer.MAX_ATTEMPTS, "at": self.start},
+                    "m1": {"status": "digesting", "event": "opened", "number": 7,
+                           "message": "opened #7", "attempts": 0, "at": self.start}})
+        self.retry(self.start + observer.RETENTION_S + 1)
+        self.assertEqual(self.statuses(), {"m1": "uncertain"})
+
+    def test_an_unreadable_delivered_digest_expires_once_no_member_is_digesting(self):
+        self.write({DIGEST: {"event": observer.DIGEST_EVENT, "status": "delivered",
+                             "batch": None, "at": self.start}})
+        self.retry(self.start + observer.RETENTION_S + 1)
+        self.assertEqual(self.statuses(), {})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -181,7 +181,10 @@ Delivered notices, and failed single notices, are forgotten 30 days after their 
 its original id or makes it `uncertain`, however long the watchdog was stopped or the feed muted
 (#3549). A `digesting` member whose digest an older version already forgot becomes `uncertain` on
 the next sweep, to settle by its own key; it is not resent on its own. If any digest's batch cannot
-be read, no member is judged this way and the log says so. Both need a running watchdog and a
+be read, no member is judged this way and the log says so; that digest, even a delivered one, is
+kept while any member is `digesting`, because the member may be its own. Nothing
+settles such a member by command: it stays `digesting` until a person repairs or removes the damaged
+record in the ledger. Both need a running watchdog and a
 configured, unmuted feed: until then the entries stay as they are.
 
 `status` aggregates delivered and owed records rather than proving end-user visibility.
