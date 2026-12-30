@@ -73,30 +73,34 @@ class TraceListingFailure(unittest.TestCase):
 
     hooks = [{"id": 9, "config": {"url": "https://gw.example/webhooks/widgets-review"}}]
 
-    def fetch(self, api):
+    def fetch(self, answer):
         with mock.patch.object(gh, "hooks_read", return_value=(self.hooks, "")), \
-                mock.patch.object(gh, "api", side_effect=api) as calls, \
-                mock.patch.object(gh, "last_error", return_value="HTTP 502"), \
+                mock.patch.object(gh, "request", side_effect=answer) as calls, \
                 self.assertRaises(trace.TraceError) as caught:
             trace.fetch_delivery(LOOP, "wanted-guid", "admin")
         return str(caught.exception), calls.call_count
 
     def test_a_failed_listing_is_not_reported_as_searched(self):
-        message, calls = self.fetch(lambda *args, **kwargs: None)
+        message, calls = self.fetch(
+            lambda *args, **kwargs: gh.Response(None, "HTTP 502", 502, {}))
         self.assertEqual(calls, 1)
         self.assertNotIn("were searched", message)
         self.assertIn("could not be read", message)
         self.assertIn("hook 9 page 1: HTTP 502", message)
 
     def test_a_failure_on_a_later_page_is_also_unfinished(self):
-        pages = iter([[{"id": n, "guid": f"g{n}"} for n in range(100)], None])
+        more = (f'<{gh.API}/repos/acme/widgets/hooks/9/deliveries?per_page=100&cursor=c2>; '
+                'rel="next"')
+        pages = iter([gh.Response([{"id": n, "guid": f"g{n}"} for n in range(100)], "", 200,
+                                  {"link": more}),
+                      gh.Response(None, "HTTP 502", 502, {})])
         message, calls = self.fetch(lambda *args, **kwargs: next(pages))
         self.assertEqual(calls, 2)
         self.assertIn("hook 9 page 2: HTTP 502", message)
 
     def test_an_empty_listing_is_still_a_complete_search(self):
         # Guard: GitHub's own end of the list is an answer, and the refusal says what was searched.
-        message, _ = self.fetch(lambda *args, **kwargs: [])
+        message, _ = self.fetch(lambda *args, **kwargs: gh.Response([], "", 200, {}))
         self.assertIn("the last 300 per hook were searched", message)
 
 
