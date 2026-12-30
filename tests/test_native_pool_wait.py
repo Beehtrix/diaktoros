@@ -81,6 +81,9 @@ class PoolWait(unittest.TestCase):
         self.assertEqual(sup.complete_uncertain(run_id, 'owner', ended.rc, ended.error,
                                                 stopped=ended.stopped, retry=ended.retry), 'succeeded')
 
+    def test_a_turn_waits_longer_than_a_sweep_may_take(self):
+        self.assertGreater(native_recovery.POOL_WAIT_SECONDS, native_cleanup.SWEEP_SECONDS)
+
     def test_a_lease_held_past_the_wait_still_refuses(self):
         with self.sweeping(1), self.assertRaises(BlockingIOError):
             native_recovery.Record(self.pool.root, wait=0.2)

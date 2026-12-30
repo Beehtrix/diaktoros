@@ -76,6 +76,22 @@ class GateSweep(unittest.TestCase):
         self.pool.prepare(w).close()                            # the next turn is admitted
         os.close(w._disposal_lease)
 
+    def test_a_full_store_keeps_the_notices_whose_delivery_failed(self):
+        # They may have reached someone, so they stay on record; one nobody was sent does not.
+        def refused(message):
+            raise RuntimeError('observer down')
+        for _ in range(3):
+            self.refuse_a_turn()
+            self.pool.sweep()                                    # recovered: a second notice
+            self.pool.sweep(notify=refused)                      # both are tried, both fail
+        failed = [n['id'] for n in self.pool.status()['notices']]
+        self.refuse_a_turn()
+        self.pool.sweep()                                        # eight held
+        self.refuse_a_turn()
+        kept = self.pool.status()['notices']
+        self.assertEqual([n['id'] for n in kept if n['state'] == 'uncertain'], failed)
+        self.assertEqual([n['state'] for n in kept], ['uncertain'] * 6 + ['pending'])
+
     def test_a_stuck_sweep_does_not_spend_a_gates_time(self):
         supervisor = run_supervisor.Supervisor(
             self.root / 'runs.sqlite', production_config=self.root / 'runtime.json',
