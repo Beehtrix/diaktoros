@@ -6,7 +6,9 @@ The PRs are the ones the run ledger has a turn for since the date. Each is colle
 turns before the date included) and written only when GitHub says it merged; with ``--offline``
 the merge cannot be read, so a PR is written whether it merged or not and the listing says so.
 A write that fails stops the export there, keeping the files before it. Nothing is written
-outside ``DIR``; a file of the same name is replaced. With no PR turn in the window, ``DIR`` is
+outside ``DIR``; a file of the same name is replaced whole (``util.atomic_write``): a write that
+fails before the rename leaves it as it was, and only a failed sync of ``DIR`` comes after the
+rename, with the new file already in place (#3238). With no PR turn in the window, ``DIR`` is
 not made: a temporary file opened (and removed at once) in it or its nearest existing parent shows
 whether it could be. A PR with a turn there makes it, even one then skipped as not merged (#2494).
 """
@@ -15,14 +17,18 @@ from __future__ import annotations
 import errno
 import json
 import os
+import secrets
 import sqlite3
+import stat
 import tempfile
+from functools import partial
 from pathlib import Path
 
-from . import history, history_render
+from . import history, history_render, util
 from .run_supervisor import ISSUE_SEATS, views
 
 _SUFFIX = {"json": "json", "markdown": "md", "text": "txt"}
+_ACL = "system.posix_acl_access"    # the Linux xattr a file's POSIX ACL is kept in
 NO_LEDGER = "no run ledger"         # an empty window; every other gap is an unreadable ledger
 
 
@@ -81,13 +87,69 @@ def export(loop: dict, db: Path, since: float, out: Path, fmt: str, offline: boo
             continue
         name = f"pr-{number}.{_SUFFIX[fmt]}"
         try:
-            (out / name).write_text(render(data, fmt), encoding="utf-8")
+            util.atomic_write(out / name, render(data, fmt), permit=partial(_permit, out / name))
         except OSError as exc:
             result["failed"] = {"pr": number, "file": name,
                                 "why": exc.strerror or type(exc).__name__}
             break
         result["written"].append({"pr": number, "file": name})
     return result
+
+
+def _permit(path: Path, fd: int) -> None:
+    """Give ``fd``, the empty temp file about to become ``path``, the permissions writing ``path``
+    directly would have left: those of the file it replaces, else those of a new file there.
+    Exports are for publishing, so not ``atomic_write``'s private default (#3238). A link is
+    replaced, not followed, so its target's permissions don't count."""
+    try:
+        old = path.lstat()
+    except FileNotFoundError:
+        old = None
+    if old is None or not stat.S_ISREG(old.st_mode):
+        os.fchmod(fd, _new_file_mode(path))
+        return
+    _copy_acl(path, fd)
+    mode, new = stat.S_IMODE(old.st_mode), os.fstat(fd)
+    if new.st_uid != old.st_uid:        # a set-ID bit must not come to name another owner
+        mode &= ~stat.S_ISUID
+    if new.st_gid != old.st_gid:
+        mode &= ~stat.S_ISGID
+    os.fchmod(fd, mode)
+
+
+def _new_file_mode(path: Path) -> int:
+    """The mode a plain ``open`` gives a new file beside ``path``. Only making one tells: a default
+    ACL on the directory takes the umask's place. The empty file made for it is removed at once."""
+    probe = path.with_name(f".{path.name}.{secrets.token_hex(4)}{util.TEMP_SUFFIX}")
+    fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o666)
+    try:
+        return stat.S_IMODE(os.fstat(fd).st_mode)
+    finally:
+        os.close(fd)
+        os.unlink(probe)
+
+
+def _copy_acl(path: Path, fd: int) -> None:
+    """Give ``fd`` the POSIX access ACL of ``path``, or none when it has none. Under an ACL the
+    mode's group bits are its mask, so the mode alone would open the file to the owning group; and
+    one inherited from the directory may name users the old file kept out. Linux only."""
+    if not hasattr(os, "getxattr"):
+        return
+    absent = (errno.ENODATA, errno.ENOTSUP)         # no ACL, or a filesystem without them
+    try:
+        acl = os.getxattr(path, _ACL, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno not in absent:
+            raise
+        acl = None
+    if acl is not None:
+        os.setxattr(fd, _ACL, acl)
+        return
+    try:
+        os.removexattr(fd, _ACL)
+    except OSError as exc:
+        if exc.errno not in absent:
+            raise
 
 
 def _make(out: Path) -> None:
