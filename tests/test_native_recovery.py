@@ -573,6 +573,27 @@ os._exit(91)
             devices.assert_called_once()
             self.assertEqual(native_recovery.recover(root)['status'], 'absent')
 
+    def test_a_disposed_workspace_still_mounted_is_kept(self):
+        real = Path.stat
+
+        def mounted(path, **options):
+            info = real(path, **options)            # mode, inode, device, ...
+            return os.stat_result((*info[:2], info.st_dev + 1, *info[3:])) if path.name == 'mount' else info
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / 'dk-volume-mounted'
+            root.mkdir()
+            self.fixture(root)
+            work = root / 'mount' / 'work'
+            work.write_text('kept')
+            with native_recovery.Record(root) as receipt:
+                receipt.update('drained')
+                receipt.update('disposed')
+            with mock.patch.object(native_storage.Workspace, '_devices', return_value=[]):
+                with mock.patch.object(Path, 'stat', mounted):
+                    self.assertEqual(native_recovery.recover(root)['status'], 'retained')
+                self.assertEqual(work.read_text(), 'kept')
+                self.assertEqual(native_recovery.recover(root)['status'], 'removed')
+
     def test_discovery_is_bounded_and_does_not_follow_candidate_symlinks(self):
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory).resolve()
