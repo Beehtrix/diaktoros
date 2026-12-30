@@ -8,9 +8,11 @@ as one of the PR's turns.
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import itertools
 import json
 import os
 import pathlib
+import random
 import sqlite3
 import sys
 import tempfile
@@ -383,6 +385,58 @@ class Compare(Ledger):
                          (2, 1, 1))
         self.assertEqual(stats_shadow._match_findings(["a.py:10: x"], ["a.py: no line"]), (1, 0, 0))
         self.assertEqual(stats_shadow._match_findings(["no citation"], ["a.py:1: x"]), (0, 1, 1))
+
+    def test_citation_matching_does_not_depend_on_order(self):
+        # #3577: first fit let one finding take the only citation another could pair with.
+        cases = (
+            (["x.py:20", "x.py:10"], ["x.py:10", "x.py:30"], (2, 0, 0)),
+            (["x.py", "x.py:10"], ["x.py:10", "x.py:90"], (2, 0, 0)),    # the no-line one yields
+            (["x.py:10", "x.py:50"], ["x.py", "x.py:12"], (2, 0, 0)),
+            (["x.py", "x.py:10"], ["x.py", "x.py:90"], (2, 0, 0)),
+            (["x.py:20", "y.py:10", "x.py:10"], ["y.py:21", "x.py:10", "x.py:30"], (2, 1, 1)),
+            (["x.py:10", "none"], ["x.py:20", "none"], (1, 1, 1)),       # 10 apart; uncited
+            (["x.py:10"], ["x.py:21"], (0, 1, 1)),                       # 11 apart
+        )
+        for shadow, real, want in cases:
+            for mine in itertools.permutations(shadow):
+                for theirs in itertools.permutations(real):
+                    with self.subTest(shadow=mine, real=theirs):
+                        self.assertEqual(stats_shadow._match_findings(list(mine), list(theirs)), want)
+
+    def test_citation_matching_finds_as_many_pairs_as_an_exhaustive_search(self):
+        def fits(a, b):
+            return a[0] == b[0] and (None in (a[1], b[1]) or abs(a[1] - b[1]) <= 10)
+
+        def most(mine, theirs):
+            if not mine:
+                return 0
+            return max([most(mine[1:], theirs)]
+                       + [1 + most(mine[1:], theirs[:i] + theirs[i + 1:])
+                          for i, other in enumerate(theirs) if fits(mine[0], other)])
+
+        def text(cite):
+            return cite[0] if cite[1] is None else f"{cite[0]}:{cite[1]}"
+        rng = random.Random(3577)
+        cites = [(path, line) for path in ("x.py", "y.py") for line in (None, 1, 8, 11, 12, 19, 22, 30)]
+        for _ in range(500):
+            mine, theirs = (rng.choices(cites, k=rng.randint(0, 5)) for _ in range(2))
+            pairs = most(mine, theirs)
+            with self.subTest(shadow=mine, real=theirs):
+                self.assertEqual(stats_shadow._match_findings([*map(text, mine)], [*map(text, theirs)]),
+                                 (pairs, len(mine) - pairs, len(theirs) - pairs))
+
+    def test_the_report_counts_the_same_overlap_in_either_order(self):
+        # Through ``shadow_outcomes``, which `stats` and the weekly report read (#3577).
+        b, c = "b" * 40, "c" * 40
+        self.shadow_at(8, b, "REQUEST_CHANGES", "F1: x.py:20: one\nF2: x.py:10: two")
+        self.shadow_at(9, c, "REQUEST_CHANGES", "F1: x.py:10: two\nF2: x.py:20: one")
+        tracked = {}
+        for pr, head in ((8, b), (9, c)):
+            self.real_at(pr, head, "REQUEST_CHANGES")
+            tracked[str(pr)] = {"findings": {"F1": {"text": "x.py:10: a", "head": head},
+                                             "F2": {"text": "x.py:30: b", "head": head}}}
+        self.assertEqual(self.outcomes(tracked)["findings"],
+                         {"matched": 4, "shadow_only": 0, "reviewer_only": 0})
 
 
 class Display(Compare):

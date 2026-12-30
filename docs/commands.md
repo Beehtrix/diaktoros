@@ -645,7 +645,10 @@ Two sources:
   by author; open → merge time; each reviewer's verdicts and time to their first review; and
   how many change-request rounds the loop's reviewer needed per PR. Only the opening is held
   to the window: merges, reviews and rounds are read as GitHub has them now, so a past window
-  counts those that came after its end.
+  counts those that came after its end. The counts are marked as lower bounds when a read
+  failed, when the PR list was inconsistent (a PR opened while the pages were read repeats one,
+  which is counted once; a row with no number or readable date is not counted), or when the
+  window may hold more than the 1,000 newest PRs read.
 
 Read-only: the ledger is opened read-only, and GitHub is only read.
 
@@ -1120,7 +1123,15 @@ recorded, so an edit made while the results are being written counts too, and a 
 that is removed or no longer loads at any point in the run fails every stage.
 `setup` never changes `unattended_fixer_push`.
 
-`setup` asks "Adjudicate a PR whose rounds are spent? Profile [blank = no]" (or takes
+Seven of `setup`'s questions can be answered with none: the fixer's check, the adjudicator, the
+host notice route, the required checks (none = every check), the human-only paths, the shadow
+profile and the review-only authors. Where the settings form has no value the question says
+`blank: none` (or `blank: every check`). Where it has one, the question shows it: Enter keeps it
+and `-` turns it down for this loop. An empty flag (`--shadow-profile=`, `--required-check=`)
+says none too, and `--yes` takes the form's values. With `--no-fixer` the loop needs at least one
+review-only author, so that question does not offer none.
+
+`setup` asks "Adjudicate a PR whose rounds are spent? Hermes profile" (or takes
 `--adjudicator-profile`) and, on a profile, passes `--adjudicator-route <id>-breach` to `init`;
 [`set`](#set) turns adjudication on or off later ([configuration](configuration.md#adjudication)).
 It never turns on issue triage: see [`triage`](#triage).
@@ -2544,7 +2555,11 @@ withdrawn, overruled or upheld by a ruling, disputed, or still open. The outcome
 [`report`](#report) counts, from the same rule.
 
 It never claims a step that has no record: a store it cannot read, or a turn that ended
-with nothing it wrote on record, is printed as a `gap:`. Every free text (review bodies, answers,
+with nothing it wrote on record, is printed as a `gap:`. A write in `broker-audit.jsonl` whose
+time is missing or is not a number between 1970 and 9999 is left out, and one `gap:` says how many
+were; the other writes are still shown. A line of that file that cannot be read as a record (cut
+short, for example) names no PR, so every PR's history gets one `gap:` with the number of such
+lines, saying a write of that PR may be missing. Every free text (review bodies, answers,
 a failed turn's output tail) passes the loop's redactor before it is printed.
 
 ```bash
@@ -2572,6 +2587,25 @@ before it with it. It exits `2` when no loop can be chosen, or when it gets neit
 or both of `--pr` and `--since`, or `--since` without `--out`, or when `--out` cannot be written
 (it names a file or a link to nothing, say). A file that fails to write stops the export there: the listing names it and
 says the export is partial, the files before it are kept, and it exits `2`.
+
+Each file is written beside its destination under a temporary name, then renamed into place, so
+a failed write never leaves half an export. Which one is there after a failure depends on when it
+failed:
+
+- Before the rename (a full disk, say): the previous export of that PR is unchanged, or there is
+  still no file if it had none. The temporary file is removed.
+- After the rename, when syncing `DIR` itself fails: the new export is already in place, but a
+  crash or power loss may still undo the rename. The listing says `could not write` here too. A
+  filesystem that cannot sync a directory at all stops every export at its first file this way.
+
+A replaced file keeps its permission bits and, on Linux, its POSIX ACL. Its owner and group become
+those of a new file in `DIR`. As with any write, the system may clear a set-user-ID or
+set-group-ID bit, and one that would name a different user or group is dropped. NFSv4 and macOS
+ACLs are not carried over. A new file gets what any new file in `DIR` gets: the directory's default
+ACL if it has one, else what your umask gives (`0644` with the usual `022`).
+
+The rename needs write permission on `DIR`, not on the old file, so a read-only `pr-N` file is
+replaced too, and a link of that name is replaced by a file, leaving what it pointed to alone.
 
 <!-- flags:history -->
 | flag | value | default | what it does |

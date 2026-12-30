@@ -34,8 +34,8 @@ PRUNED_DIRS = frozenset({"isolated-runs", "deps", "ci-cache"})
 # At most one invalidation per MIN_GAP seconds: a burst of ledger writes during a turn is
 # delivered once, on the leading edge, and anything after it on the trailing edge.
 MIN_GAP = 5.0
-# A scan that hit its cap cannot prove the unseen part is unchanged, so it still
-# invalidates — but at the polling cadence, never once per scan.
+# A scan that hit its cap, or could not expand a loop's state_dir, cannot prove the unseen
+# part is unchanged, so it still invalidates — but at the polling cadence, never once per scan.
 OVERFLOW_GAP = 30.0
 
 
@@ -47,7 +47,7 @@ def _stamp(path: Path):
                 info.st_ctime_ns)
     except FileNotFoundError:
         return ("missing",)
-    except OSError:
+    except (OSError, ValueError):   # ValueError: a configured path no system call accepts (NUL)
         return ("unavailable",)
 
 
@@ -57,6 +57,10 @@ def _loop_configs(config_dir: Path, state_root: Path):
     Only the state_dir key is read; credential paths mentioned there are never opened. A loop
     without a state_dir uses its default, <state_root>/<id>. Which files are loops is the
     loader's rule (config.config_file_id), never a second filter here.
+
+    One bad file never stops the scan of the others. A state_dir that cannot be expanded (an
+    unknown ~user) has no root to watch, so the scan is reported incomplete (overflow); it is
+    expanded again on every scan, so a repaired one is watched from the next.
     """
     custom, state_dirs, overflow = set(), set(), False
     config_bytes = MAX_CONFIG_BYTES
@@ -84,12 +88,17 @@ def _loop_configs(config_dir: Path, state_root: Path):
                         overflow = True
                         break
                     loop = json.loads(data)
-                except (OSError, ValueError):
+                except (OSError, ValueError, RecursionError):   # RecursionError: JSON nested too deep
                     continue
                 raw = loop.get("state_dir") if isinstance(loop, dict) else None
                 if isinstance(raw, str) and raw:
-                    custom.add(Path(raw).expanduser())
-                    state_dirs.add(Path(raw).expanduser())
+                    try:
+                        root = config.expand_path(raw)
+                    except (RuntimeError, ValueError):
+                        overflow = True
+                        continue
+                    custom.add(root)
+                    state_dirs.add(root)
                 elif isinstance(loop, dict) and not raw:
                     state_dirs.add(state_root / loop_id)
     except OSError:
@@ -115,9 +124,9 @@ class FileSnapshot:
 
     Config JSON is read only to discover loop state dirs. Credential paths
     mentioned there are never opened. Worker-private subtrees (PRUNED_DIRS) directly in a
-    loop's state dir are stamped but not descended. Work is capped; overflow is reported so
-    the watcher can still invalidate at OVERFLOW_GAP rather than claim an incomplete scan is
-    unchanged.
+    loop's state dir are stamped but not descended. Work is capped; overflow (a cap was hit,
+    or a loop's state_dir could not be expanded) is reported so the watcher can still
+    invalidate at OVERFLOW_GAP rather than claim an incomplete scan is unchanged.
     """
 
     def __init__(self, home: Path, config_dir: Path):
