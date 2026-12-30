@@ -213,8 +213,8 @@ class UndoCovers(Fixture):
                     self.assertIsNone(migrate.migrating())
 
     def test_every_archived_file_the_loader_would_read_is_judged(self):
-        """#3889: one listed by its real path where the loop directory is a symlink, and one whose
-        name gives no loop id (``.json``), stopped the restore half way."""
+        """#3889: a file listed by its real path where the loop directory is a symlink, and one whose
+        name gives no loop id (``.json``), passed the dry run and stopped the restore half way."""
         good = self.root / "good.tar.gz"
         backup.create(good)
         valid = json.loads(self.config.read_text())
@@ -225,7 +225,7 @@ class UndoCovers(Fixture):
         before = self.install()
         for name, loop_id in (("one.json", None), (".json", "one"), (".json", ".json"),
                               ("..json", ".")):
-            path = real / name if loop_id is None else self.config.with_name(name)
+            path = real / name             # through the symlink, another check refuses it too
             data = json.dumps({**valid, "id": loop_id}).encode() if loop_id else b"{"
 
             def edit(manifest, path=path):
@@ -238,6 +238,7 @@ class UndoCovers(Fixture):
                     code, text = self.restore(dry_run=dry_run)
                     self.assertEqual((code, self.install()), (2, before), text)
                     self.assertIn(f"REFUSED — {path}: the archive's loop file", text)
+                    self.assertEqual(text.count("REFUSED"), 1, text)
                     self.assertIsNone(migrate.migrating())
 
     def test_a_loop_that_needs_the_runtime_file_is_restored_with_it(self):
