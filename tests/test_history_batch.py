@@ -9,6 +9,8 @@ import errno
 import io
 import json
 import os
+import resource
+import stat
 import sys
 import unittest
 from contextlib import redirect_stdout
@@ -18,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fixer_gating as fg  # noqa: E402
 import test_history as th  # noqa: E402
-from diaktoros import cli, config, gh, history_batch  # noqa: E402
+from diaktoros import cli, config, gh, history_batch, util  # noqa: E402
 from diaktoros.state import ledger  # noqa: E402
 
 SINCE = "2026-09-21"                               # th.T is 2026-09-21 14:13 UTC
@@ -244,6 +246,111 @@ class Batch(fg.Base):
         self.assertIn("this export is partial (none was written before it)", out)
         self.assertIn("0 cycle(s) written", out)
         self.assertNotIn("nothing written", out)
+
+    def export_past_the_size_limit(self, fmt):
+        """Export PRs 7, 8 and 9 with 8's file larger than the process may write, so the kernel
+        takes a part of it and then refuses the rest, as a disk that fills up does."""
+        limit, real = 1 << 20, history_batch.render
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+
+        def render(data, fmt):
+            return "x" * (2 * limit) if data["pr"] == 8 else real(data, fmt)
+
+        with mock.patch.object(history_batch, "render", render):
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+            try:
+                return self.run_cli("--since", SINCE, "--out", str(self.out), "--format", fmt,
+                                    "--offline")
+            finally:
+                resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+    def test_a_failed_write_keeps_the_last_good_export(self):
+        """#3238: a write that fails partway leaves the previous file's bytes and mode, or no
+        file where there was none, and no temp file; the entries after it are not written."""
+        self.cycle()
+        self.other_pr(8, th.T + 700)
+        self.other_pr(9, th.T + 900)
+        self.out.mkdir()
+        for fmt, suffix in (("json", "json"), ("markdown", "md"), ("text", "txt")):
+            for seeded in (True, False):
+                with self.subTest(fmt=fmt, seeded=seeded):
+                    for path in self.out.iterdir():
+                        path.unlink()
+                    bad, after = (self.out / f"pr-{n}.{suffix}" for n in (8, 9))
+                    if seeded:
+                        bad.write_bytes(b"last good 8")
+                        bad.chmod(0o640)
+                        after.write_bytes(b"last good 9")
+                    rc, out = self.export_past_the_size_limit(fmt)
+                    self.assertEqual(rc, 2, out)
+                    self.assertIn(f"could not write {bad.name} (#8): {os.strerror(errno.EFBIG)}",
+                                  out)
+                    self.assertIn("(the files above were kept)", out)
+                    self.assertNotIn("#9", out)
+                    first = self.out / f"pr-7.{suffix}"
+                    self.assertEqual(first.read_text(),
+                                     th.History.run_cli(self, "--format", fmt, "--offline")[1])
+                    self.assertEqual(sorted(self.out.iterdir()),
+                                     [first, bad, after] if seeded else [first])
+                    if seeded:
+                        self.assertEqual((bad.read_bytes(), after.read_bytes()),
+                                         (b"last good 8", b"last good 9"))
+                        self.assertEqual(stat.S_IMODE(bad.stat().st_mode), 0o640)
+
+    def test_a_new_file_follows_the_umask_and_a_replaced_one_keeps_its_mode(self):
+        """#3238: publishing whole does not make an export private, nor wider than it was."""
+        self.cycle()
+        self.addCleanup(os.umask, os.umask(0o022))
+        path = self.out / "pr-7.json"
+        for umask, before, mode in ((0o022, None, 0o644), (0o077, None, 0o600),
+                                    (0o022, 0o600, 0o600), (0o077, 0o664, 0o664)):
+            with self.subTest(umask=oct(umask), before=before):
+                path.unlink(missing_ok=True)
+                os.umask(umask)
+                if before is not None:
+                    path.write_text("old")
+                    path.chmod(before)
+                rc, out = self.run_cli("--since", SINCE, "--out", str(self.out), "--format", "json")
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(json.loads(path.read_text())["pr"], 7)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+                self.assertEqual(os.umask(umask), umask)            # read, not changed
+                self.assertEqual(list(self.out.iterdir()), [path])
+
+    def test_a_link_of_the_files_name_is_replaced_not_followed(self):
+        """#3238: nothing outside DIR is written, and the target's mode is not taken."""
+        self.cycle()
+        self.addCleanup(os.umask, os.umask(0o022))
+        self.out.mkdir()
+        target, path = self.root / "elsewhere", self.out / "pr-7.txt"
+        target.write_text("not an export")
+        target.chmod(0o600)
+        path.symlink_to(target)
+        self.assertEqual(self.run_cli("--since", SINCE, "--out", str(self.out))[0], 0)
+        self.assertFalse(path.is_symlink())
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+        self.assertEqual(target.read_text(), "not an export")
+
+    def test_a_failed_directory_sync_leaves_the_new_file_in_place(self):
+        """#3238, as the docs say: after the rename the new export stands, whole, and the
+        export still stops and reports it."""
+        self.cycle()
+        self.other_pr(8, th.T + 700)
+        self.out.mkdir()
+        path, real = self.out / "pr-7.txt", os.fsync
+        path.write_text("old")
+
+        def fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return real(fd)
+
+        with mock.patch.object(util.os, "fsync", fsync):
+            rc, out = self.run_cli("--since", SINCE, "--out", str(self.out), "--offline")
+        self.assertEqual(rc, 2, out)
+        self.assertIn(f"could not write pr-7.txt (#7): {os.strerror(errno.EIO)}", out)
+        self.assertEqual(path.read_text(), th.History.run_cli(self, "--offline")[1])
+        self.assertEqual(list(self.out.iterdir()), [path])
 
 
 if __name__ == "__main__":

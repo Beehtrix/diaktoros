@@ -6,7 +6,9 @@ The PRs are the ones the run ledger has a turn for since the date. Each is colle
 turns before the date included) and written only when GitHub says it merged; with ``--offline``
 the merge cannot be read, so a PR is written whether it merged or not and the listing says so.
 A write that fails stops the export there, keeping the files before it. Nothing is written
-outside ``DIR``; a file of the same name is replaced. With no PR turn in the window, ``DIR`` is
+outside ``DIR``; a file of the same name is replaced whole (``util.atomic_write``): a write that
+fails before the rename leaves it as it was, and only a failed sync of ``DIR`` comes after the
+rename, with the new file already in place (#3238). With no PR turn in the window, ``DIR`` is
 not made: a temporary file opened (and removed at once) in it or its nearest existing parent shows
 whether it could be. A PR with a turn there makes it, even one then skipped as not merged (#2494).
 """
@@ -16,10 +18,11 @@ import errno
 import json
 import os
 import sqlite3
+import stat
 import tempfile
 from pathlib import Path
 
-from . import history, history_render
+from . import history, history_render, util
 from .run_supervisor import ISSUE_SEATS, views
 
 _SUFFIX = {"json": "json", "markdown": "md", "text": "txt"}
@@ -81,13 +84,28 @@ def export(loop: dict, db: Path, since: float, out: Path, fmt: str, offline: boo
             continue
         name = f"pr-{number}.{_SUFFIX[fmt]}"
         try:
-            (out / name).write_text(render(data, fmt), encoding="utf-8")
+            util.atomic_write(out / name, render(data, fmt), mode=_mode(out / name))
         except OSError as exc:
             result["failed"] = {"pr": number, "file": name,
                                 "why": exc.strerror or type(exc).__name__}
             break
         result["written"].append({"pr": number, "file": name})
     return result
+
+
+def _mode(path: Path) -> int:
+    """The permissions an export to ``path`` gets: those of the file it replaces, else what the
+    umask gives a new file. Exports are for publishing, so not ``atomic_write``'s private default
+    (#3238). A link is replaced, not followed, so its target's permissions don't count."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None and stat.S_ISREG(info.st_mode):
+        return info.st_mode & 0o777
+    umask = os.umask(0o077)         # reading it means setting it: private until put back
+    os.umask(umask)
+    return 0o666 & ~umask
 
 
 def _make(out: Path) -> None:

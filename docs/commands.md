@@ -2573,6 +2573,21 @@ or both of `--pr` and `--since`, or `--since` without `--out`, or when `--out` c
 (it names a file or a link to nothing, say). A file that fails to write stops the export there: the listing names it and
 says the export is partial, the files before it are kept, and it exits `2`.
 
+Each file is written beside its destination under a temporary name, then renamed into place, so
+a failed write never leaves half an export. Which one is there after a failure depends on when it
+failed:
+
+- Before the rename (a full disk, say): the previous export of that PR is unchanged, or there is
+  still no file if it had none. The temporary file is removed.
+- After the rename, when syncing `DIR` itself fails: the new export is already in place, but a
+  crash or power loss may still undo the rename. The listing says `could not write` here too. A
+  filesystem that cannot sync a directory at all stops every export at its first file this way.
+
+A replaced file keeps its permission bits; a new one gets what your umask gives (`0644` with the
+usual `022`). The rename needs write permission on `DIR`, not on the old file, so a read-only
+`pr-N` file is replaced too, and a link of that name is replaced by a file, leaving what it pointed
+to alone.
+
 <!-- flags:history -->
 | flag | value | default | what it does |
 | --- | --- | --- | --- |
