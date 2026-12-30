@@ -56,10 +56,11 @@ def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -
             except (KeyError, OSError, AttributeError, tarfile.TarError, config.ConfigError) as exc:
                 problems.append(f"{target}: the archive's loop file does not load ({exc})")
                 continue
-            if loop["id"] == target.stem:
+            if loop["id"] == config.config_file_id(target.name):
                 loops[loop["id"]] = loop
             else:
-                problems.append(f"{target}: the archive's loop file has the id {loop['id']!r}")
+                problems.append(f"{target}: the archive's loop file has the id {loop['id']!r}, and "
+                                "does not load as that from a file of this name")
     live, _ = config.readable_loops()
     return list(loops.values()) + [loop for loop in live if loop["id"] not in replaced]
 

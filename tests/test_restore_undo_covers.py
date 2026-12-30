@@ -213,24 +213,28 @@ class UndoCovers(Fixture):
                     self.assertIsNone(migrate.migrating())
 
     def test_every_archived_file_the_loader_would_read_is_judged(self):
-        """#3889: one listed by its real path where the loop directory is a symlink, and one named
-        ``.json``, stopped the restore half way."""
+        """#3889: one listed by its real path where the loop directory is a symlink, and one whose
+        name gives no loop id (``.json``), stopped the restore half way."""
         good = self.root / "good.tar.gz"
         backup.create(good)
-        valid = self.config.read_bytes()
+        valid = json.loads(self.config.read_text())
         self.wipe()
         real = self.root / "real"
         config.config_dir().rename(real)
         config.config_dir().symlink_to(real)
         before = self.install()
-        for path, data in ((real / "one.json", b"{"), (self.config.with_name(".json"), valid)):
+        for name, loop_id in (("one.json", None), (".json", "one"), (".json", ".json"),
+                              ("..json", ".")):
+            path = real / name if loop_id is None else self.config.with_name(name)
+            data = json.dumps({**valid, "id": loop_id}).encode() if loop_id else b"{"
+
             def edit(manifest, path=path):
                 next(e for e in manifest["files"] if e["path"] == str(self.config)).update(
                     path=str(path), member="files/one")
                 manifest["routes"] = {}
             tb.rewrite_manifest(good, self.archive, edit, {"files/one": data})
             for dry_run in (True, False):
-                with self.subTest(path=path, dry_run=dry_run):
+                with self.subTest(path=path, loop_id=loop_id, dry_run=dry_run):
                     code, text = self.restore(dry_run=dry_run)
                     self.assertEqual((code, self.install()), (2, before), text)
                     self.assertIn(f"REFUSED — {path}: the archive's loop file", text)
