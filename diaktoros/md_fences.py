@@ -354,7 +354,8 @@ def _shown(lines: list[str], inline) -> list[str]:
     out: list[str] = []
     for html, run in itertools.groupby(unfenced(lines, blocks=True, inline=inline),
                                        lambda line: line.startswith(_HTML_LINE)):
-        out += _spans("\n".join(run), _COMMENT).split("\n") if html else run
+        block = list(run)
+        out += _spans("\n".join(block), _COMMENT).split("\n") if html else block
     return out
 
 
