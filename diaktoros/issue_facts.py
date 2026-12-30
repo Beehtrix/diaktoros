@@ -124,10 +124,11 @@ def _pr_body(loop: dict, number: int) -> str | None:
 def closing_references(repo: str, body: object) -> list[int]:
     """Every issue of ``repo`` the text closes (``Fixes #N``, ``Closes owner/repo#N`` or
     ``Resolves https://github.com/owner/repo/issues/N``), in order of first mention. The one
-    reading of a closing reference in a body: ``fix_hold`` asks it too (#308, #2310)."""
+    reading of a closing reference in a body: ``fix_hold`` asks it too (#308, #2310). One in code
+    or in an HTML comment closes nothing, as on GitHub (``md_fences.shown``, #3653)."""
     pattern = re.compile(_CLOSES.format(repo=re.escape(str(repo))), re.IGNORECASE)
     found: list[int] = []
-    for match in pattern.finditer(body if isinstance(body, str) else ""):
+    for match in pattern.finditer(md_fences.shown(body) if isinstance(body, str) else ""):
         value = int(match.group(1))
         if value not in found:
             found.append(value)
