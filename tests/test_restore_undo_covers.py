@@ -802,6 +802,23 @@ class WrittenMeanwhile(Fixture):
         self.assertFalse(self.config.exists())
         self.assertEqual(self.undo_archives(), [])
 
+    def test_a_loop_file_that_does_not_load_refuses_the_restore_onto_an_empty_install(self):
+        """#3882: no undo backup reads it there, and the restore stopped over it half way."""
+        backup.create(self.archive)
+        self.wipe()
+        bad = config.config_dir() / "bad.json"
+        bad.write_text("{")
+        before = self.install()
+        for dry_run in (True, False):
+            code, text = self.restore(dry_run=dry_run)
+            self.assertEqual((code, self.install()), (2, before), text)
+            self.assertIn(f"{bad}: ", text)
+        self.assertIn("nothing was written", text)
+        self.assertIsNone(migrate.migrating())
+        bad.unlink()
+        code, text = self.restore()
+        self.assertEqual(code, 0, text)
+
 
 class ListedTwice(Fixture):
     """Review of #3802, F9: a backup lists a file once for each loop whose ``state_dir`` holds it,
