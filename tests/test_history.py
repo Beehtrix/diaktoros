@@ -10,6 +10,7 @@ import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_ho
 import argparse
 import io
 import json
+import math
 import sys
 import time
 import unittest
@@ -88,7 +89,7 @@ class History(fg.Base):
         audit.write_text(json.dumps({"repo": fg.REPO, "pr": 7, "old_head": A, "new_head": B,
                                      "role": "fixer", "login": "drey", "operation": "push",
                                      "phase": "reconciled", "outcome": "published", "at": T + 140})
-                         + "\n{torn\n")
+                         + "\n")
         r2 = self.run_row("reviewer", B, T + 300)
         self.insert("INSERT INTO review_receipts(run_id,state,generation,principal_id,review_id,"
                     "verdict,created,confirmed) VALUES(?,?,?,?,?,?,?,?)",
@@ -160,7 +161,7 @@ class History(fg.Base):
             self.assertIn(want, out)
         self.assertLess(out.index("round 1 @"), out.index("pushed bbbbbbb"))
         self.assertLess(out.index("pushed bbbbbbb"), out.index("round 2 @"))
-        self.assertNotIn("gap", out)                       # every turn wrote; the torn line skipped
+        self.assertNotIn("gap", out)                       # every turn wrote
 
     def test_markdown_and_json_carry_the_same_content(self):
         self.cycle()
@@ -283,6 +284,45 @@ class History(fg.Base):
                                          [(A, [(T, "pushed bbbbbbb")]), (B, [(T + 60, "late write")])])
                     else:
                         self.assertLess(out.index("pushed bbbbbbb"), out.index("late write"))
+
+    def test_a_line_that_is_no_record_is_a_gap_of_its_own(self):
+        """#3220 (review of #3904, F1): with every time valid, a line that cannot be read as a
+        record is still said, in every format, as one count with its PR unknown."""
+        torn = json.dumps({"operation": "bad_write", "repo": fg.REPO, "pr": 7, "at": T + 30})[:-9]
+        for name, lines in (("torn", [torn]), ("not an object", ['["bad"]']),
+                            ("nested too deep", ["[" * 200_000]), ("many", [torn] * 20),
+                            ("blank", [""])):
+            self.journal({"operation": "first_write", "head": A, "at": T}, *lines,
+                         {"operation": "second_write", "head": A, "at": T + 60})
+            count = 0 if name == "blank" else len(lines)
+            for form in ("text", "markdown", "json"):
+                with self.subTest(line=name, form=form):
+                    rc, out = self.run_cli("--offline", "--format", form)
+                    self.assertEqual(rc, 0)
+                    self.assertLess(out.index("first write"), out.index("second write"))
+                    self.assertEqual(out.count("could not be read as a record"), min(count, 1))
+                    if count:
+                        self.assertIn(f"broker-audit.jsonl: {count} line(s) could not be read as a "
+                                      "record; which PR they are for is unknown", out)
+                    self.assertNotIn("have no usable time", out)
+                    self.assertNotIn("bad", out)              # nothing of the line itself
+
+    def test_the_last_fraction_of_9999_is_shown_and_year_10000_is_not(self):
+        """#3220 (review of #3904, F2): the journal's times are fractional, so the range ends at
+        the first instant of year 10000, not at the last whole second before it."""
+        end = 253402300800
+        for at, shown in ((end - 1, True), (end - 0.5, True), (math.nextafter(end, 0), True),
+                          (end, False), (float(end), False), (math.nextafter(end, math.inf), False)):
+            self.journal({"operation": "edge_write", "head": A, "at": repr(at)})
+            for form in ("text", "markdown", "json"):
+                with self.subTest(at=at, form=form):
+                    rc, out = self.run_cli("--offline", "--format", form)
+                    self.assertEqual(rc, 0)
+                    self.assertEqual("edge write" in out, shown)
+                    self.assertEqual("1 write record(s) for this PR have no usable time" in out,
+                                     not shown)
+                    if shown and form != "json":
+                        self.assertIn("12-31 23:59", out)
 
     def test_an_untimed_push_record_keeps_the_push_s_other_record_and_its_commit(self):
         """#3220: many bad records are still one gap, and a push whose attempt record has a bad

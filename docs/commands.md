@@ -2546,7 +2546,9 @@ withdrawn, overruled or upheld by a ruling, disputed, or still open. The outcome
 It never claims a step that has no record: a store it cannot read, or a turn that ended
 with nothing it wrote on record, is printed as a `gap:`. A write in `broker-audit.jsonl` whose
 time is missing or is not a number between 1970 and 9999 is left out, and one `gap:` says how many
-were; the other writes are still shown. Every free text (review bodies, answers,
+were; the other writes are still shown. A line of that file that cannot be read as a record (cut
+short, for example) names no PR, so every PR's history gets one `gap:` with the number of such
+lines, saying a write of that PR may be missing. Every free text (review bodies, answers,
 a failed turn's output tail) passes the loop's redactor before it is printed.
 
 ```bash
