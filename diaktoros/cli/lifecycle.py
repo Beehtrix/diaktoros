@@ -727,6 +727,7 @@ def _restore_write(manifest: dict, archive: pathlib.Path, left: dict | None,
     """``_restore``'s writes, in order, under the install lock its caller holds."""
     from ..state import backup, migrate, restore_checks, restore_settle
     with backup.nothing_written():                     # #2594 review: no live write yet
+        config.all_loops()                             # read again after the files (#3882)
         found = restore_checks.found_now(manifest)     # before the backup reads them (#3535)
         snapshot = backup.existing(manifest) and _pre_restore_snapshot(
             left, frozenset(f["path"] for f in manifest["files"]))
