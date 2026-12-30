@@ -16,7 +16,7 @@ not make each webhook loop beside it read all its pull requests every two minute
   (``_issues``): a new issue, a maintainer's reply and a label are work for a sweep, and the
   pull-request listing shows none of them;
 - no delivery is still owed a decision, no seat has queued work, and the last sweep left
-  nothing standing in its own record (``STANDING``: a stall alert, a stacked wait, ...);
+  nothing standing in its own record (``_standing``: a stall alert, a stacked wait, ...);
 - on a loop with webhooks, its reviewer is not a pending requested reviewer anywhere: the
   sweep delivers a request whose webhook was lost after a wait (#532), and that wait is a
   clock no fingerprint sees. (A sweep loop delivers a request at once, and what it delivered
@@ -51,7 +51,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from . import config, gh, review_kick, watch_mode, watch_sweep_ingress
+from . import config, gh, review_kick, watch_health, watch_mode, watch_sweep_ingress
 from .util import iso_epoch
 
 FULL_EVERY_S = 12 * 60            # under a 15-minute job's interval, so each of its runs is full
@@ -60,9 +60,10 @@ KEY = "quiet"                     # in the watch state: {"at": <full sweep's clo
 SEATS = ("reviewer", "fixer", "triage")
 # What a sweep keeps in the watch state while something is unresolved, and re-reads each run:
 # standing stall alerts (a stall that clears and returns must alert at once, so its mark has to
-# be dropped by the run that no longer sees it), GitHub read alerts, a covered gate failure, a
-# stacked pull request waiting on its parent, a stale approval. While any stands, no run is quiet.
-STANDING = ("alerts", "github_alerts", "gate_failure_covered", "stacked_wait", "stale_approvals")
+# be dropped by the run that no longer sees it), a stacked pull request waiting on its parent, a
+# stale approval. While any stands, no run is quiet. ``_standing`` adds the two records that can
+# outlive what they were written for, and so count only in part.
+STANDING = ("alerts", "stacked_wait", "stale_approvals")
 
 
 def _issues(loop: dict):
@@ -138,7 +139,7 @@ def quiet(sweep) -> bool:
         return False
     if watch_mode.valid_clock(watch.get("armed_since"), sweep.now) is None:
         return False                      # its first armed sweep is never a quiet one
-    if any(sweep.st.queue_items(seat) for seat in SEATS) or any(watch.get(key) for key in STANDING):
+    if any(sweep.st.queue_items(seat) for seat in SEATS) or _standing(watch, sweep.now):
         return False
     hooked = not config.sweep_ingress(loop)
     for pr in sweep.prs:
@@ -148,6 +149,15 @@ def quiet(sweep) -> bool:
             return False                  # the lost-webhook wait (#532) is running, or may be
     watch[KEY] = last                     # still the last full sweep: the next run measures from it
     return True
+
+
+def _standing(watch: dict, now: float) -> bool:
+    """Whether the last sweep left something unresolved: a ``STANDING`` record, a GitHub read
+    alert, or a covered gate failure whose turn has not settled it. The other alerts' cooldown
+    marks do not count: their checks run before ``quiet`` on every run, and one that alerts makes
+    its run full (``sweep.lines``)."""
+    return (any(watch.get(key) for key in STANDING) or bool(watch_health.read_marks(watch))
+            or watch_health.cover_pending(watch, now))
 
 
 def remember(sweep) -> None:

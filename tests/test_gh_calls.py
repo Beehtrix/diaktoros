@@ -9,6 +9,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import http.server
 import json
+import os
 import shutil
 import sys
 import threading
@@ -420,6 +421,34 @@ class Counted(unittest.TestCase):
         self.assertNotIn("/repos/R/pulls/N", text)                        # --top 1
         rc, raw = t.run_cli(t.parser_for({}).parse_args(["calls", "--json"]))
         self.assertEqual(json.loads(raw)["logins"]["reader"]["spent"], 3)
+
+    def test_the_window_heading_keeps_the_zones_minutes(self):
+        # #3560: the first bucket is a UTC hour, which starts at :30 or :45 in some zones; the
+        # heading said :00, before anything counted. POSIX zones, so no tz database is needed.
+        first = 1790553600                                    # 2026-09-28 00:00 UTC
+        gh_calls.directory().mkdir(parents=True)
+        (gh_calls.directory() / "a.json").write_text(json.dumps({"counts": [
+            [first - 3600, "reader", "GET", "/repos/R/pulls/N", "spent", 4],
+            [first, "reader", "GET", "/repos/R/pulls/N", "spent", 5]]}))
+        self.addCleanup(time.tzset)                           # runs after TZ is put back
+        zone = mock.patch.dict(os.environ)
+        zone.start()
+        self.addCleanup(zone.stop)
+        for name, tz, heading in (("UTC", "UTC0", "2026-09-28 00:00"),
+                                  ("Kolkata", "IST-5:30", "2026-09-28 05:30"),
+                                  ("Kathmandu", "<+0545>-5:45", "2026-09-28 05:45"),
+                                  ("St John's, the day before", "NDT2:30", "2026-09-27 21:30")):
+            with self.subTest(zone=name):
+                os.environ["TZ"] = tz
+                time.tzset()
+                argv = ["calls", "--since", "2026-09-28"]
+                rc, text = t.run_cli(t.parser_for({}).parse_args(argv))
+                self.assertEqual(rc, 0, text)
+                self.assertIn(f"counted since {heading} (whole hours, local time)", text)
+                self.assertIn("reader: 5 spent", text)        # the hour before is left out
+                rc, raw = t.run_cli(t.parser_for({}).parse_args([*argv, "--json"]))
+                data = json.loads(raw)
+                self.assertEqual((data["since"], data["logins"]["reader"]["spent"]), (first, 5))
 
 
 class Shape(unittest.TestCase):

@@ -8,7 +8,7 @@ runtime file or anything else: ``init`` would refuse it too, only later.
 from __future__ import annotations
 
 from . import seat_flags
-from .prompts import _agree, _ask
+from .prompts import _agree, _ask, _ask_optional
 
 # ``setup``'s flags that are about a fixer: those with a value, and the switches turned on.
 VALUES = ("fixer", "fixer_token", "fixer_profile", "fixer_check")
@@ -51,16 +51,18 @@ def answers(args, d: dict, ask, has_app, interactive: bool) -> tuple[str, str, l
         "Give a failed CI check on a fixer's PR to the fixer (needs fixer pushes)?",
         d["fix_ci"], interactive, d["fix_ci"]) else "off")
     check = (args.fixer_check if args.fixer_check is not None else
-             _ask("a command the fixer always runs before publishing, the checks CI always runs "
-                  "(blank: none)", d["fixer_check"], interactive))
+             _ask_optional("a command the fixer always runs before publishing, the checks CI "
+                           "always runs", d["fixer_check"], interactive))
     return fixer, file, [f"--fixer={fixer}", f"--fixer-profile={profile}", f"--fix-ci={fix_ci}",
                          f"--fixer-check={check}"]
 
 
-def review_only_question(args) -> str:
+def ask_review_only(args, form: str, interactive: bool) -> str:
+    """The review-only authors, comma-separated. A loop with no fixer seat needs at least one
+    (``init`` refuses it otherwise), so none is offered only beside a fixer."""
     if only_reviews(args):
-        return ("GitHub logins whose pull requests this loop reviews, comma-separated (it "
-                "reviews nobody else's)")
-    return ("GitHub logins whose PRs the reviewer reviews but the fixer never touches, "
-            "comma-separated (blank: none)")
+        return _ask("GitHub logins whose pull requests this loop reviews, comma-separated (it "
+                    "reviews nobody else's)", form, interactive)
+    return _ask_optional("GitHub logins whose PRs the reviewer reviews but the fixer never "
+                         "touches, comma-separated", form, interactive)
 

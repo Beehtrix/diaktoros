@@ -28,6 +28,16 @@ def _ask(question: str, default: str, interactive: bool) -> str:
     return answer or default
 
 
+def _ask_optional(question: str, default: str, interactive: bool, none: str = "none") -> str:
+    """One answer to a question that may be turned down (#3706): typed, the default, or ``""``
+    for none. The question says what Enter does: with no default (the settings form's value) a
+    blank answer is ``none``; with one, Enter keeps it and ``-`` turns it down."""
+    default = str(default or "").strip()
+    how = f"Enter: keep the value shown; -: {none}" if default else f"blank: {none}"
+    answer = _ask(f"{question} ({how})", default, interactive)
+    return "" if answer == "-" else answer
+
+
 def _agree(question: str, default: bool, interactive: bool, unattended: bool) -> bool:
     """A yes/no; without a terminal (``--yes``) the answer is ``unattended``."""
     if not interactive:
