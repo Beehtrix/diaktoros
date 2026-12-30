@@ -12,9 +12,10 @@ unreadable is an exclusion, never a guess. An issue-fix hold (``st.fix_holds()``
 the issue waits for its origin PR to merge, so it never excludes that PR (#759).
 
 Order: a stacked PR (its base is another PR's branch) comes after that parent, and is excluded
-while the parent is not itself ready. PRs that change the same files are merged one after another
-(lowest number first), each annotated with the one before it, since the later ones need
-re-checking once the earlier one has landed.
+while the parent is not itself ready. PRs stacked on each other in a cycle have no order: each is
+excluded, and so is whatever is stacked on them (#3225). PRs that change the same files are merged
+one after another (lowest number first), each annotated with the one before it, since the later
+ones need re-checking once the earlier one has landed.
 
 The watchdog sweep (``sweep`` below, never ``hermes dk ready``) sends one ``ready_set`` notice on a change (#654).
 
@@ -445,16 +446,33 @@ def unlifted(reviews: list) -> list[str]:
             "dismissed" for r in gate.blocking_reviews(reviews)]
 
 
-def _depth(by_number: dict, number: int) -> int:
-    depth, seen = 0, {number}
-    pr = by_number[number]
-    while True:
-        parent = pr["_parent"]
-        if parent is None or parent in seen:
-            return depth
-        seen.add(parent)
-        depth += 1
-        pr = by_number[parent]
+def _stack_order(parents: dict[int, int | None]) -> tuple[list[int], dict[int, list[int]]]:
+    """``(every PR, parents before children, {member: its cycle})`` for ``{PR: its parent}``.
+
+    PRs go shallowest first, then lowest number. A cycle (each PR based on the next one's branch)
+    has no root, so its members count as depth 0 and are named in the second value: they have no
+    merge order, and the caller blocks them (#3225). A cycle is listed from its lowest number, so
+    every member reads the same one. Each PR is walked once."""
+    depth: dict[int, int] = {}
+    cycles: dict[int, list[int]] = {}
+    for start in parents:
+        path: list[int] = []
+        number: int | None = start
+        while number is not None and number not in depth and number not in path:
+            path.append(number)
+            number = parents[number]
+        if number in path:
+            at = path.index(number)
+            path, cycle = path[:at], path[at:]
+            first = cycle.index(min(cycle))
+            cycle = cycle[first:] + cycle[:first]
+            for member in cycle:
+                depth[member], cycles[member] = 0, cycle
+        above = -1 if number is None else depth[number]
+        for child in reversed(path):
+            above += 1
+            depth[child] = above
+    return sorted(parents, key=lambda n: (depth[n], n)), cycles
 
 
 def build(loop: dict, st, prs: list[dict], reads: dict) -> tuple[list[dict], list[dict]]:
@@ -498,15 +516,21 @@ def build_kinds(loop: dict, st, prs: list[dict],
         info[number] = {"number": number, "title": str(pr.get("title") or "")[:80], "why": why,
                         "_parent": parent, "files": read.get("files")}
     # A stacked PR is ready only once its parent is; parents are judged first (shallowest first).
-    for number in sorted(info, key=lambda n: (_depth(info, n), n)):
+    order, cycles = _stack_order({n: e["_parent"] for n, e in info.items()})
+    for number in order:
         entry = info[number]
         parent = entry["_parent"]
-        if parent is not None and info[parent]["why"]:
+        if number in cycles:
+            # #3225: no member can merge first, and nothing in the loop retargets one: a person does.
+            ring = " → ".join(f"#{n}" for n in (*cycles[number], cycles[number][0]))
+            entry["why"].append((FAILURE, f"cyclic PR stack ({ring}, each based on the next one's "
+                                          "branch): no merge order until one is retargeted or "
+                                          "closed"))
+        elif parent is not None and info[parent]["why"]:
             entry["why"].append((PENDING, f"stacked on #{parent}, which is not ready"))
         if entry["files"] is None and not entry["why"]:
             entry["why"].append((PENDING, "changed files unreadable: merge order unknown"))
-    ready = sorted((e for e in info.values() if not e["why"]),
-                   key=lambda e: (_depth(info, e["number"]), e["number"]))
+    ready = [info[n] for n in order if not info[n]["why"]]
     out: list[dict] = []
     for entry in ready:
         after = [f"#{entry['_parent']}"] if entry["_parent"] is not None else []

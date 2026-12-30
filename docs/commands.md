@@ -2604,7 +2604,9 @@ same-head retarget hold). An issue whose fix waits for this PR to merge does not
 A retarget hold blocks only while its fresh review is
 still owed; a host-receipted approval at that head lifts it. Anything unreadable
 excludes the PR and says so. A stacked PR (based on another PR's branch) comes after its parent
-and is excluded until the parent is ready. PRs changing the same files are listed one after
+and is excluded until the parent is ready. PRs stacked on each other in a cycle have no merge
+order: each is excluded with the cycle named (`#1 → #2 → #1`), and so is any PR stacked on them,
+until you retarget or close one. PRs changing the same files are listed one after
 another, lowest number first, with a note to re-check the later ones.
 
 With no `required_checks` set, every reported check gates. Branch protection is not read; a

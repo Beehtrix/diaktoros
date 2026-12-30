@@ -320,6 +320,48 @@ class OnePR(KindsBase):
         self.assertEqual(sorted(self.collect(prs, None)[3]), [5, 6, 7])
 
 
+class CyclicStack(KindsBase):
+    """#3225: PRs stacked on each other in a cycle fail the merge check; they are never green."""
+
+    def setUp(self):
+        super().setUp()
+        self.loop = {**self.loop, "merge_check": "on"}
+        self.prs = [{**self.pr, "number": n, "base": {"ref": base},
+                     "head": {"sha": f"{n}" * 40, "ref": f"b{n}"}}
+                    for n, base in ((1, "b2"), (2, "b1"), (3, "b1"), (4, "main"))]
+        reads = {p["number"]: {
+            "reviews": [{**review("APPROVED"), "commit_id": p["head"]["sha"]}],
+            "ci": ci.CIState(passed=["tests"]), "files": ["a"],
+            "detail": {**CLEAN, "number": p["number"], "head": p["head"], "base": p["base"]}}
+            for p in self.prs}
+        for patch in (mock.patch.object(ready.gh, "open_prs_read", return_value=(self.prs, "")),
+                      mock.patch.object(ready, "_reads", side_effect=lambda _loop, prs: {
+                          p["number"]: reads[p["number"]] for p in prs})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_collect_kinds_names_the_cycle_and_blocks_its_child(self):
+        for only in (None, {3}):                   # {3}: the cycle is read as its parents
+            _listed, kinds, error = ready.collect_kinds(self.loop, self.st, only)
+            self.assertEqual(error, "")
+            for number in (1, 2):
+                [(kind, text)] = kinds[number]
+                self.assertEqual(kind, ready.FAILURE)
+                self.assertIn("cyclic PR stack (#1 → #2 → #1,", text)
+            self.assertEqual(kinds[3], [(ready.PENDING, "stacked on #1, which is not ready")])
+            self.assertEqual(kinds.get(4, []), [])
+
+    def test_refresh_posts_the_reason_not_a_success(self):
+        with mock.patch.object(merge_check, "post", return_value=(None, "")) as post:
+            merge_check.refresh(self.loop, self.st)
+        posted = {call.args[1]: call.args[3:5] for call in post.call_args_list}
+        self.assertEqual({n: state for n, (state, _summary) in posted.items()},
+                         {1: merge_check.FAILURE, 2: merge_check.FAILURE,
+                          3: merge_check.PENDING, 4: merge_check.SUCCESS})
+        self.assertIn("cyclic PR stack (#1 → #2 → #1,", posted[1][1])
+        self.assertIn("stacked on #1, which is not ready", posted[3][1])
+
+
 class ShadowKinds(__import__("test_shadow_escalate_ruling").Base):
     """Shadow review of #1225 (F1): ``gate.shadows.shadow_state``'s kinds on a real run ledger."""
 
