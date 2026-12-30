@@ -101,13 +101,19 @@ def _author(args, reader: str) -> str:
     return "" if wrong else text
 
 
-def _host() -> str:
+def _by_hand(repo: str, redact) -> str:
+    """The command that installs this step's loop without the wizard."""
+    return f"hermes dk setup --no-fixer --ingress sweep --repo {_line(redact, repo)}"
+
+
+def _host(repo: str, redact) -> str:
     """The gateway's own address for the sweep to hand pull requests to: nothing outside this
     machine has to reach it. "" after saying why it cannot be told."""
     port, where = failures.gateway_webhook_setting("port", PORT)
     if port is None:
         print(f"   can't tell which port the Hermes gateway's webhooks listen on ({where}). "
-              "Install with it named: add `--host http://127.0.0.1:PORT` to the command below.")
+              "Install with your own token files and that port in place of PORT: "
+              f"`{_by_hand(repo, redact)} --host http://127.0.0.1:PORT`.")
         return ""
     return f"http://127.0.0.1:{port}"
 
@@ -119,11 +125,10 @@ def destination(token: pathlib.Path) -> str:
 
 
 def _stop(repo: str, redact) -> int:
-    name = _line(redact, repo)
     print("Stopping here is fine: nothing is installed and no token was saved. When you want "
-          "it: `hermes dk start` again, or with your own token files, `hermes dk setup "
-          f"--no-fixer --ingress sweep --repo {name}`. The whole loop, with a fixer and "
-          f"webhooks: `hermes dk setup --repo {name}`.")
+          "it: `hermes dk start` again, or with your own token files, "
+          f"`{_by_hand(repo, redact)}`. The whole loop, with a fixer and "
+          f"webhooks: `hermes dk setup --repo {_line(redact, repo)}`.")
     return 0
 
 
@@ -202,7 +207,7 @@ def offer(args, answers: dict, token: pathlib.Path, redact,
     print(f"   The first token is {reader}'s: the loop reads GitHub as that account.")
     found = _reviewer(args, answers, reader, redact)
     author = found and _author(args, reader)
-    host = author and _host()
+    host = author and _host(repo, redact)
     if not host:
         return 2
     held = ((reader, token), (found[1], found[0]))
