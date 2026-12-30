@@ -139,7 +139,7 @@ class UndoCovers(Fixture):
         self.assertEqual(text.splitlines()[-1], "dry run: nothing was written")
         code, text = self.restore()
         self.assertEqual((code, self.install()), (2, before), text)
-        self.assertIn(f"failed ({bad}: ", text)
+        self.assertIn(f"{bad}: ", text)       # #3883 words the rest anew
 
     def test_a_dry_run_keeps_its_report_when_the_install_cannot_be_read(self):
         """The same for an ``OSError`` (review of #3881, F1): the restore's own backup catches it."""
