@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -23,6 +24,7 @@ LIMITED = json.dumps({'error': {'type': 'rate_limit_error', 'message': 'per-minu
 class RetryAfter(unittest.TestCase):
     def setUp(self):
         self.answer, self.body, self.label = (429, '30'), LIMITED, 'application/json'
+        self.missing = 0             # bytes of the promised body that never arrive
         case = self
 
         class Upstream(http.server.BaseHTTPRequestHandler):
@@ -34,7 +36,7 @@ class RetryAfter(unittest.TestCase):
                 status, wait = case.answer
                 self.send_response(status)
                 self.send_header('Content-Type', case.label)
-                self.send_header('Content-Length', str(len(case.body)))
+                self.send_header('Content-Length', str(len(case.body) + case.missing))
                 if wait is not None:
                     self.send_header('Retry-After', wait)
                 self.end_headers()
@@ -69,11 +71,16 @@ class RetryAfter(unittest.TestCase):
                 self.answer, self.cap.rate_limited_until = answer, None
                 status, wait, body = self.ask(_UnixHTTP(str(self.cap.socket_path)))
                 self.assertEqual((status, wait, body), (answer[0], want, LIMITED))
-        # A body that names a closed window outranks a short header, as it does for the host.
-        self.cap.rate_limited_until = None
+
+    def test_a_body_that_names_a_closed_window_outranks_a_short_header_whole_or_cut(self):
         self.answer, self.body = (429, '30'), json.dumps(
             {'error': {'type': 'usage_limit_reached', 'resets_in_seconds': 18_000}}).encode()
-        self.assertEqual(self.ask(_UnixHTTP(str(self.cap.socket_path))), (429, None, self.body))
+        for self.missing in (0, 5):
+            with self.subTest(missing=self.missing):
+                self.cap.rate_limited_until = None
+                self.assertEqual(self.ask(_UnixHTTP(str(self.cap.socket_path))),
+                                 (429, None, self.body))
+                self.assertGreater(self.cap.rate_limited_until, time.time() + 17_000)
 
     def test_an_error_sent_as_an_event_stream_keeps_it(self):
         self.body, self.label = b'event: error\ndata: ' + LIMITED + b'\n\n', 'text/event-stream'

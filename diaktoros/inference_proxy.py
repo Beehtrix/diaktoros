@@ -814,22 +814,8 @@ class _NoRedirectConnection:
         limit = byte_limit(response.status, content_type)
 
         def chunks():
-            total = len(first)
             try:
-                if total > limit:
-                    raise ProxyError('upstream response too large')
-                if first:
-                    yield first
-                while True:
-                    data = response.read1(65536)
-                    if not data:
-                        if response.length:        # ``read1`` says nothing of a short body
-                            raise ProxyError(f'upstream closed {response.length} bytes early')
-                        return
-                    total += len(data)
-                    if total > limit:
-                        raise ProxyError('upstream response too large')
-                    yield data
+                yield from _arriving(response, limit, first)
             finally:
                 conn.close()
         return response.status, content_type, chunks()
@@ -849,6 +835,31 @@ def _leading(response, limit: int = 4096) -> bytes:
             break
         head += data
     return head
+
+
+def _arriving(response, limit: int, first: bytes = b''):
+    """The body as it arrives, after what was read of it already (``first``). Raises past ``limit``
+    bytes, and when it ends before its Content-Length, of which ``read1`` says nothing."""
+    data, total = first or response.read1(65536), 0
+    while data:
+        total += len(data)
+        if total > limit:
+            raise ProxyError('upstream response too large')
+        yield data
+        data = response.read1(65536)
+    if response.length:
+        raise ProxyError(f'upstream closed {response.length} bytes early')
+
+
+def _held(chunks) -> tuple[bytes, str | None]:
+    """All of a body that arrived, and why it was cut short (``_cut``), or None for a whole one."""
+    body = bytearray()
+    try:
+        for chunk in chunks:
+            body += chunk
+    except (OSError, ProxyError, http.client.HTTPException) as exc:
+        return bytes(body), _cut(exc)
+    return bytes(body), None
 
 
 def _chunks(data):
@@ -1170,10 +1181,7 @@ class InferenceCapability:
                 cut = ''
                 if status == 429:
                     # The provider's own 429, not the quota's above: note when its window reopens.
-                    try:
-                        data = b''.join(_chunks(data))[:MAX_RESPONSE]
-                    except (OSError, ProxyError, http.client.HTTPException) as exc:
-                        data, cut = b'', _cut(exc)
+                    data, cut = _held(_chunks(data))
                     capability.note_rate_limit(told, data)
                 if hasattr(data, "set_peer"):
                     data.set_peer(self.connection)
@@ -1181,7 +1189,7 @@ class InferenceCapability:
                 meter = UsageMeter(entry)
                 try:
                     cut = _relay(self, status, content_type, data, seen, meter,
-                                 capability.retry_after(status, told)) or cut
+                                 capability.retry_after(status, told)) or cut or ''
                 finally:
                     if status >= 400:
                         cut = provider_error(status, bytes(seen), cut)
@@ -1229,14 +1237,13 @@ def _relay(handler, status: int, content_type: str, data, seen: bytearray | None
     chunks = _chunks(data)
     try:
         if not _is_stream(content_type):
-            try:
-                body = b''.join(chunks)
-            except (OSError, ProxyError, http.client.HTTPException) as exc:
-                handler.send_error(502)
-                return _cut(exc)
+            body, cut = _held(chunks)
             if len(body) > MAX_RESPONSE:
+                body, cut = body[:MAX_RESPONSE], _cut(ProxyError('upstream response too large'))
+            # On the host (``seen``), a provider's cut error keeps its status and what came of it.
+            if cut is not None and (status < 400 or seen is None):
                 handler.send_error(502)
-                return _cut(ProxyError('upstream response too large'))
+                return cut
             if seen is not None:
                 seen.extend(body[:REPLY_COPY])
             if meter is not None:
@@ -1248,7 +1255,7 @@ def _relay(handler, status: int, content_type: str, data, seen: bytearray | None
                 handler.send_header('Retry-After', retry_after)
             handler.end_headers()
             handler.wfile.write(body)
-            return ''
+            return cut or ''
         handler.send_response(status)
         handler.send_header('Content-Type', content_type)
         handler.send_header('Cache-Control', 'no-cache')
@@ -1353,18 +1360,8 @@ def bridge(entry: list[str], socket_path: str = '/opt/inference/model.sock') -> 
                 conn.request('POST', self.path, body=body, headers=headers)
                 response = conn.getresponse()
                 content_type = response.getheader('Content-Type', 'application/json')
-
-                def chunks():
-                    total = 0
-                    while True:
-                        data = response.read1(65536)
-                        if not data:
-                            return
-                        total += len(data)
-                        if total > byte_limit(response.status, content_type):
-                            raise ProxyError('response too large')
-                        yield data
-                _relay(self, response.status, content_type, chunks(),
+                _relay(self, response.status, content_type,
+                       _arriving(response, byte_limit(response.status, content_type)),
                        retry_after=response.getheader('Retry-After'))
             except (OSError, ProxyError, http.client.HTTPException):
                 self.send_error(502)
