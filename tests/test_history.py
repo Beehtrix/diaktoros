@@ -241,6 +241,63 @@ class History(fg.Base):
         self.assertIn("pushed ccccccc (not confirmed: the branch did not move)", out)
         self.assertIn("pushed ddddddd (outcome unknown)", out)
 
+    def journal(self, *records):
+        """Write the broker journal: a dict as JSON (its ``at`` a raw JSON literal, left out when
+        None), a string as the line itself."""
+        lines = []
+        for record in records:
+            if isinstance(record, dict):
+                at = record.pop("at")
+                line = json.dumps({"repo": fg.REPO, "pr": 7, "role": "fixer", **record})
+                record = line if at is None else f'{line[:-1]}, "at": {at}}}'
+            lines.append(record + "\n")
+        audit = config.state_dir(self.loop) / "broker-audit.jsonl"
+        audit.parent.mkdir(parents=True, exist_ok=True)
+        audit.write_text("".join(lines))
+
+    def test_a_write_with_no_usable_time_is_a_gap_and_the_rest_is_shown(self):
+        """#3220: one bad ``at`` in the journal aborted the whole timeline. In every format the
+        valid writes around it stay, in time order, and one gap counts what was left out."""
+        gap = "broker-audit.jsonl: 1 write record(s) for this PR have no usable time"
+        for name, bad in (("text", '"bad-raw"'), ("missing", None), ("null", "null"),
+                          ("bool", "true"), ("list", "[1]"), ("zero", "0"), ("negative", "-5"),
+                          ("huge integer", "1" + "0" * 400), ("nan", "NaN"),
+                          ("infinity", "Infinity"), ("float overflow", "1e999"),
+                          ("out of range", "1e300"), ("milliseconds", str(int(T) * 1000))):
+            self.journal({"operation": "late_write", "head": B, "at": T + 60},
+                         {"operation": "bad_write", "head": A, "at": bad},
+                         "{torn",
+                         {"operation": "push", "old_head": A, "new_head": B,
+                          "outcome": "published", "at": T})
+            for form in ("text", "markdown", "json"):
+                with self.subTest(at=name, form=form):
+                    rc, out = self.run_cli("--offline", "--format", form)
+                    self.assertEqual(rc, 0)
+                    self.assertEqual(out.count("have no usable time"), 1)
+                    self.assertIn(gap, out)
+                    self.assertNotIn("bad", out)              # neither the record nor its value
+                    if form == "json":
+                        data = json.loads(out, parse_constant=self.fail)
+                        self.assertEqual([(r["head"], [(e["at"], e["text"]) for e in r["events"]])
+                                          for r in data["rounds"]],
+                                         [(A, [(T, "pushed bbbbbbb")]), (B, [(T + 60, "late write")])])
+                    else:
+                        self.assertLess(out.index("pushed bbbbbbb"), out.index("late write"))
+
+    def test_an_untimed_push_record_keeps_the_push_s_other_record_and_its_commit(self):
+        """#3220: many bad records are still one gap, and a push whose attempt record has a bad
+        time keeps its reconciled one, joined to its commit on GitHub."""
+        push = {"operation": "push", "old_head": A, "new_head": B}
+        self.journal({**push, "phase": "attempt", "at": '"bad"'},
+                     {**push, "phase": "reconciled", "outcome": "published", "at": T},
+                     *({"operation": "bad_write", "head": B, "at": "NaN"} for _ in range(20)))
+        data = self.collect()
+        self.assertEqual(len(data["gaps"]), 1)
+        self.assertIn("21 write record(s)", data["gaps"][0])
+        texts = [e["text"] for r in data["rounds"] for e in r["events"]]
+        self.assertIn("pushed bbbbbbb: Stop the loop", texts)
+        self.assertFalse([t for t in texts if t.startswith("commit ")])
+
     def test_a_token_in_a_turn_s_output_tail_is_redacted(self):
         self.run_row("fixer", A, T, state="failed",
                       detail=f"push said {TOKEN} at /home/agent/loops/x/state.json")
