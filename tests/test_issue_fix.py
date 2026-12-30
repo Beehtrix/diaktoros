@@ -609,6 +609,8 @@ class Gate(Base):
         # Requirements check reads it; ``acme/widgets#12x`` and another repository's do not.
         for body, skipped in (("Fixes acme/widgets#12x", False), ("Fixes other/widgets#12", False),
                               ("Closes https://github.com/acme/widgets/pull/12", False),
+                              ("Quotes `Fixes #12`", False), ("<!-- Fixes #12 -->", False),
+                              ("```\nFixes #12\n```", False), ("`x` Fixes #12", True),
                               ("Fixes #012", True), ("Closes ACME/Widgets#12", True),
                               ("Resolves https://github.com/acme/widgets/issues/12", True)):
             with self.subTest(body):
@@ -621,7 +623,8 @@ class Gate(Base):
                 self.assertEqual(issue_facts.closing_references(REPO, body) == [12], skipped)
 
     def test_2310_the_sweep_release_reads_closing_references_as_issue_facts_does(self):
-        for body, skipped in (("Fixes acme/widgets#12x", False), ("Fixes #012", True)):
+        for body, skipped in (("Fixes acme/widgets#12x", False), ("Fixes #012", True),
+                              ("Quotes `Fixes #12`", False)):
             with self.subTest(body):
                 self.origin, self.open_prs = 7, []
                 self.origin_pr = {"number": 7, "state": "open", "merged": False}

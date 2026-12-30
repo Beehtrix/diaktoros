@@ -390,6 +390,12 @@ class Publish(tif.BrokerWrite):
         self.server._dispatch(self.open_pr(body="Fixes #13 and the rest."))
         self.assertEqual(len(self.pushed), 1)
 
+    def test_3653_a_description_that_only_quotes_a_closing_reference_is_published(self):
+        """GitHub closes nothing for a reference in code or a comment, so it is no extra issue."""
+        self.server._dispatch(self.open_pr(body="Reads `Fixes #99` as code.\n\n<!-- Closes #98 -->"))
+        self.assertEqual(len(self.pushed), 1)
+        self.assertEqual(issue_facts.closing_references(tif.REPO, self.posts()[0][1]["body"]), [A, B, C])
+
     def test_a_members_plan_first_refusal_is_not_a_plan_to_post(self):
         def authorize(loop, *, repo, number, plan_first=False):
             raise broker.PlanRequired(f"issue #{number} needs a plan first")
