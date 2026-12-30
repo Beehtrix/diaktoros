@@ -765,7 +765,7 @@ class WrittenMeanwhile(Fixture):
                     "INSERT INTO late VALUES (99)") as run:
                 code, text = self.restore()
                 self.assertEqual((code, run("COMMIT")), (2, "ok"), text)
-                self.assertIn(f"{self.db} was written while the restore ran", text)
+                self.assertIn(f"another program has {self.db} locked; run restore again when", text)
             self.assert_rows([1, 99])
 
     def test_a_ledger_that_was_blanked_is_put_back_whole(self):
@@ -801,9 +801,9 @@ class WrittenMeanwhile(Fixture):
             code, text = self.restore()
         self.assertEqual((code, runtime.read_text()), (2, "LIVE"), text)
         self.assertIn(f"could not be undone for: {self.db} (", text)
-        self.assertIn("No space left on device; its header is blank now, and the newest pre-restore "
-                      f"backup in {backup.backups_dir()} holds its rows; the original is at "
-                      f"{opened[0]})", text)
+        self.assertIn("No space left on device; one of the ledger's files has a blank header "
+                      "now, and the newest pre-restore backup in "
+                      f"{backup.backups_dir()} holds its rows; the original is at {opened[0]})", text)
         self.assertEqual(len(self.undo_archives()), 1)
         self.assertTrue(opened[0].exists())
 

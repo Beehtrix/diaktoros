@@ -55,12 +55,13 @@ def require_untouched(undo: list, staged: list, found: dict | None, blanked=()) 
 
 def blank_ledger(undo: list, staged: list, found: dict | None, blanked: dict) -> None:
     """Blank the headers of the ledger that ``undo`` ends with, and of its sidecars: SQLite then
-    refuses every connection from before the restore ("file is not a database"). One could
-    otherwise commit to the deleted ledger, or write its old pages into the restored one, whose
-    ``-wal`` it finds by name (#3833). ``blanked`` keeps each file, open, and the bytes, for
-    ``roll_back``. SQLite's own write locks are held on them from before the last look until the
-    caller closes them, so no other program changes the ledger meanwhile (#3838). To open and close
-    one again would drop its lock. Raises if one is writing now, or did since it was ``found``."""
+    refuses a connection from before the restore ("file is not a database"). It could otherwise
+    commit to the deleted ledger, or write its old pages into the restored one, whose ``-wal`` it
+    finds by name (#3833); one that had read nothing yet still can, once that ``-wal`` holds page 1
+    (#3842). ``blanked`` keeps each file, open, and the bytes, for ``roll_back``. SQLite's own
+    write locks are held on them from before the last look until the caller closes them, so no
+    other program changes the ledger meanwhile (#3838). To open and close one again would drop its
+    lock. Raises if one is writing now, or did since it was ``found``."""
     asides = [aside for _, aside in undo[-4:]]
     for aside in filter(None, asides):
         with contextlib.suppress(PermissionError):
@@ -70,7 +71,9 @@ def blank_ledger(undo: list, staged: list, found: dict | None, blanked: dict) ->
             try:
                 fcntl.lockf(blanked[asides[which]][0], fcntl.LOCK_EX | fcntl.LOCK_NB, length, at)
             except (BlockingIOError, PermissionError):
-                raise written_meanwhile(undo[-4][0]) from None
+                from . import backup  # noqa: PLC0415 - it imports this module
+                raise backup.BackupError(f"another program has {undo[-4][0]} locked; run restore "
+                                         "again when it is done, or closed") from None
     require_untouched(undo, staged, found)
     for aside in filter(blanked.get, asides):
         file = blanked[aside][0]
@@ -89,8 +92,8 @@ def _unblank(asides: list, blanked: dict) -> str:
             file.write(kept)
     except OSError as exc:
         from . import backup  # noqa: PLC0415 - it imports this module
-        return (f"{exc}; its header is blank now, and the newest pre-restore backup in "
-                f"{backup.backups_dir()} holds its rows")
+        return (f"{exc}; one of the ledger's files has a blank header now, and the newest "
+                f"pre-restore backup in {backup.backups_dir()} holds its rows")
     return ""
 
 
