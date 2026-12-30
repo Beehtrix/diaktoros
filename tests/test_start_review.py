@@ -214,7 +214,9 @@ class Stops(Review):
             code, out = self.start(typed=[*TO_TRY, "y", REV, "", "y"])
         self.nothing(code, out, 2)
         self.assertIn("(config.yaml does not parse)", out)
-        self.assertIn("--host http://127.0.0.1:PORT", out)
+        self.assertIn("`hermes dk setup --no-fixer --ingress sweep --repo acme/widgets "
+                      "--host http://127.0.0.1:PORT`", out)      # whole: nothing follows it
+        self.assertNotIn("command below", out)
 
 
 class WhoseToken(unittest.TestCase):
