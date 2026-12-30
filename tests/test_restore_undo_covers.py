@@ -734,7 +734,8 @@ class WrittenMeanwhile(Fixture):
         insert, empty = "INSERT INTO late VALUES (99)", "PRAGMA wal_checkpoint(TRUNCATE)"
         for first, uses in (((), [insert]), ((), [empty]), ((), ["SELECT * FROM late"]),
                             ((empty,), [insert, empty]),
-                            (("PRAGMA wal_checkpoint(RESTART)",), [insert])):
+                            (("PRAGMA wal_checkpoint(RESTART)",), [insert]),
+                            (("PRAGMA locking_mode=EXCLUSIVE",), [insert])):       # #3892
             for fails in (False, True):
                 reached, codes = True, set()
                 for at in range(20):

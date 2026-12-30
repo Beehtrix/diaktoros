@@ -15,8 +15,11 @@ from .restore_checks import as_found, require_same, written_meanwhile
 
 FOREIGN = "another program wrote it"
 
-# Where SQLite locks a ledger, and a ``-shm``, to write, checkpoint or recover: (which, at, length)
-WRITE_LOCKS = ((0, 0x40000001, 1), (2, 120, 3))
+# Where SQLite locks a ledger, and a ``-shm``, to write, checkpoint or recover: (which, how, at,
+# length). The shared one is where each reader has one: it refuses only a program that wants all
+# of it, as in the exclusive locking mode, which has no use for the ``-shm`` (#3892).
+WRITE_LOCKS = ((0, fcntl.LOCK_EX, 0x40000001, 1), (0, fcntl.LOCK_SH, 0x40000002, 510),
+               (2, fcntl.LOCK_EX, 120, 3))
 
 
 def require_links(staged: list[tuple[pathlib.Path, pathlib.Path, bool]]) -> None:
@@ -65,10 +68,10 @@ def blank_ledger(undo: list, staged: list, found: dict | None, blanked: dict) ->
     for aside in filter(None, asides):
         with contextlib.suppress(PermissionError):
             blanked[aside] = aside.open("r+b", buffering=0), b""
-    for which, at, length in WRITE_LOCKS:
+    for which, how, at, length in WRITE_LOCKS:
         if asides[which] in blanked:
             try:
-                fcntl.lockf(blanked[asides[which]][0], fcntl.LOCK_EX | fcntl.LOCK_NB, length, at)
+                fcntl.lockf(blanked[asides[which]][0], how | fcntl.LOCK_NB, length, at)
             except (BlockingIOError, PermissionError):
                 raise written_meanwhile(undo[-4][0]) from None
     require_untouched(undo, staged, found)
