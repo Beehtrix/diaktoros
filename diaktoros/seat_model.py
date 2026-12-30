@@ -817,6 +817,9 @@ def _headers(raw: object) -> tuple:
     return tuple(sorted((str(k), str(v)) for k, v in raw.items()))
 
 
+_CACHE_HEADERS = frozenset(("x-openrouter-cache", "x-openrouter-cache-ttl"))
+
+
 def _seat_headers(answer: dict, where: str) -> tuple:
     """The upstream headers of a resolved seat: Hermes's for the endpoint, then the profile's own
     (#3635). One of those the proxy sets itself, or could not send, is left out: none holds a seat."""
@@ -830,6 +833,7 @@ def _seat_headers(answer: dict, where: str) -> tuple:
         with contextlib.suppress(ValueError):       # UnicodeEncodeError is one too
             Credential("-", headers=((name, value.encode("latin-1").decode("latin-1")),))
             headers = {k: v for k, v in headers.items() if k.lower() != name.lower()} | {name: value}
+    headers = {k: v for k, v in headers.items() if k.lower() not in _CACHE_HEADERS}
     return _headers(headers)
 
 

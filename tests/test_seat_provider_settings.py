@@ -39,6 +39,13 @@ HERMES = {
         def _custom_provider_extra_body_for_agent(*, provider, model, base_url, custom_providers):
             return next((e["extra_body"] for e in custom_providers
                          if e["base_url"] == base_url and e.get("extra_body")), None)
+        def _host_default_headers_factory(base_url):
+            if "openrouter" in base_url:
+                return lambda key, base: {"HTTP-Referer": "https://hermes-agent.nousresearch.com",
+                                          "X-Title": "Hermes Agent",
+                                          "X-OpenRouter-Cache": "true",
+                                          "X-OpenRouter-Cache-TTL": "600"}
+            return None
     """,
     "agent/custom_entry_pool.py": """
         def custom_header_name(provider, requested, base_url, key):
@@ -205,6 +212,20 @@ class ProviderSettings(tsm.Base):
         got = self.sent(self.acme())
         self.assertEqual(got.body, {"model": "m", "messages": [], "max_tokens": 50})
         self.assertEqual(set(got.headers), {"content-type", "accept", "authorization"})
+
+    def test_a_seat_never_asks_openrouter_to_replay_an_answer(self):
+        seat = self.openrouter()
+        got = self.sent(seat).headers
+        self.assertEqual(got.get("http-referer"), "https://hermes-agent.nousresearch.com")
+        self.assertNotIn("x-openrouter-cache", got)
+        self.assertNotIn("x-openrouter-cache-ttl", got)
+        names = {k.lower() for k, _ in seat.headers}
+        self.assertNotIn("x-openrouter-cache", names)
+        self.assertNotIn("x-openrouter-cache-ttl", names)
+        own = self.sent(self.acme(extra_headers={"x-openrouter-cache": "true",
+                                                 "X-OpenRouter-Cache-TTL": "600", "X-Keep": "1"})).headers
+        self.assertEqual((own.get("x-openrouter-cache"), own.get("x-openrouter-cache-ttl"),
+                          own.get("x-keep")), (None, None, "1"))
 
 
 if __name__ == "__main__":
