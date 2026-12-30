@@ -10,6 +10,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import sys
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -109,14 +110,18 @@ class Every(twq.Quiet):
         self.assertIsNone(watch_quiet.fingerprint(self.st, [pr(7)], None))
 
     # Each record a sweep keeps while something is unresolved, named here and not read from the
-    # module: dropping one from ``watch_quiet.STANDING`` must fail its own case (Vex's F4).
-    RECORDS = ("alerts", "github_alerts", "gate_failure_covered", "stacked_wait", "stale_approvals")
+    # module: dropping one from ``watch_quiet._standing`` must fail its own case (Vex's F4).
+    STALL = {"queue:reviewer:owner/one#7": 1.0}
+    RECORDS = {"alerts": STALL, "stacked_wait": STALL, "stale_approvals": STALL,
+               "github_alerts": {"read:401": 1.0},
+               "gate_failure_covered": {"at": 1.0, "pr": 7, "head": NEW_HEAD}}
+    PARTLY = {"github_alerts", "gate_failure_covered"}     # these count only while unresolved
 
     def test_what_the_last_sweep_left_standing_keeps_every_run_full(self):
         """A stall alert's mark must be dropped by the run that no longer sees the stall, or
         the same stall returning would be taken for the standing one and not alerted. Each
         record alone, over a listing that is otherwise a quiet pass."""
-        for key in self.RECORDS:
+        for key, record in self.RECORDS.items():
             with self.subTest(standing=key):
                 watch = self.st.watch()
                 for other in self.RECORDS:
@@ -127,9 +132,60 @@ class Every(twq.Quiet):
                 self.assertFalse(self.run_once([pr(7)]), "the baseline: quiet without the record")
                 watch = self.st.watch()
                 self.assertFalse([other for other in self.RECORDS if watch.get(other)])
-                self.st.watch_save({**watch, key: {"queue:reviewer:owner/one#7": 1.0}})
+                self.st.watch_save({**watch, key: record})
                 self.assertTrue(self.run_once([pr(7)]), f"{key} alone keeps the run full")
-        self.assertEqual(set(watch_quiet.STANDING), set(self.RECORDS), "and no record unlisted here")
+        self.assertEqual(set(watch_quiet.STANDING), set(self.RECORDS) - self.PARTLY,
+                         "and no record unlisted here")
+
+    def left(self, **records):
+        """Three runs over an unchanged listing, with ``records`` put in the watch state after a
+        full sweep: whether each was a full one."""
+        self.st.watch_save({key: value for key, value in self.st.watch().items()
+                            if key not in (*self.RECORDS, "gate_failure_seen", watch_quiet.KEY)})
+        self.assertFalse(self.full_then([pr(7)]), "the baseline: quiet without the record")
+        self.st.watch_save({**self.st.watch(), **records})
+        return [self.run_once([pr(7)]) for _run in range(3)]
+
+    def test_an_old_alerts_cooldown_mark_does_not_keep_runs_full(self):
+        """#3547: every alert stamps ``github_alerts`` and only a ``read:`` mark is ever removed,
+        so one old gate, expiry, token or hook-list alert made every later run a full one."""
+        old = time.time() - 30 * 86400
+        for mark in ("gate:gate_fixer.py:502", "expiry:1790000000", "token:dev-fixer",
+                     "hooks:unknown"):
+            with self.subTest(mark=mark):
+                self.assertEqual(self.left(github_alerts={mark: old}), [False] * 3)
+                self.assertEqual(self.st.watch()["github_alerts"], {mark: old}, "its clock is kept")
+                self.assertEqual(self.left(github_alerts={mark: old, "read:401": old}),
+                                 [True, False, False], "a read alert beside it: full until settled")
+                self.assertEqual(self.st.watch()["github_alerts"], {mark: old})
+
+    def test_a_covered_gate_failure_keeps_runs_full_only_until_it_is_settled(self):
+        """#3547: its record stays for ``explain`` after the covering turn succeeded."""
+        at = time.time() - 30 * 86400
+        covered = {"at": at, "pr": 7, "head": NEW_HEAD}
+        for what, seen, full in (("settled", at, False), ("a later failure settled", at + 60, False),
+                                 ("only an earlier one settled", at - 60, True),
+                                 ("an unreadable clock", 0.0, True)):
+            with self.subTest(what=what):
+                self.assertEqual(self.left(gate_failure_covered=covered, gate_failure_seen=seen),
+                                 [full] * 3)
+        self.assertEqual(self.left(gate_failure_covered={**covered, "at": "junk"},
+                                   gate_failure_seen=at), [True] * 3)
+
+    def test_an_alert_due_again_is_still_said_by_a_run_that_would_be_quiet(self):
+        """The mark is only a cooldown: the expiry check runs on quiet runs too, and the run
+        that alerts again is a full one."""
+        expires = int(time.time()) + 86400
+        soon = types.SimpleNamespace(**{**vars(twq.READS), "headers": {
+            gh.TOKEN_EXPIRY_HEADER: time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(expires))}})
+        self.assertTrue(self.run_once([pr(7)], probe=soon))
+        self.assertIn("expires", self.out)
+        self.assertFalse(self.run_once([pr(7)], probe=soon), "said, and in its cooldown")
+        watch = self.st.watch()
+        watch["github_alerts"][f"expiry:{expires}"] -= 2 * 86400
+        self.st.watch_save(watch)
+        self.assertTrue(self.run_once([pr(7)], probe=soon))
+        self.assertIn("expires", self.out)
 
     def test_with_triage_off_no_issue_is_read_and_none_is_in_the_fingerprint(self):
         with mock.patch.object(gh, "api", side_effect=AssertionError("no issue is its work")):
