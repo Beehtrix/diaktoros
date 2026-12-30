@@ -267,18 +267,22 @@ def _init_seat_concurrency(args, d: dict) -> dict:
 
 def _init_shadow(args, d: dict) -> dict:
     """The shadow block (#218, #1004): each flag wins, else the plugin settings. Built before the
-    loop dict so a bad value is a refusal: raises ``config.ConfigError``."""
+    loop dict so a bad value is a refusal: raises ``config.ConfigError``. With the profile
+    ``off`` the form's other shadow fields are not taken; a flag beside it is still refused."""
+    profile = getattr(args, "shadow_profile", None)
+    if profile is None:
+        profile = settings_form._form_value(d, "shadow_profile")
+    form = settings_form.shadow_form(d, profile)
+
     def given(key: str):
-        value = getattr(args, key, None)
-        return value if value is not None else settings_form._form_value(d, key)
+        value = getattr(args, f"shadow_{key}", None)
+        return value if value is not None else form[key]
     return settings_form.shadow_block(
-        {}, given("shadow_profile"), given("shadow_every"), "init",
-        escalate=given("shadow_escalate"), file_issues=given("shadow_file_issues"),
-        issues_daily=given("shadow_issues_daily"),
-        always_paths=(getattr(args, "shadow_always_path", None)
-                      or settings_form._form_value(d, "shadow_always_paths")),
-        never_paths=(getattr(args, "shadow_never_path", None)
-                     or settings_form._form_value(d, "shadow_never_paths"))) or {}
+        {}, profile, given("every"), "init",
+        escalate=given("escalate"), file_issues=given("file_issues"),
+        issues_daily=given("issues_daily"),
+        always_paths=getattr(args, "shadow_always_path", None) or form["always_paths"],
+        never_paths=getattr(args, "shadow_never_path", None) or form["never_paths"]) or {}
 
 
 def _init_limits(args, d: dict) -> dict:
