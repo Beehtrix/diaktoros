@@ -99,10 +99,15 @@ def manifest(prefix: str, role: str, host: str, redirect: str, homepage: str,
     return body
 
 
+def app_settings_url(owner: str, org: bool, slug: str) -> str:
+    """An App's settings page: an organization's App is under the organization's settings, a
+    personal one under the account's (#3581)."""
+    base = f"{GITHUB}/organizations/{urllib.parse.quote(owner)}" if org else GITHUB
+    return f"{base}/settings/apps/{slug}"
+
+
 def new_app_url(owner: str, org: bool, state: str) -> str:
-    base = (f"{GITHUB}/organizations/{urllib.parse.quote(owner)}/settings/apps/new" if org
-            else f"{GITHUB}/settings/apps/new")
-    return f"{base}?state={urllib.parse.quote(state)}"
+    return f"{app_settings_url(owner, org, 'new')}?state={urllib.parse.quote(state)}"
 
 
 def form_page(action: str, body: dict) -> bytes:
@@ -286,7 +291,8 @@ def create(*, owner: str, org: bool, prefix: str, roles, host: str, key_dir: Pat
         if role in made:
             emit(f"  {role}: {made[role]['slug']} (made earlier, key {made[role]['key_file']})")
             if role == "reader":
-                emit_resumed_hook(made[role], hook_active, emit)
+                emit_resumed_hook(made[role], app_settings_url(owner, org, made[role]["slug"]),
+                                  hook_active, emit)
             continue
         refuse_unrecorded_key(key_dir, prefix, role)
         state = secrets.token_urlsafe(32)
@@ -346,12 +352,12 @@ def reader_hook_made_active(rec: dict) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
-def emit_resumed_hook(rec: dict, hook_active: bool, emit) -> None:
+def emit_resumed_hook(rec: dict, settings: str, hook_active: bool, emit) -> None:
     """Say when the reader a rerun resumes was made with another webhook state than this run asks
     for, or with none recorded (#1623): GitHub reads ``hook_attributes`` only at creation, so the
-    resumed App keeps its own, and ``next_steps`` weighs that one against this run's (#2762)."""
+    resumed App keeps its own, and ``next_steps`` weighs that one against this run's (#2762).
+    ``settings`` is the App's settings page (``app_settings_url``)."""
     was = reader_hook_made_active(rec)
-    settings = f"{GITHUB}/settings/apps/{rec['slug']}"
     if was is None:
         emit(f"  reader: {rec['slug']} was made before its webhook state was recorded: check "
              f"Active in {settings}")
@@ -371,13 +377,14 @@ def next_steps(made: dict, owner: str, org: bool, loop_id: str | None,
     steps = ["install each App on the repository (only that one): " +
              " · ".join(f"{GITHUB}/apps/{rec['slug']}/installations/new" for rec in made.values())]
     reader = made.get("reader")
+    settings = app_settings_url(owner, org, reader["slug"]) if reader else ""
     if loop_id:
         for role, rec in made.items():
             seat = "read" if role == "reader" else role
             steps.append(f"hermes dk identity --loop {loop_id} --seat {seat} --app "
                          f"\"{rec['login']}={rec['id']}:{rec['key_file']}\"")
         if reader:
-            steps += _reader_ingress_steps(reader, loop_id, hook_active)
+            steps += _reader_ingress_steps(reader, settings, loop_id, hook_active)
         if "reviewer" in made:
             # The ruleset admin is the reader App this run made (Administration: write), else
             # whoever administers the repo: never the reviewer, which has no such permission.
@@ -387,23 +394,23 @@ def next_steps(made: dict, owner: str, org: bool, loop_id: str | None,
         apps = " ".join(f"--app \"{rec['login']}={rec['id']}:{rec['key_file']}\""
                         for rec in made.values())
         # App ingress needs the reader's webhook Active: say so when it was not made that way.
-        first = (f", after making sure the reader's webhook is Active in {GITHUB}/settings/apps/"
-                 f"{reader['slug']}" if reader and reader_hook_made_active(reader) is not True
-                 else "")
+        first = (f", after making sure the reader's webhook is Active in {settings}"
+                 if reader and reader_hook_made_active(reader) is not True else "")
         steps.append(f"hermes dk setup --repo OWNER/REPO {apps}   (or `init`, with --ingress "
                      f"app-webhook --ingress-app <reader login>{first})")
     return steps
 
 
-def _reader_ingress_steps(reader: dict, loop_id: str, wanted: bool | None) -> list[str]:
-    """``next_steps``' App ingress steps for a loop's reader App (#1623, #2762). Made inactive:
+def _reader_ingress_steps(reader: dict, settings: str, loop_id: str,
+                          wanted: bool | None) -> list[str]:
+    """``next_steps``' App ingress steps for a loop's reader App (#1623, #2762), whose settings
+    page is ``settings`` (``app_settings_url``). Made inactive:
     no switch (it first needs the webhook set Active), and the line says why the loop needs it
     or not. Made active (or unrecorded) on a loop that needs it: the switch, after a check when
     unrecorded. Made active (or unrecorded) on a repo-hooks loop (``wanted`` False): a choice,
     keep repo hooks and set it inactive, or switch and keep it Active; the switch follows that
     second choice, never right after the advice to set it inactive."""
     made = reader_hook_made_active(reader)
-    settings = f"{GITHUB}/settings/apps/{reader['slug']}"
     switch = [f"hermes dk set --loop {loop_id} --ingress app-webhook --ingress-app "
               f"\"{reader['login']}\"", f"hermes dk app-webhook --loop {loop_id} --set"]
     if made is False and wanted:

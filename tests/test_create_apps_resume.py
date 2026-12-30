@@ -22,6 +22,7 @@ from diaktoros import app_manifest as am  # noqa: E402
 from diaktoros import config  # noqa: E402
 
 SETTINGS = "https://github.com/settings/apps/widgets-dk-reader"
+ORG_SETTINGS = "https://github.com/organizations/acme/settings/apps/widgets-dk-reader"
 SET = "hermes dk set --loop widgets --ingress app-webhook"
 ARM = "hermes dk app-webhook --loop widgets --set"
 
@@ -45,19 +46,21 @@ class ResumedReaderSteps(app_cli.Base):
         data.update(ingress="app-webhook", ingress_app="acme-reader[bot]")
         self.loop_file().write_text(json.dumps(data))
 
-    def resume(self, made_active, *argv, prefix="widgets-dk"):
+    def resume(self, made_active, *argv, prefix="widgets-dk", org=False):
         """Run create-apps over a session that already made this run's reader and reviewer, the
-        reader with ``made_active`` (None: a session from before #1623, with no state)."""
+        reader with ``made_active`` (None: a session from before #1623, with no state);
+        ``org``: for an organization's Apps (``--org``)."""
         apps = {role: {"slug": f"{prefix}-{role}", "id": n, "login": f"{prefix}-{role}[bot]",
                        "key_file": f"/k/{role}.pem", "made_at": 1}
                 for n, role in enumerate(("reader", "reviewer"), 1)}
         if made_active is not None:
             apps["reader"]["hook_active"] = made_active
         host = config.webhook_host("https://gateway.example", required=True)
-        am.save_session(self.apps_dir, {"runs": {am.run_key("acme", False, prefix, host): {
-            "apps": apps, "owner": "acme", "org": False, "prefix": prefix, "host": host}}})
+        am.save_session(self.apps_dir, {"runs": {am.run_key("acme", org, prefix, host): {
+            "apps": apps, "owner": "acme", "org": org, "prefix": prefix, "host": host}}})
         rc, out = self.run_cli(["create-apps", "--owner", "acme", "--roles", "reader,reviewer",
-                                "--key-dir", str(self.apps_dir), *argv])
+                                "--key-dir", str(self.apps_dir), *(["--org"] if org else []),
+                                *argv])
         self.assertEqual(rc, 0, out)
         self.assertIn("reader: widgets-dk-reader (made earlier", out)
         self.assertNotIn("opening http", out)
@@ -133,6 +136,40 @@ class ResumedReaderSteps(app_cli.Base):
                 self.assertEqual(f"after making sure the reader's webhook is Active in {SETTINGS}"
                                  in setup, first, setup)
                 self.assertFalse(any(line.startswith("hermes dk set ") for line in lines), lines)
+
+    def assert_org_links(self, lines, *phrases):
+        """Each phrase's line links the organization's settings page, and no line links the
+        personal one (#3581)."""
+        for phrase in phrases:
+            line = lines[self.only_index(lines, lambda s, p=phrase: p in s)]
+            self.assertIn(ORG_SETTINGS, line)
+        self.assertFalse(any("github.com/settings/apps" in line for line in lines), lines)
+
+    def test_an_organizations_reader_is_linked_to_the_organizations_settings(self):
+        new_loop = ("--prefix", "widgets-dk", "--host", "https://gateway.example")
+        loop = ("--loop", "widgets")
+        unrecorded = "was made before its webhook state was recorded"
+        kept = "a rerun does not change it"
+        repo_hooks = ((True, loop, (kept, "Either keep repo hooks")),
+                      (None, loop, (unrecorded, "Either keep repo hooks")),
+                      (False, loop, ("to move to App ingress later",)),
+                      (False, new_loop, (kept, "hermes dk setup")),
+                      (None, new_loop, (unrecorded, "hermes dk setup")))
+        app_ingress = ((False, loop, (kept, "this loop is on App ingress")),
+                       (None, loop, (unrecorded, "check that the reader's webhook is Active")))
+        for ingress, cases in (("repo hooks", repo_hooks), ("App", app_ingress)):
+            if ingress == "App":
+                self.on_app_ingress()
+            for made_active, argv, phrases in cases:
+                with self.subTest(ingress=ingress, made_active=made_active, argv=argv):
+                    self.assert_org_links(self.resume(made_active, *argv, org=True), *phrases)
+
+    def test_the_creation_page_and_the_settings_links_share_one_address(self):
+        for org, base in ((True, "https://github.com/organizations/acme/settings/apps/"),
+                          (False, "https://github.com/settings/apps/")):
+            with self.subTest(org=org):
+                self.assertEqual(am.new_app_url("acme", org, "s"), f"{base}new?state=s")
+                self.assertEqual(am.app_settings_url("acme", org, "x"), f"{base}x")
 
 
 if __name__ == "__main__":
