@@ -701,7 +701,7 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
     if args.dry_run:
         try:
             restore_checks.preview_covered(manifest)
-        except backup.BackupError as exc:
+        except (backup.BackupError, OSError, config.ConfigError) as exc:    # as the snapshot (#3862)
             print("\n".join([*lines, "restore: REFUSED — the backup of the live install before it "
                              f"would fail: {exc}", unwritten]))
             return 2
