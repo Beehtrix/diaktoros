@@ -555,8 +555,14 @@ OAUTH_HERMES = {
             return "api_key"
         def _attribution_headers():
             return {}
+    """,
+    # Where Hermes defines these two. The adapter passed them along until 2026-12-31, and a resolver
+    # reading them there failed every Claude seat, so this adapter has neither.
+    "agent/anthropic_endpoints.py": """
         def _is_nous_portal_endpoint(base_url):
-            return False
+            return "nousresearch.com" in str(base_url)
+    """,
+    "agent/anthropic_message_convert.py": """
         def normalize_model_name(model, preserve_dots=False):
             return model.replace(".", "-")
     """,

@@ -523,6 +523,8 @@ if api_mode == "anthropic_messages":
     try:
         from agent import anthropic_adapter as aa
         from agent.anthropic_credentials import anthropic_route_is_oauth
+        from agent.anthropic_endpoints import _is_nous_portal_endpoint
+        from agent.anthropic_message_convert import normalize_model_name
         if anthropic_route_is_oauth(base_url, key, provider=provider):
             # A Claude subscription token: Bearer plus the Claude Code identity Hermes sends.
             oauth, identity = True, "claude_code"
@@ -536,8 +538,8 @@ if api_mode == "anthropic_messages":
             headers = {"anthropic-beta": ",".join(aa._common_betas_for_base_url(base_url))}
             if style == "kimi":
                 headers.update(aa._attribution_headers())
-        if not aa._is_nous_portal_endpoint(base_url):
-            wire_model = aa.normalize_model_name(wire_model)
+        if not _is_nous_portal_endpoint(base_url):
+            wire_model = normalize_model_name(wire_model)
     except Exception as exc:
         done(kind="unsupported", model=model, requested=requested,
              error="cannot derive the Anthropic wire headers from this Hermes (" + text(exc) + ")")
