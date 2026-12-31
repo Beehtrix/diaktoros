@@ -773,6 +773,10 @@ class _NoRedirectConnection:
                 any(part in ('.', '..') for part in url.path.split('/')) or
                 any(ord(char) < 33 or ord(char) == 127 for char in url.path)):
             raise ValueError(f'upstream must be a fixed …{suffix} URL')
+        # ``urlsplit`` checks the port only when it is read (a ValueError when it is not a number
+        # or is over 65535): read it here, not first when the turn connects (#3669).
+        if url.port == 0:
+            raise ValueError('upstream port must be from 1 to 65535')
         self.url = url
 
     def post(self, body: bytes, headers: dict):

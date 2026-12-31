@@ -713,9 +713,13 @@ A runtime `seats` object permits only `reviewer`, `fixer`, `adjudicator`, `triag
 }
 ```
 
-This is a fragment to merge with the three required host-path keys (`source`, `venv`, `runtime`) and whichever runtimes the file records (`rust` is one of the required keys on macOS). `upstream` must be a full HTTPS endpoint ending in `/chat/completions`, without credentials, query, or fragment. `key_file` holds a non-empty single-line static key, is a regular non-symlink file owned by the current user, and has no group/other permissions. These model-key checks differ from GitHub token references, which can follow symlinks.
+This is a fragment to merge with the three required host-path keys (`source`, `venv`, `runtime`) and whichever runtimes the file records (`rust` is one of the required keys on macOS). `upstream` must be a full HTTPS endpoint ending in `/chat/completions`, without credentials, query, or fragment; a port, when given, is from 1 to 65535. `model` must not be only whitespace. `key_file` holds a non-empty single-line static key, is a regular non-symlink file owned by the current user, and has no group/other permissions. These model-key checks differ from GitHub token references, which can follow symlinks.
 
 Overrides always use `chat_completions` with a static key; OAuth seats come from profiles. A legacy top-level trio must supply all three keys or none. `setup` preserves overrides; it does not silently migrate or remove a legacy shared-model fallback.
+
+A turn whose override breaks the `model` or `upstream` rule is held, and `doctor`'s `model:<seat>` fails with the same reason without opening `key_file`. The legacy trio is judged the same way when a seat would fall back to it. `selftest` also checks the key file.
+
+A profile's own endpoint follows the same HTTPS, host and port rules. When Hermes would send the turn to the profile's `model.base_url`, or to its named provider entry's URL, and the turn would refuse that URL, `model:<seat>` fails with the turn's reason, or warns that the seat falls back to the legacy trio when there is a usable one. A `model.base_url` that Hermes ignores for the provider is not judged. When the installed Hermes lacks a name doctor needs to tell whether it uses that URL, a URL the turn would refuse is a warning that says so, not a pass. Doctor reads no credentials, so it cannot see an endpoint set by a `*_BASE_URL` variable in the profile's `.env`, stored with a pooled credential, or written as `${VAR}`; `selftest` resolves those.
 
 ### Interpreter dependencies and preflight limits
 
