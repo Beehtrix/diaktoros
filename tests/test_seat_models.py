@@ -336,6 +336,16 @@ class Base(unittest.TestCase):
         return {"model": "o-model", "upstream": "https://o.test/v1/chat/completions",
                 "key_file": self.key_file("o.key", "OVERRIDE-KEY-4444"), **change}
 
+    def doctor_check(self, settings: dict, loop: dict | None = None):
+        """Doctor's ``model:reviewer`` for ``settings``; reading any key file is an error."""
+        path = self.home / "diaktoros-runtime.json"
+        path.write_text(json.dumps(settings))
+        path.chmod(0o600)
+        with mock.patch.object(seat_model, "_read_key_file",
+                               side_effect=AssertionError("read the key")):
+            checks = {c.name: c for c in seat_checks.check_seat_models(loop or self.loop)}
+        return checks["model:reviewer"]
+
 
 class ProfileResolution(Base):
     def test_each_seat_gets_its_own_profile_model_provider_and_key(self):
@@ -777,16 +787,6 @@ class Worker(Base):
 class OverrideAgreement(Base):
     """#3669: doctor and the turn judge a runtime override by the same rule."""
 
-    def doctor_check(self, settings: dict, loop: dict | None = None):
-        """Doctor's ``model:reviewer`` for ``settings``; reading any key file is an error."""
-        path = self.home / "diaktoros-runtime.json"
-        path.write_text(json.dumps(settings))
-        path.chmod(0o600)
-        with mock.patch.object(seat_model, "_read_key_file",
-                               side_effect=AssertionError("read the key")):
-            checks = {c.name: c for c in seat_checks.check_seat_models(loop or self.loop)}
-        return checks["model:reviewer"]
-
     def test_doctor_fails_a_bad_seat_override_as_the_turn_does(self):
         for name, change, reason in BAD_OVERRIDES:
             with self.subTest(name):
@@ -833,6 +833,68 @@ class OverrideAgreement(Base):
         check = self.doctor_check(settings)
         self.assertEqual(check.status, doctor.ABSENT)
         self.assertNotIn("hunter2", check.detail + check.fix)
+
+
+class ProfileEndpointAgreement(Base):
+    """#3669: a profile endpoint the turn refuses is not verified by doctor, and doctor makes the
+    turn's own choice between holding the seat and the legacy fallback."""
+
+    BAD_URLS = (("port too high", "https://api.test:70000/v1", "a port from 1"),
+                ("port not a number", "https://api.test:abc/v1", "a port from 1"),
+                ("port zero", "https://api.test:0/v1", "a port from 1"),
+                ("plain http", "http://api.test/v1", "must use HTTPS, got 'http'"))
+
+    def bad_profiles(self):
+        """Write each bad URL as a built-in provider's ``model.base_url``, then as a named entry's
+        own; yields ``(case, reason)`` with the profile in place."""
+        for name, url, reason in self.BAD_URLS:
+            write_profile(self.home, "rev", {"default": "profile-model", "provider": "deepseek",
+                                             "base_url": url}, {"DEEPSEEK_API_KEY": KEYS["rev"]})
+            yield f"{name}, built-in", reason
+            write_profile(self.home, "rev", {"default": "profile-model", "provider": "custom:acme"},
+                          extra={"custom_providers": [{"name": "Acme", "base_url": url,
+                                                       "api_key": KEYS["rev"]}]})
+            yield f"{name}, named entry", reason
+
+    def test_a_bad_profile_endpoint_without_a_fallback_fails_as_the_turn_does(self):
+        for case, reason in self.bad_profiles():
+            with self.subTest(case):
+                with self.assertRaisesRegex(seat_model.SeatModelError, reason) as caught:
+                    seat_model.resolve_seat(self.loop, "reviewer", self.settings)
+                check = self.doctor_check(self.settings)
+                self.assertEqual(check.status, doctor.ABSENT)
+                self.assertIn(str(caught.exception), check.detail)
+                self.assertIn("will be held", check.detail)
+                self.assertIn("base_url", check.fix)
+
+    def test_a_bad_profile_endpoint_with_a_fallback_names_the_model_that_runs(self):
+        for case, reason in self.bad_profiles():
+            with self.subTest(case):
+                settings = {**self.settings, **self.override(model="fallback-model")}
+                turn = seat_model.resolve_seat(self.loop, "reviewer", settings)
+                self.assertEqual((turn.origin, turn.model), ("legacy", "fallback-model"))
+                check = self.doctor_check(settings)
+                self.assertEqual(check.status, doctor.UNKNOWN)
+                self.assertIn("LEGACY runtime model fallback-model", check.detail)
+                self.assertRegex(check.detail, reason)
+
+    def test_a_blank_profile_model_fails_as_the_turn_does(self):
+        write_profile(self.home, "rev", {"default": "  ", "provider": "openrouter"},
+                      {"OPENROUTER_API_KEY": KEYS["rev"]})
+        with self.assertRaisesRegex(seat_model.SeatModelError, "no model.default"):
+            seat_model.resolve_seat(self.loop, "reviewer", self.settings)
+        check = self.doctor_check(self.settings)
+        self.assertEqual(check.status, doctor.ABSENT)
+        self.assertIn("no model.default", check.detail)
+
+    def test_an_endpoint_the_turn_does_not_use_or_doctor_cannot_read_is_not_judged(self):
+        entry = {"custom_providers": [{"name": "Acme", "base_url": "https://acme.test/v1"}]}
+        for model, extra in (({"provider": "custom:acme", "base_url": "http://old.test/v1"}, entry),
+                             ({"provider": "nous", "base_url": "http://old.test/v1"}, {}),
+                             ({"provider": "deepseek", "base_url": "${DEEPSEEK_URL}"}, {})):
+            with self.subTest(**model):
+                write_profile(self.home, "rev", {"default": "m", **model}, extra=extra)
+                self.assertEqual(self.doctor_check(self.settings).status, doctor.VERIFIED)
 
 
 class DoctorAndModels(Base):
@@ -1684,6 +1746,10 @@ class HermesAgreement(unittest.TestCase):
                                  {"OPENROUTER_API_KEY": _DUMMY}),
     }
 
+    # Hermes resolves these, but the turn refuses the endpoint (a query or a fragment), so doctor
+    # fails them too (#3669). Their wire is still checked, in the ``extras_for`` tests.
+    REFUSED_ENDPOINTS = frozenset({"entry-url-query", "openrouter-url-query"})
+
     # Size of CASES when this guard was added; raise it when cases are added.
     MIN_CASES = 29
 
@@ -1740,6 +1806,30 @@ class HermesAgreement(unittest.TestCase):
                 seat = seat_model.resolve_profile("sent", "reviewer", self.settings)
                 self.assertEqual((seat.model, seat.proxy_model, seat.api_mode), (model, sent, wire))
 
+    def test_doctor_judges_the_endpoint_this_hermes_uses(self):
+        """#3669: a bad ``model.base_url`` fails doctor exactly when this Hermes sends the turn
+        there; one it ignores (another vendor's host, an unregistered alias) does not."""
+        bad = "https://gw.test:70000/v1"
+        for provider, url, used in (("deepseek", bad, True), ("openrouter", bad, True),
+                                    ("custom", bad, True), ("xai", bad, True),
+                                    ("openrouter", "http://openrouter.ai/api/v1", False),
+                                    ("anthropic", "https://api.anthropic.com:70000", True),
+                                    ("anthropic", bad, False), ("claude", bad, False),
+                                    ("kimi", bad, False)):
+            with self.subTest(provider, url=url):
+                write_profile(self.home, "url", {"provider": provider, "default": "m", "base_url": url,
+                                                 "api_key": _DUMMY},
+                              {f"{name}_API_KEY": _DUMMY for name in
+                               ("DEEPSEEK", "OPENROUTER", "XAI", "ANTHROPIC", "KIMI")})
+                loop = {"id": "d", "seats": {"reviewer": {"profile": "url"}}}
+                try:
+                    seat_model.resolve_seat(loop, "reviewer", self.settings)
+                    turn = "ok"
+                except seat_model.SeatModelError:
+                    turn = "fail"
+                self.assertEqual(turn, "fail" if used else "ok")
+                self.assertEqual(seat_model.describe_seat(loop, "reviewer", self.settings)[0], turn)
+
     def test_doctor_agrees_with_the_pinned_hermes_resolver(self):
         """Hermes on the Messages wire ⇒ doctor lists the extra; elsewhere ⇒ never requires it.
         Hermes refusing the provider (an error, or a wire the proxy cannot speak) ⇒ doctor's
@@ -1771,6 +1861,13 @@ class HermesAgreement(unittest.TestCase):
                               possible=possible):
                 if hermes.startswith("error:") or hermes in seat_model.REFUSED_API_MODES:
                     self.assertEqual(status, "fail")
+                    continue
+                if name in self.REFUSED_ENDPOINTS:
+                    self.assertEqual(status, "fail")
+                    write_profile(self.home, name, self.CASES[name][0]["model"], self.CASES[name][1],
+                                  {"providers": self.CASES[name][0].get("providers", {})})
+                    with self.assertRaisesRegex(seat_model.SeatModelError, "query or fragment"):
+                        seat_model.resolve_profile(name, "reviewer", self.settings)
                     continue
                 self.assertEqual(status, "ok")
                 if hermes == "anthropic_messages":

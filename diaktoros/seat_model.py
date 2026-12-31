@@ -1016,6 +1016,38 @@ def _describe_fallback(legacy: dict | None, seat: str, reason: str,
              "base_url": legacy["upstream"]})
 
 
+def _profile_wire(answer: dict, requested: str, model: str, configured: str, entry: dict | None,
+                  hermes: dict | None, not_asked: str) -> dict:
+    """The wire a readable profile's seat is expected to use, from the describe step's ``answer``."""
+    base = str(answer.get("base_url") or "")
+    mode = expected_wire(requested, configured)[0]
+    wire = {"provider": requested, "api_mode": mode, "base_url": base,
+            "model": model, "configured": configured, "entry": entry, "hermes": hermes,
+            "entry_hint": bool(answer.get("entry_hint")), "not_asked": not_asked,
+            "facts": {"nous_anthropic_wire": str(answer.get("nous_anthropic_wire") or "")}}
+    explain: dict = {}
+    extras_for(requested, mode, base, model=model, configured=configured,
+               facts=wire["facts"], entry=entry, hermes=hermes,
+               entry_hint=wire["entry_hint"], explain=explain)
+    # The wire Hermes will use, when decided — not the profile's own spelling.
+    wire["api_mode"] = explain.get("wire") or mode
+    return wire
+
+
+def _endpoint_problem(profile: str, wire: dict) -> str:
+    """Why the turn would refuse the endpoint this profile sets (``upstream_for``, the turn's own
+    rule), or "". Judged only when Hermes said the turn uses that URL, and never for one holding a
+    ``${VAR}``, whose value is not read here."""
+    url = str((wire["entry"] or {}).get("url") or (wire["hermes"] or {}).get("endpoint") or "")
+    if not url or "${" in url:
+        return ""
+    try:
+        upstream_for(url, f"profile {profile}", wire["api_mode"])
+    except SeatModelError as exc:
+        return str(exc)
+    return ""
+
+
 def describe_seat_wire(loop: dict, seat: str,
                        settings: dict | None) -> tuple[str, str, str, dict | None]:
     """``describe_seat`` plus the wire the seat is expected to use — ``{"provider", "api_mode",
@@ -1035,7 +1067,7 @@ def describe_seat_wire(loop: dict, seat: str,
         except SeatModelError as exc:
             return ("warn", f"profile {profile}: {exc}", "run `hermes dk selftest`", None)
         requested = str(answer.get("requested") or "auto")
-        model = str(answer.get("model") or "")
+        model = str(answer.get("model") or "").strip()
         hermes = answer.get("hermes") if isinstance(answer.get("hermes"), dict) else None
         # Hermes could not be asked: say so. "missing" means the turn itself cannot run (it
         # resolves through the same import); "drift" means this Hermes lacks what doctor asks, so
@@ -1089,21 +1121,14 @@ def describe_seat_wire(loop: dict, seat: str,
         elif not model:
             reason = f"profile {profile} has no model.default"
         else:
-            base = answer.get("base_url") or ""
-            mode, label = expected_wire(requested, configured)
-            wire = {"provider": requested, "api_mode": mode, "base_url": str(base),
-                    "model": model, "configured": configured, "entry": entry, "hermes": hermes,
-                    "entry_hint": bool(answer.get("entry_hint")), "not_asked": not_asked,
-                    "facts": {"nous_anthropic_wire": str(answer.get("nous_anthropic_wire") or "")}}
-            explain: dict = {}
-            extras_for(requested, mode, str(base), model=model, configured=configured,
-                       facts=wire["facts"], entry=entry, hermes=hermes,
-                       entry_hint=wire["entry_hint"], explain=explain)
-            # The wire Hermes will use, when decided — not the profile's own spelling.
-            wire["api_mode"] = mode = explain.get("wire") or mode
-            if entry:
-                label = "API key"
-            shown = (entry or {}).get("url") or base
+            wire = _profile_wire(answer, requested, model, configured, entry, hermes, not_asked)
+            refused = _endpoint_problem(profile, wire)
+            if refused:
+                return _describe_fallback(legacy, seat, refused, "correct the provider's base_url "
+                                          f"in {config.profile_dir(profile) / 'config.yaml'}")
+            mode = wire["api_mode"]
+            label = "API key" if entry else expected_wire(requested, configured)[1]
+            shown = (entry or {}).get("url") or wire["base_url"]
             detail = (f"profile {profile}: {requested} / {model}"
                       + (f" via {urlsplit(shown).hostname}" if shown else "")
                       + f" [{mode}, {label}]")

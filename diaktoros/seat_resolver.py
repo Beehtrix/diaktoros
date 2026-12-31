@@ -188,6 +188,31 @@ def hermes_facts(requested, block):
                          + plain(exc) + ")"}
 
 
+def profile_endpoint(name, block):
+    """``model.base_url`` when Hermes would send a turn on built-in provider ``name`` there, else
+    "": Hermes ignores it for an alias it does not register (claude, kimi), for most OAuth
+    providers, and where it names another vendor's host. Not seen here, because they live with the
+    credentials: an endpoint stored on a pooled credential, and a ``*_BASE_URL`` in ``.env``."""
+    from urllib.parse import urlsplit
+    from hermes_cli import auth, runtime_provider as rp
+    from hermes_cli import runtime_provider_custom as rpc
+    url = str(block.get("base_url") or "").strip().rstrip("/")
+    known = str(auth.resolve_provider(name) or "")
+    if not url or name in getattr(rpc, "_DIRECT_API_BASE_URLS", {}):
+        return ""
+    if known == "custom":
+        return url
+    if known == "openrouter":       # on its own host, only an https URL replaces the default
+        own = ("." + (urlsplit(url).hostname or "")).endswith(".openrouter.ai")
+        return url if name == known and (not own or url.lower().startswith("https://")) else ""
+    if known in ("anthropic", "openai-codex"):
+        helper = "_anthropic_cfg_base_url" if known == "anthropic" else "_codex_config_base_url"
+        return str(getattr(rp, helper, lambda _: "")(dict(block, provider=name)) or "")
+    row, asked = auth.PROVIDER_REGISTRY.get(known), auth.PROVIDER_REGISTRY.get(name)
+    same = name == known or (asked is not None and asked.id == getattr(row, "id", None))
+    return url if same and getattr(row, "auth_type", "") == "api_key" else ""
+
+
 def _hermes_facts(requested, block):
     """Hermes's OWN answers for the wire questions doctor needs. Read-only and credential-free:
     ``load_config`` only reads config.yaml, and the named-provider lookup's one secret read (a
@@ -231,6 +256,12 @@ def _hermes_facts(requested, block):
         except Exception as exc:
             facts["error"] = ("Hermes knows no provider " + name + " (no enabled providers." + name
                               + " or custom_providers entry, and not a built-in: " + plain(exc) + ")")
+            return facts
+    if "url_error" not in facts:
+        try:
+            facts["endpoint"] = profile_endpoint(name, block)
+        except Exception:       # a Hermes without one of these names: the URL is left to the turn
+            facts["endpoint"] = ""
     return facts
 
 
