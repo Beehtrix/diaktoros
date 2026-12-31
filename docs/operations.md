@@ -194,6 +194,9 @@ These things differ from a webhook loop:
   And no run is quiet while the last sweep left something unresolved in its own record: a
   standing stall alert, a GitHub read alert, a stacked pull request waiting on its parent, a
   stale approval, or a gate's failed read whose covering reviewer turn has not settled it yet.
+  Nor is one quiet while a change request the last full sweep handed the fixer's gate is
+  undecided (below), a gate waiting for a fix that is already out included: the next run
+  delivers it again.
   Any other alert already sent (a gate failure, a token's expiry or refusal, an unreadable hook
   list) leaves only its cooldown mark, which does not keep later runs full: those checks run on
   quiet runs too, and the run that alerts again is a full one.

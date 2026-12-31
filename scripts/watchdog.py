@@ -311,6 +311,7 @@ class _Sweep:
         self.health: watch_health.Health | None = None
         self.listing_errors, self.read_at = [], {}    # read_at: when each PR's page was requested (#2626)
         self.pr_failures: list[tuple[int, str]] = []  # per-PR review reads that failed
+        self.verdicts_handed: list[list] = []   # [PR, review id, head] sent the fixer's gate (#3719)
         self.prs = None
 
     def due(self, key: str) -> bool:
