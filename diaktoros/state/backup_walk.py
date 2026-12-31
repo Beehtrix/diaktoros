@@ -8,8 +8,10 @@ archive without a word, and the archive verified (#3538). Here the same question
 """
 from __future__ import annotations
 
+import errno
 import os
 import pathlib
+import stat
 import tarfile
 
 # The host's own files and directories (keys of ``config.HOST_FILES``) an archive holds, beside
@@ -32,21 +34,47 @@ def kind(path: pathlib.Path, error) -> int | None:
 
 def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
     """Every entry under directory ``root`` that is not a directory, sorted. A directory that
-    cannot be listed raises ``error``; one gone by its turn was cleaned up, and is passed over.
-    A symlinked directory is not entered."""
-    def refuse(exc: OSError) -> None:
-        if not isinstance(exc, FileNotFoundError):
-            raise error(f"cannot read {exc.filename}: {exc.strerror or exc}") from exc
-    return sorted(pathlib.Path(folder, name)
-                  for folder, _dirs, names in os.walk(root, onerror=refuse) for name in names)
+    cannot be listed, or an entry that cannot be examined, raises ``error``; one gone by its turn
+    was cleaned up, and is passed over. A symlinked directory is not entered.
+
+    Each entry is told from a directory by its own ``lstat`` (``kind``). ``os.walk`` asks
+    ``DirEntry.is_dir()`` and takes an error there for "a file", so a directory it could not
+    examine lost its whole subtree without a word."""
+    found: list[pathlib.Path] = []
+
+    def walk(folder: pathlib.Path) -> None:
+        try:
+            with os.scandir(folder) as listing:
+                names = [entry.name for entry in listing]
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
+        for name in names:
+            mode = kind(folder / name, error)
+            if mode is not None and stat.S_ISDIR(mode):
+                walk(folder / name)
+            elif mode is not None:
+                found.append(folder / name)
+    walk(root)
+    return sorted(found)
 
 
-def whole(source):
-    """A ``tarfile`` filter for adding ``source``: a second name of a file already in the archive
-    is stored with its bytes, not as a link to the first. ``tarfile`` writes a hard link for it,
-    and verify and restore take regular members only (#3539)."""
-    def member(info: tarfile.TarInfo) -> tarfile.TarInfo:
+def add(tar: tarfile.TarFile, source, member: str) -> None:
+    """Add regular file ``source`` to ``tar`` as ``member``, with its bytes.
+
+    The file is opened once, without following a symlink, and the member's size and bytes are that
+    open file's: a name replaced between the listing and the read is never followed to another
+    file (a symlink there is an ``OSError``). ``tarfile`` stores a second name of a file it has
+    already taken as a link to the first; verify and restore take regular members only, so each
+    name is stored whole (#3539)."""
+    def opener(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with open(source, "rb", opener=opener) as handle:
+        info = tar.gettarinfo(arcname=member, fileobj=handle)
         if info.islnk():
-            info.type, info.linkname, info.size = tarfile.REGTYPE, "", os.lstat(source).st_size
-        return info
-    return member
+            info.type, info.linkname = tarfile.REGTYPE, ""
+            info.size = os.fstat(handle.fileno()).st_size
+        if not info.isreg():
+            raise OSError(errno.EINVAL, "not a regular file", str(source))
+        tar.addfile(info, handle)

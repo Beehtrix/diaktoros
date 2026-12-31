@@ -435,7 +435,7 @@ def _add_files(tar: tarfile.TarFile, files: list[tuple[pathlib.Path, pathlib.Pat
             manifest["files"].append({"member": member, "path": str(target), "kind": kind})
             continue
         try:
-            tar.add(source, arcname=member, recursive=False, filter=backup_walk.whole(source))
+            backup_walk.add(tar, source, member)
         except FileNotFoundError as exc:
             if kind == "file" and _path_key(target) not in must_read:
                 # Removed or renamed away since the listing (a temp renamed into place,

@@ -533,14 +533,14 @@ class Create(Base):
         ``hold_temp``)."""
         temp = self.state / ".fresh.json.a1b2c3d4.dktmp"
         temp.write_text("half")
-        real = backup.tarfile.TarFile.add
+        real = backup.backup_walk.add
 
         def vanish(tar, name, *args, **kw):
             if str(name) == str(temp):
                 temp.unlink()
             return real(tar, name, *args, **kw)
         out = self.root / "b.tar.gz"
-        with mock.patch.object(backup.tarfile.TarFile, "add", vanish):
+        with mock.patch.object(backup.backup_walk, "add", vanish):
             backup.create(out)
         manifest = backup.read_manifest(out)
         self.assertNotIn(str(temp), {f["path"] for f in manifest["files"]})
@@ -553,14 +553,14 @@ class Create(Base):
         gone = self.state / "artifacts" / "7" / "report.txt"
         gone.parent.mkdir(parents=True)
         gone.write_text("work product")
-        real = backup.tarfile.TarFile.add
+        real = backup.backup_walk.add
 
         def vanish(tar, name, *args, **kw):
             if str(name) == str(gone):
                 gone.unlink()
             return real(tar, name, *args, **kw)
         out = self.root / "b.tar.gz"
-        with mock.patch.object(backup.tarfile.TarFile, "add", vanish):
+        with mock.patch.object(backup.backup_walk, "add", vanish):
             code, text = self.run_cmd(cli.cmd_backup, out=str(out))
         self.assertEqual(code, 0, text)
         manifest = backup.read_manifest(out)
@@ -1708,7 +1708,7 @@ class AllOrNothing(Base):
         fails, so restore writes nothing and the recreated file survives."""
         out = self.changed_live_install()
         queue = self.state / "queue.json"
-        real, raced = backup.tarfile.TarFile.add, []
+        real, raced = backup.backup_walk.add, []
 
         def vanish(tar, name, *args, **kw):
             if str(name) == str(queue) and not raced:
@@ -1719,7 +1719,7 @@ class AllOrNothing(Base):
                 finally:
                     queue.write_text("live-replacement")
             return real(tar, name, *args, **kw)
-        with mock.patch.object(backup.tarfile.TarFile, "add", vanish):
+        with mock.patch.object(backup.backup_walk, "add", vanish):
             code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
         self.assertTrue(raced)
         self.assertEqual(code, 2, text)
@@ -1747,7 +1747,7 @@ class AllOrNothing(Base):
                             entry["path"] = alias
                 rewrite_manifest(good, out, respell)
                 self.assertIn(alias, {f["path"] for f in backup.read_manifest(out)["files"]})
-                real, raced = backup.tarfile.TarFile.add, []
+                real, raced = backup.backup_walk.add, []
 
                 def vanish(tar, name, *args, raced=raced, real=real, **kw):
                     if str(name) == str(queue) and not raced:
@@ -1758,7 +1758,7 @@ class AllOrNothing(Base):
                         finally:
                             queue.write_text("live-replacement")
                     return real(tar, name, *args, **kw)
-                with mock.patch.object(backup.tarfile.TarFile, "add", vanish):
+                with mock.patch.object(backup.backup_walk, "add", vanish):
                     code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False,
                                               force=True)
                 self.assertTrue(raced, text)
@@ -1773,13 +1773,13 @@ class AllOrNothing(Base):
         gone = self.state / "artifacts" / "7" / "report.txt"
         gone.parent.mkdir(parents=True)
         gone.write_text("work product")
-        real = backup.tarfile.TarFile.add
+        real = backup.backup_walk.add
 
         def vanish(tar, name, *args, **kw):
             if str(name) == str(gone):
                 gone.unlink(missing_ok=True)
             return real(tar, name, *args, **kw)
-        with mock.patch.object(backup.tarfile.TarFile, "add", vanish):
+        with mock.patch.object(backup.backup_walk, "add", vanish):
             code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
         self.assertEqual(code, 0, text)
         snaps = list(backup.backups_dir().glob("diaktoros-pre-restore-*.tar.gz"))

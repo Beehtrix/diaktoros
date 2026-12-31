@@ -92,6 +92,55 @@ class Unreadable(tb.Base):
             backup.create(self.out)
         self.assertEqual(backup.verify(self.out)[1], [])
 
+    def test_a_directory_is_told_by_its_own_stat_not_by_the_listing(self):
+        """Review of #3931, F2: ``os.walk`` took an error from ``DirEntry.is_dir()`` for "a file",
+        and the directory's subtree was left out with nothing said."""
+        real = os.scandir
+
+        class Entry:
+            def __init__(self, entry):
+                self.name, self.path = entry.name, entry.path
+
+            def is_dir(self, **_kwargs):
+                raise OSError(errno.EIO, "Input/output error")
+            is_file = is_symlink = is_dir
+
+        class Listing:
+            def __init__(self, path):
+                self.listing = real(path)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.listing.close()
+
+            def __iter__(self):
+                return (Entry(entry) for entry in self.listing)
+
+            def close(self):
+                self.listing.close()
+
+        def scandir(path="."):
+            under = isinstance(path, (str, os.PathLike)) and self.state in (Path(path), *Path(path).parents)
+            return Listing(path) if under else real(path)
+        with mock.patch.object(os, "scandir", side_effect=scandir):
+            found = backup._regular_files(self.state)
+        self.assertIn(self.inner / "detail.json", found)
+
+    def test_a_directory_that_cannot_be_examined_fails_the_backup(self):
+        real = Path.lstat
+
+        def lstat(path):
+            if path == self.inner:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path)
+        with mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
+             self.assertRaises(backup.BackupError) as raised:
+            backup.create(self.out)
+        self.assertEqual(str(raised.exception), f"cannot read {self.inner}: Input/output error")
+        self.assertFalse(self.out.exists())
+
     @unittest.skipIf(os.geteuid() == 0, "root reads a directory whatever its mode")
     def test_a_directory_without_permission_fails_the_backup(self):
         self.inner.chmod(0)
@@ -136,11 +185,68 @@ class HardLinks(tb.Base):
         self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=True)
         self.assertEqual((first.read_text(), second.read_text()), (text, text))
 
-    def test_the_filter_leaves_any_other_member_as_it_is(self):
-        info = tarfile.TarInfo("files/0")
-        info.size = 5
-        kept = backup_walk.whole(self.state / "queue.json")(info)
-        self.assertEqual((kept.type, kept.size, kept.linkname), (tarfile.REGTYPE, 5, ""))
+    def swapped(self, when: str):
+        """Two names of one file, the second replaced by a symlink to a file outside the state:
+        ``before`` it is opened, or ``after`` (once its header is made). Returns the archive's
+        members by name, or the error adding the second raised."""
+        first, second = self.state / "queue.json", self.state / "copy.json"
+        second.unlink(missing_ok=True)
+        os.link(first, second)
+        secret = self.root / "secret.txt"
+        secret.write_text("SECRET" * 20)
+
+        def swap():
+            second.unlink()
+            second.symlink_to(secret)
+        out = self.root / f"{when}.tar"
+        with tarfile.open(out, "w") as tar:
+            backup_walk.add(tar, first, "files/0")
+            real = tar.gettarinfo
+
+            def header(*args, **kwargs):
+                info = real(*args, **kwargs)
+                swap()
+                return info
+            if when == "before":
+                swap()
+            try:
+                with mock.patch.object(tar, "gettarinfo", header if when == "after" else real):
+                    backup_walk.add(tar, second, "files/1")
+            except OSError as exc:
+                return exc
+        with tarfile.open(out) as tar:
+            return {member.name: (member.type, tar.extractfile(member).read())
+                    for member in tar.getmembers()}
+
+    def test_a_name_replaced_by_a_symlink_is_never_followed(self):
+        """Review of #3931, F1: the size came from the name and the bytes from whatever the name
+        led to, so a symlink put there in between was read through."""
+        refused = self.swapped("before")
+        self.assertIsInstance(refused, OSError, "a symlink is not opened")
+        text = (self.state / "queue.json").read_bytes()
+        self.assertEqual(self.swapped("after"), {"files/0": (tarfile.REGTYPE, text),
+                                                 "files/1": (tarfile.REGTYPE, text)},
+                         "the bytes are the opened file's, whatever the name leads to by then")
+
+    def test_a_listed_file_that_became_a_symlink_fails_the_backup(self):
+        target, secret = self.state / "queue.json", self.root / "secret.txt"
+        secret.write_text("SECRET")
+        real = backup_walk.add
+
+        def add(tar, source, member):
+            if Path(source) == target:
+                target.unlink()
+                target.symlink_to(secret)
+            return real(tar, source, member)
+        out = self.root / "b.tar.gz"
+        with mock.patch.object(backup_walk, "add", add), self.assertRaises(backup.BackupError):
+            backup.create(out)
+        self.assertFalse(out.exists())
+
+    def test_what_is_not_a_regular_file_is_not_added(self):
+        os.mkfifo(self.state / "pipe")
+        with tarfile.open(self.root / "x.tar", "w") as tar, self.assertRaises(OSError):
+            backup_walk.add(tar, self.state / "pipe", "files/0")
 
 
 class HostNotice(tb.Base):
