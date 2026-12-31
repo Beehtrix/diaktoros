@@ -922,7 +922,14 @@ python -m diaktoros.run_supervisor status "<ledger-path>"
 python -m diaktoros.run_supervisor reconcile "<ledger-path>" "<run-id>" --reason "<inspection-summary>" --acknowledge-no-live-worker
 ```
 
-Use an environment where the module is installed, or run from the plugin checkout.
+Use an environment where the module is installed, or run from the plugin checkout. The commands that
+operator notices, `status`, `explain`, `retry`, `unstick`, `selftest` and `restore` print need neither: each names
+the host's Python, Hermes home, loop-file directory (`DIAKTOROS_CONFIG_DIR`), plugin folder and ledger,
+so it runs as printed from any directory on that host once you replace `REASON`, even in a shell that
+sets those differently. On macOS the printed `reconcile` also carries
+`--acknowledge-native-descendants-stopped`, so stop the run's native processes first. The Desktop page
+and text posted to GitHub never show host paths: the page points to `hermes dk status`, and an approval
+or dismissal on a ruling writes `<ledger>`.
 `status`, `rulings` and `reconcile` open an existing ledger only: a missing path exits 2 and
 creates nothing. `status` prints JSON for at most 100 problem rows, oldest first: failed, waiting,
 uncertain, supported push-policy cancellations and operator-cancelled runs, not every run. `<ledger-path>` is the SQLite file, not a directory;

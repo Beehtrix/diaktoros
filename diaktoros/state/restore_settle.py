@@ -11,7 +11,7 @@ round 2, F2): the claim's admission ends at its commit, so its worker may have l
 written, after the copy began; put back to ``pending`` it could run a second time.
 
 Each uncertain run holds its seat, and ``restore`` names it with the command that settles it
-(``command``), then ends with ACTION NEEDED. A reviewer run with a claimed review receipt is
+(``operator_commands.reconcile``), then ends with ACTION NEEDED. A reviewer run with a claimed review receipt is
 also marked as a lost reviewer post is, ``review_posts.RESTORED``, so the watchdog's readback
 (``review_settle``, #1927) may settle it first, but only once it can prove the run's worker gone,
 which a restored row may never show: the command stays its way out, and unlike a lost post it
@@ -26,15 +26,12 @@ from __future__ import annotations
 
 import pathlib
 import sqlite3
-import sys
 import time
 
 from .ledger import LOCK_WAIT_S
 
 IN_FLIGHT = "in flight when the backup was taken: restored as uncertain (#1053)"
 IN_FLIGHT_STATES = ("claimed", "launching", "running")
-# The native acknowledgement ``reconcile`` requires on macOS (``run_supervisor.recovery``).
-NATIVE_ACK = " --acknowledge-native-descendants-stopped"
 CORE = {"id", "state", "owner", "lease", "error", "created", "updated"}
 PUSH_IN_FLIGHT = "post-write push quarantine: in flight with push intent when the backup was taken"
 
@@ -146,21 +143,12 @@ def restored(error) -> bool:
     return error in (IN_FLIGHT, PUSH_IN_FLIGHT, RESTORED)
 
 
-def command(db, run: str) -> str:
-    """The exact command that settles restored run ``run``, with the native acknowledgement
-    ``reconcile`` requires on macOS (#1053 review round 3, F5)."""
-    from .. import seat_holds
-    return seat_holds.settle_command(db, run) + (NATIVE_ACK if sys.platform == "darwin"
-                                                       else "")
-
-
 def settled_lines(settled: list[dict], lines: list[str]) -> list[dict]:
     """Append a line per settled run to ``lines``, each with its command; return them all: every
     one holds its seat until settled (#1053 review round 2, F5)."""
-    from .. import config
+    from .. import config, operator_commands
     db = config.host_path("ledger")
-    native = ("; on macOS, also stop its native processes (or reboot), which the command "
-              "attests" if sys.platform == "darwin" else "")
+    native = operator_commands.native_step()
     for run in settled:
         where = f"{run['repo']}#{run['pr']} ({run['seat']})"
         tried = (" The watchdog tries to read its review back on GitHub, but only once it can "
@@ -168,7 +156,7 @@ def settled_lines(settled: list[dict], lines: list[str]) -> list[dict]:
                  if run["readback"] else "")
         lines.append(f"restore: run {run['id']} for {where} was in flight when the backup was "
                      f"taken: now uncertain and holding its seat.{tried} Check what it wrote on "
-                     f"GitHub{native}, then: " + command(db, run["id"]))
+                     f"GitHub{native}, then: " + operator_commands.reconcile(db, run["id"]))
     return list(settled)
 
 
