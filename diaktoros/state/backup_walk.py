@@ -100,25 +100,32 @@ _ROOT = os.O_RDONLY | os.O_DIRECTORY                 # a walked root: its own na
 _roots: dict[pathlib.Path, tuple[int, int]] = {}
 
 
-def caches(state_dirs, error) -> set[tuple[int, int]]:
+def caches(state_dirs, error, wanted=()) -> set[tuple[int, int]]:
     """What the cache directories of these loop state directories are, each as its device and
     inode: ``hostdirs.CACHE_DIRS`` directly in one. By what it is, not by how it is spelled or
     where a walk meets it: one loop's state directory inside another's, or two loops sharing one,
     still name each cache once, and no walk takes what another left out (#4019). A regular file
-    of such a name is not a cache."""
-    found = set()
+    of such a name is not a cache.
+
+    Nor, for this call, is one with a ``wanted`` path below it: a restore's look for what it
+    overwrites has already dropped the cache files from those paths, so what is left there is
+    state (another loop's state directory inside a cache directory), and must be found."""
+    found, entered = set(), set()
     for root in state_dirs:
         for name in sorted(hostdirs.CACHE_DIRS):
             path = pathlib.Path(root) / name
             try:
                 seen = os.lstat(path)
-            except FileNotFoundError:      # no such cache, or no state directory: the walk of
-                continue                   # that directory says which, and stops on a dead link
+            except (FileNotFoundError, NotADirectoryError):
+                # No such cache, no state directory, or a file where it should be (#4023): the
+                # walk of that directory says which, and stops on a dead link.
+                continue
             except OSError as exc:
                 raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
             if not stat.S_ISREG(seen.st_mode):
-                found.add((seen.st_dev, seen.st_ino))
-    return found
+                below = any(path in pathlib.Path(want).parents for want in wanted)
+                (entered if below else found).add((seen.st_dev, seen.st_ino))
+    return found - entered
 
 
 def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Path]:

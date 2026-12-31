@@ -228,6 +228,106 @@ class Shared(Fixture):
         self.assertEqual(skipped.count(f"{inner / 'deps'}/"), 1, skipped)
         self.assertEqual(len(skipped), len(set(skipped)))
 
+    def undo(self) -> Path:
+        return max(self.root.rglob("diaktoros-pre-restore-*.tar.gz"), key=lambda p: p.stat().st_mtime)
+
+    def restores(self, archive: Path, left_out: int):
+        for dry_run in (True, False):
+            code, text = self.restore(archive, dry_run)
+            self.assertEqual(code, 0, text)
+            self.assertIn(f"left out {left_out} cache file(s)", text)
+
+    def test_the_undo_archive_of_a_nested_loop_that_was_removed_restores(self):
+        """Review of #4017, round 2, F2. The undo backup leaves out the caches of every loop
+        here, so the restore asks the loops here too what a cache is, not only the archive."""
+        inner = self.state / "nested"
+        self.add_loop("two", inner)
+        cached = inner / "deps" / "a.crate"
+        self.put({cached: "cache", inner / "queue.json": "{}"})
+        backup.create(self.out)
+        (config.config_dir() / "two.json").unlink()            # what ``uninstall`` does
+        code, text = self.restore(self.out)
+        self.assertEqual(code, 0, text)
+        undo = self.undo()
+        self.assertIn(str(cached), self.archived(undo), "state of loop one's, then")
+        self.restores(undo, 1)                                  # two is back: its cache now
+        self.assertEqual(cached.read_text(), "cache")
+
+    def test_a_loop_set_up_since_the_backup_keeps_its_caches(self):
+        """F2, third row: what was state when archived is a cache of a loop that is here now."""
+        inner = self.state / "nested"
+        self.put({inner / "deps" / "a.crate": "state then", inner / "queue.json": "{}"})
+        backup.create(self.out)
+        self.assertIn(str(inner / "deps" / "a.crate"), self.archived(self.out))
+        self.add_loop("two", inner)
+        (inner / "deps" / "a.crate").write_text("cache now")
+        self.restores(self.out, 1)
+        self.assertEqual((inner / "deps" / "a.crate").read_text(), "cache now")
+
+    def test_a_loop_deeper_in_the_state_root_keeps_its_caches(self):
+        """F2, second row: an undo archive as 0.8 made it, a live loop at <state root>/team/two."""
+        deep = config.host_path("state_root") / "team" / "two"
+        self.add_loop("two", deep)
+        self.put({deep / "ci-cache" / "k": "cache", deep / "queue.json": "{}"})
+        old = self.old_archive()
+        old_manifest = backup.read_manifest(old)
+        undo = self.root / "undo.tar.gz"
+        tb.rewrite_manifest(old, undo, lambda m: m.update(state_dirs=[]))
+        self.assertEqual(len(old_manifest["files"]), len(backup.read_manifest(undo)["files"]))
+        (deep / "ci-cache" / "k").write_text("built since")
+        self.restores(undo, len(CACHED) + 1)
+        self.assertEqual((deep / "ci-cache" / "k").read_text(), "built since")
+
+    def test_kept_state_inside_a_cache_directory_is_found_for_the_undo_backup(self):
+        """Round 2, F3. Another loop's state directory inside a cache directory is state and is
+        written, so the undo backup has to find it there once that loop has no loop file."""
+        inner = self.state / "deps" / "two"
+        self.add_loop("two", inner)
+        self.put({inner / "queue.json": '{"two": 1}'})
+        backup.create(self.out)
+        self.assertIn(str(inner / "queue.json"), self.archived(self.out))
+        (config.config_dir() / "two.json").unlink()
+        (inner / "queue.json").write_text('{"two": 2}')
+        for dry_run in (True, False):
+            code, text = self.restore(self.out, dry_run)
+            self.assertEqual(code, 0, text)
+        self.assertEqual((inner / "queue.json").read_text(), '{"two": 1}')
+        self.assertIn(str(inner / "queue.json"), self.archived(self.undo()))
+        self.assertNotIn(str(self.caches[0]), self.archived(self.undo()))
+
+    def test_a_file_where_a_state_directory_should_be_does_not_stop_the_backup(self):
+        """#4023: one loop whose ``state_dir`` is a regular file is archived as that file."""
+        afile = self.root / "afile"
+        self.add_loop("two", self.root / "adir")
+        (self.root / "adir").rmdir()
+        afile.write_text("not a directory")
+        path = config.config_dir() / "two.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "state_dir": str(afile)}))
+        code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
+        self.assertEqual(code, 0, text)
+        archived = self.archived(self.out)
+        self.assertLessEqual({str(afile), str(self.state / "queue.json")}, archived)
+
+    def test_a_loop_here_is_known_by_either_spelling_of_its_state_directory(self):
+        real = self.root / "disk" / "loops"
+        (self.root / "disk").mkdir()
+        (self.root / "data").symlink_to(self.root / "disk", target_is_directory=True)
+        self.add_loop("two", self.root / "data" / "loops" / "two")
+        live = restore_checks._live_dirs()
+        for spelled in (self.root / "data" / "loops" / "two", real / "two"):
+            with self.subTest(spelled=spelled):
+                self.assertTrue(restore_checks._cache(str(spelled / "deps" / "a"), {}, live))
+                self.assertFalse(restore_checks._cache(str(spelled / "runs" / "deps" / "a"), {}, live))
+
+    def test_a_cache_with_state_below_it_is_entered_by_whichever_name_reaches_it(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.state, target_is_directory=True)
+        wanted = [alias / "deps" / "two" / "queue.json"]
+        left = backup_walk.caches([self.state, alias], backup.BackupError, wanted)
+        deps = os.lstat(self.state / "deps")
+        self.assertNotIn((deps.st_dev, deps.st_ino), left)
+        self.assertEqual(len(left), 2)
+
     def test_a_cache_name_inside_a_cache_is_not_looked_for(self):
         """Only the three directories themselves: nothing below one is asked about."""
         self.assertEqual(len(backup_walk.caches([self.state], backup.BackupError)), 3)
@@ -358,6 +458,25 @@ class Restore(Fixture):
             self.assertIn(f"left out {len(CACHED)} cache file(s)", text)
         for path in self.caches:
             self.assertEqual(path.read_text(), "built since")
+
+    def test_an_undo_archive_of_kept_state_restores_when_the_home_is_reached_by_a_link(self):
+        """Round 2, F4: the state root as spelled is through the link; the archive names the
+        files by their real paths. Both spellings of the root are asked."""
+        archive = self.old_archive()
+        undo = self.root / "undo.tar.gz"
+        tb.rewrite_manifest(archive, undo, lambda m: m.update(state_dirs=[]))
+        (config.config_dir() / "one.json").unlink()
+        link = self.root / "linked-home"
+        link.symlink_to(config.home(), target_is_directory=True)
+        with mock.patch.dict(os.environ, {"HERMES_HOME": str(link)}):
+            self.assertEqual(config.home(), link)
+            self.assertTrue(restore_checks._cache(str(self.caches[0]), {"state_dirs": []}))
+            spelled = link / self.caches[0].relative_to(link.resolve())
+            self.assertTrue(restore_checks._cache(str(spelled), {}), "as an archive made here has it")
+            for dry_run in (True, False):
+                code, text = self.restore(undo, dry_run)
+                self.assertEqual(code, 0, text)
+                self.assertIn(f"left out {len(CACHED)} cache file(s)", text)
 
     def test_what_counts_as_a_cache_is_decided_by_place(self):
         state, root = "/s/one", config.host_path("state_root")
