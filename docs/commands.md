@@ -1926,7 +1926,8 @@ the real clock reaches its date; one that no `backup` run saw while it was ahead
 a recent archive. If that record is damaged (not the JSON it writes), `doctor` reads `unknown` and
 `backup` warns and leaves it unchanged, rather than forgetting what it named; overlapping `backup`
 runs update it while holding a `flock` on the `backups` directory itself, which serializes them
-only where the filesystem supports `flock`. A backup covers the whole install, so every loop's report
+only where the filesystem supports `flock`; if the lock fails for another reason, `backup` warns and
+records nothing. A backup covers the whole install, so every loop's report
 carries the same line, and `--offline` does
 not skip it (it reads only local files).
 

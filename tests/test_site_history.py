@@ -7,13 +7,20 @@ fails here. The viewer runs under node against a small DOM stand-in.
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
+import errno
+import fcntl
 import importlib.util
+import io
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -202,6 +209,100 @@ class Publish(Fixture):
         self.assertEqual(calls, ["8.json", "index.json"])
         self.assertEqual((out / "index.json").read_text(), before)
         self.assertTrue((out / "8.json").exists())
+
+    def test_two_publishes_at_once_keep_both_index_entries(self):
+        """#3738: PR 7 pauses before its first write, its index read done, while 8 publishes."""
+        out, export = self.out(), self.exported()
+        real, paused, release, errors = pub._write, threading.Event(), threading.Event(), []
+
+        def write(path, data):
+            if path.name == "7.json":
+                paused.set()
+                release.wait(30)
+            real(path, data)
+
+        def run(pr):
+            try:
+                pub.publish({**export, "pr": pr}, out)
+            except Exception as exc:  # noqa: BLE001  reported by the assertion below
+                errors.append(exc)
+
+        seven, eight = (threading.Thread(target=run, args=(pr,)) for pr in (7, 8))
+        with mock.patch.object(pub, "_write", write), \
+                mock.patch.object(pub, "LOCK_WAIT_S", 30.0, create=True):
+            try:
+                seven.start()
+                self.assertTrue(paused.wait(30))
+                eight.start()
+                eight.join(0.5)         # unserialized, 8 finishes here; serialized, it waits
+            finally:
+                release.set()
+                for thread in (seven, eight):
+                    if thread.ident is not None:
+                        thread.join(30)
+        self.assertEqual(errors, [])
+        cycles = json.loads((out / "index.json").read_text())["cycles"]
+        self.assertEqual([c["pr"] for c in cycles], [8, 7])
+        self.assertTrue((out / "7.json").exists() and (out / "8.json").exists())
+
+    def test_a_publish_that_waits_too_long_is_refused_with_nothing_written(self):
+        """#3738: the wait is bounded, and the command says why; a freed lock publishes again."""
+        out, export = self.out(), self.exported()
+        source = self.out() / "cycle.json"
+        source.write_text(json.dumps(export))
+        holder = os.open(out, os.O_RDONLY)
+        self.addCleanup(os.close, holder)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        real, err = pub.publish, io.StringIO()
+        with mock.patch.object(pub, "publish", lambda raw: real(raw, out)), \
+                mock.patch.object(pub, "LOCK_WAIT_S", 0.1, create=True), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(pub.main([str(source)]), 1)
+        self.assertIn("refused: another publish held", err.getvalue())
+        self.assertEqual(list(out.iterdir()), [])
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        self.assertTrue(pub.publish(export, out).exists())
+
+    def failing_flock(self, code):
+        """Make ``flock`` fail with ``code`` on directories only; other files lock as usual."""
+        real = fcntl.flock
+
+        def flock(fd, operation):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(code, os.strerror(code))
+            return real(fd, operation)
+
+        return mock.patch.object(fcntl, "flock", flock)
+
+    def test_a_failed_lock_refuses_the_publish_with_nothing_written(self):
+        """#3738: a ``flock`` that fails is not one the filesystem lacks: never unserialized."""
+        export, source = self.exported(), self.out() / "cycle.json"
+        source.write_text(json.dumps({**export, "pr": 8}))
+        real = pub.publish
+        for code in (errno.EIO, errno.ENOLCK):
+            with self.subTest(errno.errorcode[code]):
+                out, err = self.out(), io.StringIO()
+                real({**export, "pr": 7}, out)
+                before = {p.name: p.read_bytes() for p in out.iterdir()}
+                with self.failing_flock(code), \
+                        mock.patch.object(pub, "ROOT", out), \
+                        mock.patch.object(pub, "publish", lambda raw, out=out: real(raw, out)), \
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(err):
+                    self.assertEqual(pub.main([str(source)]), 1)
+                self.assertIn("refused: ", err.getvalue())
+                self.assertIn("could not lock the directory", err.getvalue())
+                self.assertIn(os.strerror(code), err.getvalue())
+                self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, before)
+
+    def test_a_filesystem_without_flock_still_publishes(self):
+        """#3738: the documented limit: one publish at a time works there, unserialized."""
+        export = self.exported()
+        for code in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            with self.subTest(errno.errorcode[code]), self.failing_flock(code):
+                out = self.out()
+                self.assertTrue(pub.publish(export, out).exists())
+                self.assertTrue((out / "index.json").exists())
 
 
 HARNESS = r"""
