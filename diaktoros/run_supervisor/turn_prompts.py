@@ -250,14 +250,15 @@ def ci_sections(loop: dict, row, seat: str, seen: list | None = None) -> str:
         text += ci_tests.section(ci_tests.read(loop, state, required, row['head']))
         # #756: what the green checks at this head cover, from the operator's map.
         text += ci.coverage_section(state, required, lists.ci_coverage(loop))
-        # #539: commits CI-fix turns pushed unreviewed, so this review checks none weakened
-        # a test.
-        text += ci_fix.fix_history(loop, row['pr'])
         # #1110 holds a red head for green or a new head while CI fixes are on for the PR,
         # even once the fixer is done with it, so a red head reaches the reviewer only where
         # they are off (or CI went red after the hold read it). If CI-fix turns ran on the PR,
         # say so, with the failing jobs' logs (#539).
         text += ci_fix.still_red(loop, state, row['pr'])
+    if seat in ('reviewer', 'adjudicator'):
+        # #539: commits CI-fix turns pushed unreviewed, so this review checks none weakened
+        # a test. A ruling on a claim about one needs the same patches (#3955).
+        text += ci_fix.fix_history(loop, row['pr'])
     if seat == 'fixer':
         # #569: a fix round on a red head gets the failing jobs, their failing step and log
         # tails, exactly as a CI-fix turn does: a verdict that says "required check X failed"
