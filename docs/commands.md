@@ -1961,8 +1961,9 @@ Hermes's own
 with `main`'s head (or `--ref`) on GitHub, through the same comparison doctor's `plugin-version`
 check reads.
 
-It prints the installed commit, the target commit, how many commits the
-update picks up, the merged PRs among them (squash `title (#N)` and `Merge pull request #N`
+It prints the installed commit, the target commit (resolved first, so the count is for the commit
+shown even when `main` moves meanwhile), how many commits the update picks up, the merged PRs
+among them (squash `title (#N)` and `Merge pull request #N`
 commits; only the subject identifies the PR, so a commit whose subject ends in `(#N)` counts as PR
 #N even when it is a direct push naming an issue, and a commit naming no PR counts as a commit
 only. The shown title is the subject for a squash commit, but for a `Merge pull request #N` commit

@@ -53,31 +53,41 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
-def _target_sha(loop: dict, target: str, comparison) -> str:
-    """The commit ``target`` names now: GitHub's answer, else the compare's last commit when the
-    compare listed every commit. Empty when neither can be read."""
+def _commit_sha(value) -> str:
+    """``value`` when it is a full commit sha, else ""."""
+    return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) else ""
+
+
+def _target_sha(loop: dict, target: str) -> str:
+    """The commit GitHub says ``target`` names now, or "" when that cannot be read."""
     resp = gh.request(loop, f"/repos/{doctor.UPSTREAM_REPO}/commits/{target}")
-    sha = resp.data.get("sha") if isinstance(resp.data, dict) else None
-    if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha):
-        return sha
+    return _commit_sha(resp.data.get("sha")) if isinstance(resp.data, dict) else ""
+
+
+def _compared_sha(comparison) -> str:
+    """The target's commit as the compare itself shows it: its last commit, when the compare
+    listed every commit. Empty otherwise."""
     if comparison.commits and comparison.ahead_by == len(comparison.commits):
-        last = comparison.commits[-1].get("sha")
-        if isinstance(last, str) and re.fullmatch(r"[0-9a-f]{40}", last):
-            return last
+        return _commit_sha(comparison.commits[-1].get("sha"))
     return ""
 
 
 def _report(loop: dict, target: str) -> tuple[str, str, bool]:
     """Print what the update picks up. Returns ``(installed, target sha, readable)``: readable is
-    true only when the count was read, never guessed."""
+    true only when the count was read, never guessed.
+
+    The target is resolved once, before the compare, and the compare reads that commit: a push
+    between the two requests cannot show one commit beside another's count (#3545). When it does
+    not resolve, the compare reads the name, and only that compare may supply the commit shown."""
     installed = doctor.installed_commit()
+    sha = _target_sha(loop, target)
     if not installed:
         print("installed: unknown (the plugin is not a git checkout, so there is nothing to compare)")
         comparison = doctor.PluginComparison()
     else:
         print(f"installed: {installed[:7]}")
-        comparison = doctor.compare_plugin(loop, installed, target)
-    sha = _target_sha(loop, target, comparison)
+        comparison = doctor.compare_plugin(loop, installed, sha or target)
+        sha = sha or _compared_sha(comparison)
     print(f"target:    {target}" + (f" = {sha[:7]}" if sha else " (not resolved)"))
     behind = comparison.ahead_by
     readable = bool(installed) and not comparison.error and type(behind) is int
