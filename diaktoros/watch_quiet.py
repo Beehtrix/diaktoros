@@ -152,7 +152,7 @@ def quiet(sweep) -> bool:
         return False                      # its first armed sweep is never a quiet one
     if any(sweep.st.queue_items(seat) for seat in SEATS) or _standing(watch, sweep.now):
         return False
-    if _verdict_owed(loop, last):
+    if _verdict_owed(loop, last, sweep.prs):
         return False
     hooked = not config.sweep_ingress(loop)
     for pr in sweep.prs:
@@ -164,16 +164,25 @@ def quiet(sweep) -> bool:
     return True
 
 
-def _verdict_owed(loop: dict, last: dict) -> bool:
+def _verdict_owed(loop: dict, last: dict, prs: list) -> bool:
     """Whether a change request the last full sweep handed the fixer's gate is still owed a
     decision, so this run must hand it over again (#3719). Only those are asked about: a record
     can outlive its verdict (dismissed, approved since, the pull request a draft again), no sweep
     delivers it then, and full runs for it would deliver nothing. A list that is missing (an
-    older version's entry) or malformed cannot be told, so it counts as owed."""
+    older version's entry) or malformed cannot be told, so it counts as owed. ``prs`` is this
+    run's listing, already found unchanged since that sweep."""
     handed = last.get("verdicts")
+    heads = {pr["number"]: pr["head"]["sha"] for pr in prs}
     return not isinstance(handed, list) or any(
-        not (isinstance(row, list) and len(row) == 3) or verdict_delivery.owed(loop, *row)
-        for row in handed)
+        not _handed_row(row, heads) or verdict_delivery.owed(loop, *row) for row in handed)
+
+
+def _handed_row(row, heads: dict) -> bool:
+    """Whether ``row`` is a ``[PR, review id, head]`` the last full sweep can have written:
+    whole numbers, and the pull request at the head it is listed at. Any other row would match
+    no delivery record, and so read as a verdict the gate has decided."""
+    return (isinstance(row, list) and len(row) == 3 and type(row[0]) is int
+            and type(row[1]) is int and row[0] in heads and row[2] == heads[row[0]])
 
 
 def _standing(watch: dict, now: float) -> bool:

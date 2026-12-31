@@ -103,6 +103,24 @@ class OwedVerdict(twq.Quiet):
         self.st.watch_save(watch)
         self.assertTrue(self.run_once([pr(7)]))
 
+    def test_a_malformed_row_does_not_hide_a_delivery_that_is_owed(self):
+        for row in ([7, None, None], [7, None, fg.HEAD], [7, "5", fg.HEAD], [7, True, fg.HEAD],
+                    [7, 5, None], [7, 5, ""], [7, 5, fg.HEAD[:7]], [7, 5, [fg.HEAD]],
+                    [None, 5, fg.HEAD], [[7], 5, fg.HEAD], [8, 5, fg.HEAD]):
+            with self.subTest(row=row):
+                watch = self.st.watch()
+                watch.pop(watch_quiet.KEY, None)         # each row starts from a full sweep
+                self.st.watch_save(watch)
+                self.sent = []
+                self.assertTrue(self.run_once([pr(7)]))
+                self.assertTrue(self.owed())
+                watch = self.st.watch()
+                self.assertEqual(watch[watch_quiet.KEY]["verdicts"], [[7, 5, fg.HEAD]])
+                watch[watch_quiet.KEY]["verdicts"] = [row]
+                self.st.watch_save(watch)
+                self.assertTrue(self.run_once([pr(7)]), "owed: not a quiet run")
+                self.assertEqual(self.sent, [5, 5])
+
 
 for _name in dir(twq.Quiet):              # that module runs its own tests
     if _name.startswith("test_") and _name not in vars(OwedVerdict):
