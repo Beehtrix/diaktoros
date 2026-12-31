@@ -969,7 +969,7 @@ class Retention(Base):
     def test_a_failed_backup_releases_its_hold(self):
         """``using`` keeps the lock only for an archive that was written: a failure removes the
         file and closes the descriptor, so nothing is left held."""
-        fds = lambda: len(os.listdir("/proc/self/fd"))    # noqa: E731  Linux, like flock
+        fds = lambda: len(os.listdir("/dev/fd"))    # noqa: E731  Linux and macOS
         before = fds()
         with contextlib.ExitStack() as using, \
                 mock.patch.object(backup, "_snapshot_ledger", side_effect=sqlite3.Error("boom")):

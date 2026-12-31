@@ -523,7 +523,8 @@ class Settle(tb.Base):
         for run, pr in (("r-run", 7), ("r-launch", 8), ("r-push", 9), ("r-claim", 10)):
             self.assertIn(f"restore: run {run} for owner/one#{pr} (fixer) was in flight when the "
                           "backup was taken: now uncertain and holding its seat. Check what it "
-                          "wrote on GitHub, then: " + operator_commands.reconcile(self.db, run), text)
+                          f"wrote on GitHub{operator_commands.native_step()}, then: "
+                          + operator_commands.reconcile(self.db, run), text)
         self.assertEqual(code, 1, "action needed")
         self.assertTrue(text.rstrip().endswith(
             "restore: ACTION NEEDED — 4 uncertain run(s) hold their seats (owner/one fixer): "
@@ -561,8 +562,9 @@ class Settle(tb.Base):
         self.assertIn("restore: run r-rev for owner/one#7 (reviewer) was in flight when the backup "
                       "was taken: now uncertain and holding its seat. The watchdog tries to read "
                       "its review back on GitHub, but only once it can prove the run's worker "
-                      "gone, which a restored run may never show. Check what it wrote on GitHub, "
-                      "then: " + operator_commands.reconcile(self.db, "r-rev"), text)
+                      "gone, which a restored run may never show. Check what it wrote on GitHub"
+                      f"{operator_commands.native_step()}, then: "
+                      + operator_commands.reconcile(self.db, "r-rev"), text)
         self.assertIn("ACTION NEEDED — 2 uncertain run(s) hold their seats (owner/one fixer, "
                       "owner/one reviewer)", text)
         self.assertEqual(code, 1)
@@ -589,7 +591,7 @@ class Settle(tb.Base):
         # the command restore prints for it, run as printed, settles it.
         import subprocess
         text, commands = self.restored_with_commands(
-            [("r-claim", "claimed", None, None), ("r-run", "running", None, None)])
+            [("r-claim", "claimed", None, None), ("r-run", "running", None, None)], sys.platform)
         self.assertEqual(sorted(commands), ["r-claim", "r-run"], text)
         bare = {k: v for k, v in os.environ.items()
                 if k not in ("PYTHONPATH", "HERMES_HOME", "DIAKTOROS_CONFIG_DIR")}
@@ -653,10 +655,10 @@ class Settle(tb.Base):
         sup = Supervisor(self.db, existing_only=True)
         with self.assertRaisesRegex(ValueError, "worker PID exists"):
             sup.reconcile_uncertain("r-live", reason="checked", acknowledge_no_live_worker=True,
-                                    acknowledge_native_descendants_stopped=False)
+                                    acknowledge_native_descendants_stopped=True)      # macOS asks
         with self.assertRaisesRegex(ValueError, "missing launch intent"):
             sup.reconcile_uncertain("r-gone", reason="checked", acknowledge_no_live_worker=True,
-                                    acknowledge_native_descendants_stopped=False)
+                                    acknowledge_native_descendants_stopped=True)
         self.assertEqual([states(self.db)[r][0] for r in ("r-live", "r-gone")],
                          ["uncertain", "uncertain"])
 
