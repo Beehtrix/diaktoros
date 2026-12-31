@@ -15,6 +15,7 @@ from diaktoros import watch_mode  # noqa: E402
 from diaktoros.run_supervisor import CONFLICT_KEY, Supervisor  # noqa: E402
 
 BOSS, STRANGER = "boss", "stranger"
+DAY1, DAY2, DAY3 = (f"2026-01-0{day}T00:00:00Z" for day in (1, 2, 3))
 
 
 def label(who, event="labeled", at="2026-01-01T00:00:00Z", name=pr_hold.LABEL):
@@ -64,6 +65,26 @@ class Decide(unittest.TestCase):
                                                    comment(STRANGER, "/loop release",
                                                            "2026-01-02T00:00:00Z")]))
 
+    def test_removing_a_later_label_keeps_the_comment_hold(self):
+        # #3527: the label replaced the comment hold, so removing it lifted the maintainer's stop.
+        held = {"by": BOSS, "at": DAY1, "how": "comment"}
+        said = [comment(BOSS, "/loop hold", DAY1)]
+        self.assertEqual(self.decide([label(BOSS, at=DAY2)], said), held)
+        self.assertEqual(self.decide([label(BOSS, at=DAY2), label(BOSS, "unlabeled", DAY3)],
+                                     said), held)
+
+    def test_removing_an_earlier_label_keeps_the_comment_hold(self):
+        self.assertEqual(self.decide([label(BOSS, at=DAY1), label(BOSS, "unlabeled", DAY3)],
+                                     [comment(BOSS, "/loop hold", DAY2)]),
+                         {"by": BOSS, "at": DAY2, "how": "comment"})
+
+    def test_release_lifts_a_label_and_a_comment_hold_together(self):
+        for label_at, comment_at in ((DAY1, DAY2), (DAY2, DAY1)):
+            with self.subTest(label_at=label_at, comment_at=comment_at):
+                self.assertIsNone(self.decide([label(BOSS, at=label_at)],
+                                              [comment(BOSS, "/loop hold", comment_at),
+                                               comment(BOSS, "/loop release", DAY3)]))
+
 
 class Claim(fg.Base):
     """The enforcing entry point: ``Supervisor._claim`` for a queued turn."""
@@ -90,6 +111,13 @@ class Claim(fg.Base):
 
     def test_a_held_pr_starts_nothing_and_its_turn_stays_queued(self):
         _, claimed, row = self.claim([label(BOSS)])
+        self.assertIsNone(claimed)
+        self.assertEqual(row["state"], "pending")
+
+    def test_removing_the_label_does_not_start_a_turn_held_by_comment(self):
+        """#3527: only ``/loop release`` ends a ``/loop hold``, whatever happens to the label."""
+        _, claimed, row = self.claim([label(BOSS, at=DAY2), label(BOSS, "unlabeled", DAY3)],
+                                     [comment(BOSS, "/loop hold", DAY1)])
         self.assertIsNone(claimed)
         self.assertEqual(row["state"], "pending")
 

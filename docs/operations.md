@@ -734,7 +734,9 @@ A maintainer (`maintainers`, the operator's own login, which is the reader's, or
 `operator_agents`, which counts as a maintainer) holds a PR by applying the `diaktoros:hold` label or
 commenting `/loop hold`. `/loop release` lifts either; removing the label lifts only a label
 hold, never a `/loop hold` comment. The latest
-event from a maintainer or operator agent wins; anyone else's label or comment is ignored and logged.
+event from a maintainer or operator agent wins, except that a label applied during a `/loop hold`
+does not replace it: only `/loop release` ends that hold, whatever happens to the label. Anyone
+else's label or comment is ignored and logged.
 
 While held, no review, adjudication, fix, CI-fix or conflict turn is claimed: queued turns stay pending
 and start after release (the next watchdog sweep re-arms the worker). A turn already
