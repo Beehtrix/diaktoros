@@ -7,6 +7,8 @@ durations and public PR numbers only, under a fixed set of keys: never a title, 
 token count, cost, login, local path or a seat account's name. The seats are named for the job
 they do: coder, reviewer, shadow and arbiter.
 
+- **window**: the first and last turn's day, the turns, and the distinct PRs among them. A triage or
+  issue-fix run is a turn, never a PR: its ``runs.pr`` holds an issue number (#3553).
 - **stopped**: heads the reviewer approved, the shadow asked for changes on, and the arbiter's
   ruling over that shadow upheld (REJECT). A person merges, so this is "stopped before merge",
   never "would have merged".
@@ -26,6 +28,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .run_supervisor import ISSUE_SEATS
 from .state.ledger import read_only
 from .util import iso_epoch
 
@@ -200,7 +203,8 @@ def collect(loop: dict, db: Path, since: float, until: float | None = None,
     out = {"schema": SCHEMA, "repo": str(loop["repo"]),
            "window": {"first": day(min(stamps)) if stamps else None,
                       "last": day(max(stamps)) if stamps else None,
-                      "prs": len({row["pr"] for row in turns}), "turns": len(turns)},
+                      "prs": len({row["pr"] for row in turns if row["seat"] not in ISSUE_SEATS}),
+                      "turns": len(turns)},
            "stopped": stopped, "overruled": overruled,
            "findings": findings(rows, closed, since, until),
            "cycle": cycle(rows, closed, since, until), "partial": bool(partial)}

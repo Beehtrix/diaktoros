@@ -96,8 +96,47 @@ class UpdateCommand(unittest.TestCase):
         self.assertEqual(rc, 0)
         run.assert_not_called()
         popen.assert_not_called()
-        self.assertTrue(any(p.endswith(f"/compare/{OLD}...v0.3.0") for p in self.calls), self.calls)
-        self.assertIn("target:    v0.3.0", out)
+        base = f"/repos/{doctor.UPSTREAM_REPO}"
+        self.assertEqual(self.calls, [f"{base}/commits/v0.3.0", f"{base}/compare/{OLD}...{NEW}"])
+        self.assertIn(f"target:    v0.3.0 = {NEW[:7]}", out)
+
+    # --- the commit shown is the commit compared (#3545) ---
+    def test_a_push_between_the_requests_never_shows_another_commits_count(self):
+        # main is at OLD for the first request; a push moves it to NEW before the second
+        heads = iter((OLD, NEW))
+
+        def fake(loop, path, method="GET", body=None, login=None):
+            head = next(heads)
+            if "/commits/" in path:
+                return gh.Response({"sha": head}, "", 200, {})
+            target = path.rsplit("...", 1)[1]
+            if (head if target == "main" else target) == OLD:
+                return gh.Response({"status": "identical", "ahead_by": 0, "commits": []}, "", 200, {})
+            return gh.Response({"status": "ahead", "ahead_by": 1,
+                                "commits": [commit("Change (#20)", NEW)]}, "", 200, {})
+        with mock.patch.object(gh, "request", side_effect=fake):
+            rc, out = self.run_update()
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f"target:    main = {OLD[:7]}\n", out)
+        self.assertIn("picks up:  nothing", out)
+
+    def test_an_unresolved_target_is_compared_by_name(self):
+        # the commit shown then comes only from that compare, and only when its list is complete
+        def fake(loop, path, method="GET", body=None, login=None):
+            if "/commits/" in path:
+                return gh.Response(None, "HTTP 502", 502, {})
+            return self.fake(loop, path)
+        for ahead_by, shown in ((3, f"= {NEW[:7]}"), (400, "(not resolved)")):
+            with self.subTest(ahead_by=ahead_by), \
+                    mock.patch.object(gh, "request", side_effect=fake):
+                self.calls.clear()
+                self.compare["ahead_by"] = ahead_by
+                rc, out = self.run_update()
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(self.calls,
+                                 [f"/repos/{doctor.UPSTREAM_REPO}/compare/{OLD}...main"])
+                self.assertIn(f"target:    main {shown}\n", out)
+                self.assertIn(f"picks up:  {ahead_by} commits", out)
 
     def test_up_to_date(self):
         self.compare = {"status": "identical", "ahead_by": 0, "commits": []}

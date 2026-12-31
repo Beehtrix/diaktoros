@@ -164,9 +164,10 @@ class Quiet(tis.Sweep):
         for field in ("pr_failures", "unjudged", "unknown"):
             sweep = types.SimpleNamespace(watch={watch_quiet.KEY: {"at": 1, "print": "x"}}, now=5.0,
                                           listing_print="abc", pr_failures=[], unjudged=set(),
-                                          unknown=[])
+                                          unknown=[], verdicts_handed=[[7, 5, "abc"]])
             watch_quiet.remember(sweep)
-            self.assertEqual(sweep.watch, {watch_quiet.KEY: {"at": 5.0, "print": "abc"}})
+            self.assertEqual(sweep.watch, {watch_quiet.KEY: {
+                "at": 5.0, "print": "abc", "verdicts": [[7, 5, "abc"]]}})
             setattr(sweep, field, [(7, "refused")])
             watch_quiet.remember(sweep)
             self.assertEqual(sweep.watch, {}, field)

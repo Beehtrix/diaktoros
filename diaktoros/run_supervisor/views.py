@@ -17,7 +17,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-from .. import config, run_supervisor, token_refused
+from .. import config, operator_commands, run_supervisor, token_refused
 from ..state import ledger
 from . import claims
 from ..util import epoch
@@ -715,12 +715,12 @@ def dependency_view(db: str | Path, repo: str, pr: int | None = None,
 BUDGET_KILL = 'turn budget (sandbox stopped'
 
 
-def describe_run(row: dict, loop_id: str = 'LOOP') -> str:
-    """One operator line: state, reason and the next step for a ``runs_view`` row."""
+def describe_run(row: dict, loop_id: str = 'LOOP', db: str | Path | None = None) -> str:
+    """One operator line: state, reason and the next step for a ``runs_view`` row of ``db``."""
     text = (f"{row['seat']} #{row['pr']} @ {str(row['head'])[:7]} {row['state']}"
             + (f" ({row['turn_key']})" if row.get('turn_key') else '')
             + f" — {row['error'] or 'no reason recorded'}")
-    return f"{text}; {next_step(row, loop_id)}; {hold_explanation(row)['text']}"
+    return f"{text}; {next_step(row, loop_id, db)}; {hold_explanation(row)['text']}"
 
 
 # The structured hold reasons a waiting ledger row can carry (#674), keyed by
@@ -864,9 +864,10 @@ def _retry_step(row: dict, due: int) -> str:
             "sweep; a start still depends on host eligibility)")
 
 
-def next_step(row: dict, loop_id: str = 'LOOP') -> str:
+def next_step(row: dict, loop_id: str = 'LOOP', db: str | Path | None = None) -> str:
     """What moves a failed, waiting, uncertain or push-policy-cancelled ``runs_view`` row on
-    (#53)."""
+    (#53). A terminal passes ``db``, the row's ledger, and gets the full ``reconcile`` command;
+    without it (the Desktop page) no host path is named (#3569)."""
     # Presentation must not recommend a reset/re-admission over durable write evidence.
     # The admission policy is unchanged; Supervisor.retry remains authoritative.
     if row.get('write') is not None and row['state'] in ('waiting', 'cancelled'):
@@ -912,9 +913,10 @@ def next_step(row: dict, loop_id: str = 'LOOP') -> str:
         return f"no external write — {rearm}"
     if row['state'] == 'failed':
         return f"may have written ({row['write']}) — never replayed; a new head gets a fresh turn"
-    return (f"may have written ({row['write']}) — inspect the PR, then "
-            f"python -m diaktoros.run_supervisor reconcile DB {row['id']} --reason "
-            "REASON --acknowledge-no-live-worker")
+    return (f"may have written ({row['write']}) — inspect the PR"
+            f"{operator_commands.native_step()}, then run "
+            + (operator_commands.ON_PAGE if db is None
+               else f"`{operator_commands.reconcile(db, row['id'])}`"))
 
 
 def view_view(db: str | Path, repo: str, pr: int | None = None,

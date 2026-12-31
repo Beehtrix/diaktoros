@@ -194,6 +194,9 @@ These things differ from a webhook loop:
   And no run is quiet while the last sweep left something unresolved in its own record: a
   standing stall alert, a GitHub read alert, a stacked pull request waiting on its parent, a
   stale approval, or a gate's failed read whose covering reviewer turn has not settled it yet.
+  Nor is one quiet while a change request the last full sweep handed the fixer's gate is
+  undecided (below), a gate waiting for a fix that is already out included: the next run
+  delivers it again.
   Any other alert already sent (a gate failure, a token's expiry or refusal, an unreadable hook
   list) leaves only its cooldown mark, which does not keep later runs full: those checks run on
   quiet runs too, and the run that alerts again is a full one.
@@ -683,7 +686,8 @@ hermes dk trace --loop "<loop-id>" --payload "<payload-json-file>" --event pull_
 
 Trace runs the actual gate on a copied home without production writes or model launch; its
 flags are in [commands](commands.md#trace). It uses **current** facts, not a historical
-reconstruction. An `issues` delivery replays through the triage gate.
+reconstruction. Each event replays through the gate it reaches live: a `check_suite` the
+fixer's, an `issues` or `issue_comment` the triage gate.
 
 ## Pacing: usage windows and daily caps
 
@@ -734,7 +738,9 @@ A maintainer (`maintainers`, the operator's own login, which is the reader's, or
 `operator_agents`, which counts as a maintainer) holds a PR by applying the `diaktoros:hold` label or
 commenting `/loop hold`. `/loop release` lifts either; removing the label lifts only a label
 hold, never a `/loop hold` comment. The latest
-event from a maintainer or operator agent wins; anyone else's label or comment is ignored and logged.
+event from a maintainer or operator agent wins, except that a label applied during a `/loop hold`
+does not replace it: only `/loop release` ends that hold, whatever happens to the label. Anyone
+else's label or comment is ignored and logged.
 
 While held, no review, adjudication, fix, CI-fix or conflict turn is claimed: queued turns stay pending
 and start after release (the next watchdog sweep re-arms the worker). A turn already
@@ -916,7 +922,14 @@ python -m diaktoros.run_supervisor status "<ledger-path>"
 python -m diaktoros.run_supervisor reconcile "<ledger-path>" "<run-id>" --reason "<inspection-summary>" --acknowledge-no-live-worker
 ```
 
-Use an environment where the module is installed, or run from the plugin checkout.
+Use an environment where the module is installed, or run from the plugin checkout. The commands that
+operator notices, `status`, `explain`, `retry`, `unstick`, `selftest` and `restore` print need neither: each names
+the host's Python, Hermes home, loop-file directory (`DIAKTOROS_CONFIG_DIR`), plugin folder and ledger,
+so it runs as printed from any directory on that host once you replace `REASON`, even in a shell that
+sets those differently. On macOS the printed `reconcile` also carries
+`--acknowledge-native-descendants-stopped`, so stop the run's native processes first. The Desktop page
+and text posted to GitHub never show host paths: the page points to `hermes dk status`, and an approval
+or dismissal on a ruling writes `<ledger>`.
 `status`, `rulings` and `reconcile` open an existing ledger only: a missing path exits 2 and
 creates nothing. `status` prints JSON for at most 100 problem rows, oldest first: failed, waiting,
 uncertain, supported push-policy cancellations and operator-cancelled runs, not every run. `<ledger-path>` is the SQLite file, not a directory;
@@ -954,7 +967,10 @@ sweeps, then on cooldown. A first successful armed sweep snapshots old heads rat
 than calling old history newly stalled. New head observations, not commit author dates,
 drive reviewer stall clocks; an effective current-head approval ends that check.
 
-The default sweep budget is 600 seconds, per-read cap 20 seconds. Slow reads can stop
+The default sweep budget is 600 seconds, per-read cap 20 seconds. The cap covers a read's whole
+answer, body included: an answer still arriving when it is spent fails as `Late`, one over
+64 MiB as `TooLarge`, and one that ends before its declared length as `Short` (reading the status line and headers is limited per network read, not
+in total). Slow reads can stop
 remaining work; the next scheduled sweep starts fresh. The cron script may report
 failure while exiting zero: monitor output and state, not exit code alone. Never set
 `DIAKTOROS_TEST` in production: it bypasses pause checks and grace periods.
@@ -1065,8 +1081,9 @@ python3 docs/site/publish-stats.py stats.json      # writes docs/site/stats.json
 `--public` prints counts, dates and public PR numbers only, over the whole ledger unless
 `--since` says otherwise: never a title, body, turn output, token count, cost, login or local
 path. It reads the repository's closed issues and PRs once, as the reader, for which findings
-were closed as completed and how long merged PRs took. `publish-stats.py` refuses an unknown
-schema, a value of the wrong type or anything that looks like a credential, with nothing written.
+were closed as completed and how long merged PRs took. Triage and issue-fix runs count as turns,
+not as PRs. `publish-stats.py` refuses an unknown schema, a value of the wrong type or anything
+that looks like a credential, with nothing written.
 `--models` (on both commands) adds a per-reviewer-model comparison; without it on the publish
 step, a models section is dropped. Commit `docs/site/stats.json` to show the section; with no
 such file it stays hidden.
@@ -1298,6 +1315,17 @@ The page shows:
 The status chip raises a toast when the number of runs waiting on you **rises**. A reload is not
 news, so the first read of a session only records the baseline. Three palette rows (⌘K) open the
 page, refresh its data, and re-run the health checks.
+
+The chip, the first two palette rows and the page's **Needs you** block share one rule for an empty
+answer. "verified-empty" and "No run in any loop is waiting on you" appear only when the loop list
+and the all-loops read are both current and every configured loop's ledger was read. A loop with no
+ledger, a failed read or no entry is named as not read, and the palette says "status unknown"
+instead of a zero. The two reads are separate, so a loop just added can be in the all-loops read and
+not yet in the loop list: it is counted and shown like any other, and "no loops configured" appears
+only when both reads are current and neither names a loop. When the all-loops read failed, expired
+or has not arrived, the chip and the page show that read's state instead. (The **Right now** pane reads only the
+loop list, so its "No loops configured" speaks for that list alone.) Runs already known to need you stay listed, marked stale when the read is old.
+Before the all-loops read arrives, the palette can show one loop's read; it then names that loop.
 
 It refreshes every 30–60 seconds. Both halves ship **off**:
 1. **The Python half**, which serves the page's data: add `diaktoros` to

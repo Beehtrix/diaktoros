@@ -21,7 +21,7 @@ import time
 import unittest
 from unittest import mock
 
-from diaktoros import config, desktop_api, retry_action, run_supervisor
+from diaktoros import config, desktop_api, operator_commands, retry_action, run_supervisor
 from diaktoros.state import ledger
 from diaktoros.run_supervisor import views
 from diaktoros.run_supervisor import FIXER_NOT_ADMITTED, Supervisor
@@ -290,7 +290,9 @@ class RefusalsWithTheHostsReason(Fixture):
         row = self.row("uncertain", error="worker lost after launch intent")
         message = self.refused("run is uncertain .*may have written")
         self.assertIn("never replayed", message)
-        self.assertIn("run_supervisor reconcile DB", message)
+        self.assertIn(operator_commands.ON_PAGE, message)
+        self.assertNotIn(str(self.home), message)               # no host path on the page (#3569)
+        self.assertNotIn("PYTHONPATH", message)
         self.assertEqual(self.state_of(row["id"])["state"], "uncertain")
 
     def test_a_written_run_is_refused(self):

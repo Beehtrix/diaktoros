@@ -28,7 +28,7 @@ import test_issue_fix_base_refresh as refresh  # noqa: E402
 import test_issue_fix_catch_up as catch_up  # noqa: E402
 from diaktoros import broker, continue_run, fix_hold, fix_restart, gate, gh  # noqa: E402
 from diaktoros.broker import issue_prs  # noqa: E402
-from diaktoros import run_supervisor, safe_push  # noqa: E402
+from diaktoros import operator_commands, run_supervisor, safe_push  # noqa: E402
 from diaktoros import trusted_fetch, trusted_turn  # noqa: E402
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.cli import fix_command, operations  # noqa: E402
@@ -276,7 +276,7 @@ class Command(Ledger):
             operations._print_ledger_runs(self.loop, None, "  runs:       ", limit=10)
         said = listed.getvalue()
         self.assertIn(f"issue_fixer #{issues[-1]} @", said)
-        self.assertIn("… 1 more: python -m diaktoros.run_supervisor status", said)
+        self.assertIn("… 1 more: " + operator_commands.command("status", self.db), said)
         return said
 
     def test_a_failed_fix_past_the_ten_newest_is_named_by_the_more_line_not_listed(self):

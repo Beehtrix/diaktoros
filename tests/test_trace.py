@@ -23,7 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import run_tests as t  # noqa: E402
-from diaktoros import config, gh, trace  # noqa: E402
+from diaktoros import app_ingress, config, gh, route_intent, trace  # noqa: E402
 
 
 def payload(action: str, sender: str, *, requested: str | None = None, number: int = 7) -> dict:
@@ -32,6 +32,26 @@ def payload(action: str, sender: str, *, requested: str | None = None, number: i
     if requested:
         body["requested_reviewer"] = {"login": requested}
     return body
+
+
+# One payload per event a loop can subscribe to, with the keys GitHub sends that tell it apart.
+_COMMON = {"repository": {"full_name": "acme/widgets"}, "sender": {"login": "owner"}}
+_ISSUE = {"number": 9, "user": {"login": "owner"}}
+_PR = {"number": 7, "user": {"login": "owner"}, "head": {"sha": "a" * 40}, "base": {"ref": "main"}}
+SHAPES = {
+    "pull_request": {**_COMMON, "action": "opened", "number": 7, "pull_request": _PR},
+    "pull_request_review": {**_COMMON, "action": "submitted", "pull_request": _PR,
+                            "review": {"state": "approved", "user": {"login": "rev"}}},
+    "issues": {**_COMMON, "action": "opened", "issue": _ISSUE},
+    "check_suite": {**_COMMON, "action": "completed",
+                    "check_suite": {"head_sha": "b" * 40, "conclusion": "failure",
+                                    "pull_requests": [{"number": 7}]}},
+    "issue_comment": {**_COMMON, "action": "created", "issue": _ISSUE,
+                      "comment": {"id": 1, "body": "go", "user": {"login": "maint"}}},
+    "branch_protection_rule": {**_COMMON, "action": "edited", "rule": {"id": 3, "name": "main"}},
+    "repository_ruleset": {**_COMMON, "action": "edited",
+                           "repository_ruleset": {"id": 4, "name": "ci"}},
+}
 
 
 def digest(*roots: pathlib.Path) -> str:
@@ -159,6 +179,16 @@ class TraceIsTheLiveGate(Base):
         self.assertIn("outcome:   would", out)
         # The isolated worker's launch is reported, never performed.
         self.assertRegex(out, r"would (start|queue)")
+
+
+    def test_a_finished_ci_run_is_answered_by_the_fixer_gate_as_live(self):
+        # #3578: taken for a pull_request, it was "declined — no pull_request in payload".
+        body = {**SHAPES["check_suite"], "repository": {"full_name": t.REPO}}
+        event = trace.infer_event(body)
+        out = self.trace(body, event, trace.role_for(self.loop, event))
+        self.assertIn("fixer gate (gate_fixer.py)", out)
+        self.assertIn("outcome:   declined — check_suite: ci_webhook is off for widgets", out)
+        self.assertEqual(gate_lines(out), self.live(body, "gate_fixer.py"))
 
 
 class HarnessSeams(unittest.TestCase):
@@ -346,10 +376,10 @@ class TracePayloadEvent(unittest.TestCase):
     issue = {"action": "opened", "issue": {"number": 9, "user": {"login": "owner"}},
              "sender": {"login": "owner"}}
 
-    def _trace(self, *extra):
+    def _trace(self, *extra, body=None):
         from diaktoros import cli
         path = pathlib.Path(os.environ["HERMES_HOME"]) / "issues-payload.json"
-        path.write_text(json.dumps(self.issue))
+        path.write_text(json.dumps(body or self.issue))
         import argparse
         from harness.fixture import FakeCtx
         ctx = FakeCtx()
@@ -377,6 +407,38 @@ class TracePayloadEvent(unittest.TestCase):
         seen = self._trace()
         self.assertEqual((seen["event"], seen["role"]), ("issues", "triage"))
         self.assertTrue(seen["facts"][0].startswith("issues/opened · issue #9"))
+
+    def test_every_subscribable_event_reaches_the_dispatchers_gate(self):
+        # #3578: check_suite went to the reviewer's gate, and --event refused four events. The
+        # events come from the hooks' own list, so a new one fails here until trace knows it.
+        on = {"ci_webhook": True, "comment_webhook": True, "protection_webhook": True}
+        events = {event for role in config.HOOK_EVENT for event in config.hook_events(on, role)}
+        self.assertEqual(set(trace.EVENT_ROLE), events)
+        self.assertEqual(set(SHAPES), events)
+        for event, body in SHAPES.items():
+            live, why = app_ingress.gate_for(body)
+            self.assertTrue(live, why)
+            for extra in ((), ("--event", event)):
+                with self.subTest(event=event, extra=extra):
+                    seen = self._trace(*extra, body=body)
+                    self.assertEqual(seen["event"], event)
+                    self.assertEqual(route_intent.GATE_SCRIPT[seen["role"]], live + ".py")
+
+    def test_the_optional_events_are_summarised_by_what_they_carry(self):
+        pr_comment = {**SHAPES["issue_comment"], "issue": {**_ISSUE, "pull_request": {"url": "u"}}}
+        for event, body, want in (
+                ("check_suite", SHAPES["check_suite"],
+                 "check_suite/completed · sender owner · head bbbbbbb · conclusion failure · PRs #7"),
+                ("issue_comment", SHAPES["issue_comment"],
+                 "issue_comment/created · issue #9 · sender owner · author owner · comment by maint"),
+                ("issue_comment", pr_comment,
+                 "issue_comment/created · PR #9 · sender owner · author owner · comment by maint"),
+                ("branch_protection_rule", SHAPES["branch_protection_rule"],
+                 "branch_protection_rule/edited · sender owner · rule main"),
+                ("repository_ruleset", SHAPES["repository_ruleset"],
+                 "repository_ruleset/edited · sender owner · ruleset ci")):
+            with self.subTest(want=want):
+                self.assertEqual(trace.facts(event, body), [want])
 
 
 if __name__ == "__main__":

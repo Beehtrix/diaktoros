@@ -20,7 +20,10 @@ listed here shows no text at all. The event stays, so the timeline never loses a
 The Markdown export is the command's own renderer, run on the published data. A value of the
 wrong type (a ``merged`` that is not ``{at, by}``, a time that is not a number) is refused, never
 passed to the renderer (#2158), and both files are written whole or not at all, the cycle before
-the index that lists it (#2159).
+the index that lists it (#2159). Two publishes at once take turns, so the index keeps both
+entries (#3738): one that waits past ``LOCK_WAIT_S``, or whose lock fails, is refused with nothing
+written. The turn is a ``flock`` on the output directory; on a filesystem without ``flock`` it does
+not take, so run one publish at a time there.
 """
 import json
 import pathlib
@@ -32,6 +35,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 OUT = HERE / "history"
 SCHEMAS = {1}                     # the history JSON schemas this viewer was built against
+LOCK_WAIT_S = 5.0                 # past this, a publish stops waiting for another's to finish
 # The kinds whose whole text anyone may read: it is GitHub's, or words the host's code fixes.
 PUBLIC = {"write", "commit", "comment", "github-review", "issue-fix", "ruled-approval", "override",
           "operator"}
@@ -180,18 +184,21 @@ def publish(raw: dict, out: pathlib.Path = OUT) -> pathlib.Path:
     _unsafe(data["markdown"], "markdown")
     data["published"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     out.mkdir(parents=True, exist_ok=True)
-    index_path = out / "index.json"
-    index = json.loads(index_path.read_text()) if index_path.exists() else {"cycles": []}
-    old = index.get("cycles", []) if isinstance(index, dict) else None   # #2208: "" or 0 too
-    if not isinstance(old, list) or not all(               # #2198: every line a {pr, ...}
-            isinstance(c, dict) and type(c.get("pr")) is int for c in old):
-        raise Refused(f"{index_path.name} is not the viewer's index; fix or remove it first")
-    cycles = [c for c in old if c.get("pr") != data["pr"]]
-    cycles.append(entry(data))
-    index = {"schema": 1, "cycles": sorted(cycles, key=lambda c: -c["pr"])}
-    path = out / f"{data['pr']}.json"
-    _write(path, data)                         # the cycle first, then the index that lists it
-    _write(index_path, index)
+    from diaktoros import util                  # markdown() put ROOT on the path
+    # Held from the index read to its replacement: a publish in between would be dropped (#3738).
+    with util.directory_locked(out, LOCK_WAIT_S, "another publish"):
+        index_path = out / "index.json"
+        index = json.loads(index_path.read_text()) if index_path.exists() else {"cycles": []}
+        old = index.get("cycles", []) if isinstance(index, dict) else None   # #2208: "" or 0 too
+        if not isinstance(old, list) or not all(               # #2198: every line a {pr, ...}
+                isinstance(c, dict) and type(c.get("pr")) is int for c in old):
+            raise Refused(f"{index_path.name} is not the viewer's index; fix or remove it first")
+        cycles = [c for c in old if c.get("pr") != data["pr"]]
+        cycles.append(entry(data))
+        index = {"schema": 1, "cycles": sorted(cycles, key=lambda c: -c["pr"])}
+        path = out / f"{data['pr']}.json"
+        _write(path, data)                         # the cycle first, then the index that lists it
+        _write(index_path, index)
     return path
 
 
@@ -199,10 +206,12 @@ def main(argv: list) -> int:
     if len(argv) != 1:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
+    sys.path.insert(0, str(ROOT))
+    from diaktoros import util
     source = sys.stdin.read() if argv[0] == "-" else pathlib.Path(argv[0]).read_text()
     try:
         path = publish(json.loads(source))
-    except (Refused, ValueError) as exc:
+    except (Refused, ValueError, TimeoutError, util.DirectoryLockError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     print(f"published {path.relative_to(ROOT)}")
