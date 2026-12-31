@@ -267,7 +267,7 @@ class ThroughDoctor(Base):
         (config.config_dir() / "one.json").write_text(json.dumps(raw))
         self.assertEqual(backup_checks.check_backup_fresh().status, doctor.UNKNOWN)
         with contextlib.redirect_stdout(io.StringIO()), \
-                mock.patch.object(backup, "watchdog_job", return_value=None):
+                mock.patch.object(backup.backup_reads, "watchdog_job", return_value=None):
             self.assertEqual(cli.cmd_backup(argparse.Namespace(out=None)), 0)
         check = backup_checks.check_backup_fresh()
         self.assertEqual(check.status, doctor.VERIFIED, check.detail)
@@ -288,7 +288,7 @@ class FutureDatedRecorded(Base):
         (config.config_dir() / "one.json").write_text(json.dumps(raw))
         out = io.StringIO()
         with contextlib.redirect_stdout(out), \
-                mock.patch.object(backup, "watchdog_job", return_value=None):
+                mock.patch.object(backup.backup_reads, "watchdog_job", return_value=None):
             self.assertEqual(cli.cmd_backup(argparse.Namespace(out=None, **kw)), 0)
         return out.getvalue()
 

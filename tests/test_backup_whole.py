@@ -276,7 +276,9 @@ class Unreadable(tb.Base):
         found = backup._regular_files(self.state)
         self.assertIn(self.inner / "detail.json", found)
         self.assertFalse([path for path in found if "link-" in str(path) or "secret" in str(path)])
-        self.assertEqual(backup._regular_files(self.state / "link-dir"), [])
+        # Asked for by name, a symlink to a directory is that directory (#3961).
+        self.assertEqual(backup._regular_files(self.state / "link-dir"),
+                         [self.state / "link-dir" / "secret.txt"])
         self.assertEqual(backup._regular_files(self.state / "absent"), [])
 
 
