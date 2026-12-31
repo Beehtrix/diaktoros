@@ -2021,8 +2021,8 @@ usage: hermes dk backup [options]
 ```
 <!-- /usage -->
 
-Writes one archive of everything the plugin owns: the loop files, the runtime file, pacing and
-the gate-failure ledger; the run ledger (through SQLite's online backup, so it is consistent
+Writes one archive of everything the plugin owns: the loop files, the runtime file, pacing,
+the gate-failure ledger, and the host notice destination with its state; the run ledger (through SQLite's online backup, so it is consistent
 while the loop is live); each loop's state directory; this plugin's route-registry entries; and
 the watchdog job's schedule and delivery target. `migrate` takes one automatically before it
 moves anything and prints the path.
@@ -2042,7 +2042,9 @@ profiles and model logins.
 It also leaves out the plugin's empty lock files directly in a state directory and the temp files
 a writer holds open (see the `*.lock` row in [State files](configuration.md#state-files)). A file
 that is listed but removed before it is read (for example under a loop's `artifacts/<n>/` by
-cleanup) is left out too instead of failing the backup. The manifest lists each temp and vanished
+cleanup) is left out too instead of failing the backup. A file or directory that is there and
+cannot be read (no permission, an I/O error) fails the backup before anything is written or
+pruned. Two names of one file (a hard link) are each stored with their own copy of the bytes. The manifest lists each temp and vanished
 file it skipped, and both `backup` and `migrate`'s automatic backup print a `left out` line with
 their count and the first five names; the manifest has the rest. The empty lock files are
 not listed. None of these are restored.

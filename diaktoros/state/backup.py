@@ -56,11 +56,13 @@ import pathlib
 import re
 import shutil
 import sqlite3
+import stat
 import tarfile
 import tempfile
 import time
 import zlib
 
+from . import backup_walk
 from .ledger import read_only
 from ..config import credentials
 from ..config import install_marker
@@ -245,16 +247,18 @@ def _regular_files(root: pathlib.Path, skipped: list[str] | None = None,
                    keep: frozenset[str] = frozenset()) -> list[pathlib.Path]:
     """The regular files to archive under ``root``. Each temp-shaped name left out is appended to
     ``skipped`` when given, so the archive says what it did not take. Scaffolding whose
-    ``_path_key`` is in ``keep`` is taken too: a restore overwrites it (#3535)."""
-    if root.is_symlink() or not root.exists():
-        return []
-    if root.is_file():
+    ``_path_key`` is in ``keep`` is taken too: a restore overwrites it (#3535). A file or
+    directory that is there and cannot be read raises ``BackupError`` (``backup_walk``, #3538)."""
+    mode = backup_walk.kind(root, BackupError) or 0
+    if stat.S_ISREG(mode):
         return [root]
+    if not stat.S_ISDIR(mode):
+        return []           # not there, a symlink, or no file of ours
     from .. import app_tokens
     shared = app_tokens.directory().resolve()
     found = []
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.is_symlink():
+    for path in backup_walk.entries(root, BackupError):
+        if not stat.S_ISREG(backup_walk.kind(path, BackupError) or 0):
             continue
         if path.resolve().is_relative_to(shared):
             continue        # live App tokens (#1780), even under a state_dir set to state/ itself
@@ -369,16 +373,16 @@ def _listed_files(loops: list[dict], lock: bool = True) -> tuple[
         list[tuple[pathlib.Path, pathlib.Path | None, str]], list[str]]:
     """The files ``create`` archives, as ``(target, source, kind)``, and the temp-shaped names it
     leaves out (``skipped``; the manifest lists them, with any listed file that is gone by the
-    time ``create`` reads it): the loop files, the runtime and pacing
-    files, the gate-failure ledger and each loop's state directory. The ledger is added later."""
+    time ``create`` reads it): the loop files, the host's own files and
+    directories (``backup_walk``), and each loop's state directory. The ledger is added later."""
     files: list[tuple[pathlib.Path, pathlib.Path | bytes | None, str]] = []
     files += _loop_files(lock)
-    for key in ("runtime", "pacing"):
+    for key in backup_walk.HOST_FILES:
         path = config.host_path(key)
         if path.is_file() and not path.is_symlink():
             files.append((path, path, "file"))
     skipped: list[str] = []
-    for key in ("gate_failures",):
+    for key in backup_walk.HOST_DIRS:
         for path in _regular_files(config.host_path(key), skipped):
             files.append((path, path, "file"))
     for loop in loops:
@@ -431,7 +435,7 @@ def _add_files(tar: tarfile.TarFile, files: list[tuple[pathlib.Path, pathlib.Pat
             manifest["files"].append({"member": member, "path": str(target), "kind": kind})
             continue
         try:
-            tar.add(source, arcname=member, recursive=False)
+            tar.add(source, arcname=member, recursive=False, filter=backup_walk.whole(source))
         except FileNotFoundError as exc:
             if kind == "file" and _path_key(target) not in must_read:
                 # Removed or renamed away since the listing (a temp renamed into place,

@@ -233,7 +233,7 @@ def unlisted_state(writes, listed, loops: list[dict]) -> list[pathlib.Path]:
     its locks. ``listed`` is what the backup takes already. Only under the plugin's state root, the
     gate-failure ledger and the state directories of ``loops`` (the live ones): a path is not the
     plugin's because an archive names it."""
-    from . import backup
+    from . import backup, backup_walk
     keys = frozenset(backup._path_key(path) for path in writes)
     wanted = {pathlib.Path(key) for key in keys - {backup._path_key(entry[0]) for entry in listed}
               if os.path.lexists(key)}
@@ -245,7 +245,8 @@ def unlisted_state(writes, listed, loops: list[dict]) -> list[pathlib.Path]:
     places = {root / path.relative_to(root).parts[0] for path in wanted
               if root in path.parent.parents}
     places |= {pathlib.Path(backup._path_key(place)) for place in
-               [config.host_path("gate_failures"), *(config.state_dir(loop) for loop in loops)]}
+               [*map(config.host_path, backup_walk.HOST_DIRS),
+                *(config.state_dir(loop) for loop in loops)]}
     return sorted({path for place in places for path in backup._regular_files(place, keep=keys)
                    if path in wanted})
 
