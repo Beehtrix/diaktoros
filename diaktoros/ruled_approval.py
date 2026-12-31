@@ -182,6 +182,38 @@ def _dismiss_now(loop: dict, st, sup, pr: dict, ruling: dict, log) -> None:
         _act(loop, st, sup, pr, ruling, log, reviews)
 
 
+def awaits_ruling(loop: dict, marker, number: int, head: str, read_reviews) -> bool:
+    """Whether ``head`` is escalated and still waits for its ruling (#3951). The marker stays
+    ``adjudicating`` once the ruling lands, so ``gate.escalated`` alone can't tell. It waits no
+    more only when an ACCEPT answers this escalation and the head is approved:
+
+    * the ACCEPT is the PR's newest ruling, at this head and on the marker's own round: a head
+      escalated again after it (``breach_reopen``) waits for the next round's;
+    * it is the ruling ``ready`` and ``explain`` read (``explain._ruled``), so an ACCEPT of an
+      older shadow review doesn't answer a newer dissent;
+    * the head's latest effective verdict is an approval: the adjudicator's on that ACCEPT, or the
+      reviewer's own. With ``adjudicator_approves`` off nothing posts the former.
+
+    A ruling that can't be read is none. ``read_reviews`` gives the PR's effective reviews (not a
+    list: unreadable, so it waits), and is called only once the ACCEPT is found."""
+    if not gate.escalated(marker, head):
+        return False
+    if marker.get("status") != "adjudicating":
+        return True                            # its ruling has not started
+    ruling = views.ruling_row(production_ledger(), loop["repo"], number) or {}
+    if (ruling.get("head"), ruling.get("verdict"), ruling.get("turn_key")) != (
+            head, "ACCEPT", f"breach:{marker.get('rounds')}"):
+        return True
+    from . import explain
+    if explain._ruled(loop, number, head, marker) != "ACCEPT":
+        return True
+    reviews = read_reviews()
+    if not isinstance(reviews, list):
+        return True
+    latest = gate.latest_effective_review_at_head(reviews, loop, head)
+    return latest is None or gh.review_state(latest) != "APPROVED"
+
+
 def unsettled(loop: dict, number: int, head: str, reviews: list, *, ruled: bool = True) -> str:
     """Why acting on an ACCEPT at ``head`` is not finished, or '' (#2364). ``base_merge`` waits on
     it: a merge moves the head, and the sweep acts only on a ruling at the current head.

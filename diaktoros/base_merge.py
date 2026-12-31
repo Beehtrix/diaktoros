@@ -7,7 +7,8 @@ when the merge touched nothing the PR changed. With the setting on, the sweep an
 hand each behind loop PR (never a review-only author's: that is ``review_only_update``) to ``act``:
 
 * **The merge.** With no turn of the PR queued or in flight, no change request at the head (the
-  fixer's to answer, or a ruling's at the cap), no hold for a person or escalation, and no
+  fixer's to answer, or a ruling's at the cap), no hold for a person, no escalation still waiting
+  for its ruling (``ruled_approval.awaits_ruling``, #3951), and no
   adjudicator's ACCEPT still being acted on (its approval or dismissal not yet settled, #2364:
   a merge moves the head out from under both), the host merges the base's tip
   into the head as the fixer seat, with a lease on the head (``safe_push.update_branch``, as for a
@@ -177,16 +178,18 @@ def _waits(loop: dict, st, number: int, head: str, live: dict, reviews) -> str:
         return busy
     if isinstance(st.human_hold(number, head), dict):
         return "the head waits for a person"
-    if gate.escalated(st.breach_get(number), head):
-        return "the head is escalated"
-    return _review_waits(loop, number, head, reviews)
+    return _review_waits(loop, st, number, head, reviews)
 
 
-def _review_waits(loop: dict, number: int, head: str, reviews) -> str:
+def _review_waits(loop: dict, st, number: int, head: str, reviews) -> str:
     """The part of ``_waits`` the head's reviews decide, or ''. ``update`` asks it twice: at the
-    sweep's read and again right before the push (#2288)."""
+    sweep's read and again right before the push (#2288). An escalation is part of it (#3951): an
+    ACCEPT ends its hold only while the head's approval stands."""
+    from . import ruled_approval
     if not isinstance(reviews, list):
         return "its reviews could not be read"
+    if ruled_approval.awaits_ruling(loop, st.breach_get(number), number, head, lambda: reviews):
+        return "the head is escalated"
     with merge_only.decision():           # the carry and its undecided check read one answer
         latest = gate.latest_effective_review_at_head(reviews, loop, head)
         if latest is None and any(gh.review_state(r) not in gate.NOT_VERDICTS
@@ -206,7 +209,6 @@ def _review_waits(loop: dict, number: int, head: str, reviews) -> str:
     # the overruled change request at a head no ruling names any more. Read whichever verdict is
     # now the latest: a write still on the wire holds the head too. At a head the approval was
     # carried to, no change request is left to dismiss: nothing waits.
-    from . import ruled_approval
     return ruled_approval.unsettled(loop, number, head, reviews,
                                     ruled=gate.is_ruled_approval(latest, loop))
 
@@ -319,7 +321,7 @@ def update(loop: dict, st, number: int, head: str, live: dict) -> str:
         # #2288: a change request (or a ruling's write) may land while the merge is built; read
         # the reviews again, so the push never moves the head out from under it.
         again = gh.reviews(loop, number)
-        why = _review_waits(loop, number, head, transition.effective_reviews(
+        why = _review_waits(loop, st, number, head, transition.effective_reviews(
             loop, st, number, head, again) if isinstance(again, list) else None)
         if why:
             raise broker.BrokerDenied(f"{why}, read again before the push")

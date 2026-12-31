@@ -1003,8 +1003,18 @@ have landed since: a conflict turn already queued waits at its claim, its launch
 `safe_push` refuses the merge right before pushing it. A waiting turn is superseded once the fixer
 pushes, and the next sweep merges into the fixed head. The `conflict` notice says so. If the fix turn
 failed, `hermes dk retry` re-arms it. Reviews that cannot be read wait for a later sweep. An
-approved or unreviewed head is merged at once. So is a PR at its verdict cap or
-escalated to adjudication, since no fix is coming there.
+approved or unreviewed head is merged at once. So is a PR at its verdict cap, since no fix is
+coming there.
+
+**It waits for a ruling.** At a head escalated to adjudication, a queued conflict turn is cancelled
+at its claim (`escalated to adjudication at this head`), and each later sweep re-arms it. It starts
+once the adjudicator's `ACCEPT` answers that escalation and the head is approved: by the adjudicator
+on the `ACCEPT`, or by the reviewer. It stays held with no ruling yet, after a `REJECT`, when the
+approval was dismissed or never posted, when the head was escalated again after the `ACCEPT`, or
+when the ruling can't be read. With `adjudicator_approves` off (the default), nothing posts the
+adjudicator's approval, so unless the reviewer's own approval stands at that head, an accepted PR
+that conflicts stays yours: merge the base in by hand. The `update_behind` merge follows the same
+rule.
 
 **When it is noticed.** A merge into the base is what usually causes a conflict, so the
 reviewer gate, on a PR's merged `closed` event, asks for a conflict-only check about 45 seconds
