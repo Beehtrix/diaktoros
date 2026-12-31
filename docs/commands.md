@@ -2049,7 +2049,10 @@ a writer holds open (see the `*.lock` row in [State files](configuration.md#stat
 that is listed but removed before it is read (for example under a loop's `artifacts/<n>/` by
 cleanup) is left out too instead of failing the backup. A file or directory that is there and
 cannot be read (no permission, an I/O error) fails the backup before anything is written or
-pruned. Two names of one file (a hard link) are each stored with their own copy of the bytes. The manifest lists each temp and vanished
+pruned. That covers the loop files, the ledger, the route registry and the scheduler's job store
+as well: only one that is not there counts as missing, and a registry or job store that is not
+valid JSON fails the backup too. A loop's state directory that is a symlink (moved to another
+disk and linked back) is backed up under its usual path. Two names of one file (a hard link) are each stored with their own copy of the bytes. The manifest lists each temp and vanished
 file it skipped, and both `backup` and `migrate`'s automatic backup print a `left out` line with
 their count and the first five names; the manifest has the rest. The empty lock files are
 not listed. None of these are restored.
@@ -2162,7 +2165,10 @@ the pre-restore archive.
 
 An archive is treated as outside input. `restore` refuses it (exit `2`, nothing written) when:
 - a file would land outside this plugin's places (the Hermes home, the loop files'
-  directory and the state directories the archive declares) or behind a symlink;
+  directory and the state directories the archive declares) or behind a symlink. For a symlink
+  it names the link and where it points once, and says what to do: move the link aside and
+  restore again, which writes an ordinary directory there. On a machine without the link a
+  restore makes that ordinary directory by itself;
 - a loop's state directory lies outside the Hermes home (a custom `state_dir`) and you did not
   name it with `--allow-state-dir DIR`. **The directory comes from the archive**, not from this
   machine, so check it in the dry run before you allow it. Only the exact directory you name is

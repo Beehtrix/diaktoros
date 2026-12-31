@@ -161,6 +161,22 @@ def field_problems(entry: dict, live, claims: list) -> list[str]:
     return [f"{', '.join(best or [])} not what this plugin writes for this route"]
 
 
+def _misplaced(target: pathlib.Path, linked: bool) -> str:
+    """Why ``target`` is not written. The commonest reason by far is a state directory moved to
+    another disk and linked back (#3961), so a link on the path is named, with what to do."""
+    link = linked and next((step for step in [*reversed(target.parents), target]
+                            if os.path.islink(step)), None)
+    if not link:
+        return (f"{target}: outside this plugin's places (the Hermes home, the loop files' "
+                "directory and the archive's state directories) or behind a symlink")
+    aside = shlex.quote(f"{link}.link")
+    return (f"{link} is a symlink (to {os.path.realpath(link)}): a restore never writes to a "
+            f"path behind a symlink, so nothing under it can be put back. Move the link aside "
+            f"(`mv {shlex.quote(str(link))} {aside}`) and restore again: what was under it is "
+            "written to an ordinary directory at that path. To keep it where the link pointed, "
+            "move that directory there afterwards and link it back")
+
+
 def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:
     """Why this archive must not be restored here, or [] (#496 hardening).
 
@@ -186,9 +202,8 @@ def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:
         inside = any(parent == root or root in parent.parents for root in roots)
         home_dir = next((d for d in outside if parent == d or d in parent.parents), None)
         if linked or not (inside or home_dir):
-            problems.append(f"{target}: outside this plugin's places (the Hermes home, the "
-                            "loop files' directory and the archive's state directories) or "
-                            "behind a symlink")
+            note = _misplaced(target, linked)
+            problems.extend([] if note in problems else [note])    # one per link, not per file
         elif not inside and home_dir not in named and home_dir not in asked:
             asked.add(home_dir)  # one notice per state directory, not one per path in it
             problems.append(f"{target}: {what} in a loop state directory outside the Hermes home, "
@@ -236,7 +251,7 @@ def unlisted_state(writes, listed, loops: list[dict]) -> list[pathlib.Path]:
     from . import backup, backup_walk
     keys = frozenset(backup._path_key(path) for path in writes)
     wanted = {pathlib.Path(key) for key in keys - {backup._path_key(entry[0]) for entry in listed}
-              if os.path.lexists(key)}
+              if backup_walk.kind(pathlib.Path(key), backup.BackupError) is not None}
     if not wanted:
         return []
     root = pathlib.Path(backup._path_key(config.host_path("state_root")))
@@ -255,10 +270,10 @@ def require_covered(writes, manifest: dict) -> None:
     """Raise ``BackupError`` when something exists now among ``writes`` (the paths a restore
     overwrites) that the undo backup described by ``manifest`` does not hold, so restoring that
     backup could not bring it back (#3535)."""
-    from . import backup
+    from . import backup, backup_walk
     held = {backup._path_key(entry["path"]) for entry in manifest["files"]}
-    left = sorted(path for path in writes
-                  if os.path.lexists(path) and backup._path_key(path) not in held)
+    left = sorted(path for path in writes if backup._path_key(path) not in held
+                  and backup_walk.kind(pathlib.Path(path), backup.BackupError) is not None)
     if left:
         raise backup.BackupError(
             f"it would not hold {len(left)} file(s) the restore overwrites, which are not this "
@@ -270,10 +285,11 @@ def preview_covered(manifest: dict) -> None:
     """``require_covered`` for a dry run (#3835): raise ``BackupError`` when the undo backup of a
     restore of ``manifest`` made now would refuse it. Lists what that backup would hold and writes
     nothing."""
-    from . import backup
+    from . import backup, backup_reads
     writes = [entry["path"] for entry in manifest["files"]]
-    loops = config.all_loops()
-    listed = backup._listed_files(loops, lock=False)[0]
+    files = backup_reads.loop_files(backup.BackupError)
+    loops = backup_reads.loops(files)
+    listed = backup._listed_files(loops, lock=False, listed=files)[0]
     held = [entry[0] for entry in listed] + unlisted_state(writes, listed, loops)
     require_covered(writes, {"files": [{"path": path} for path in
                                        [*held, run_supervisor.production_ledger()]]})
