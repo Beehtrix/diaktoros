@@ -16,7 +16,9 @@ not make each webhook loop beside it read all its pull requests every two minute
   (``_issues``): a new issue, a maintainer's reply and a label are work for a sweep, and the
   pull-request listing shows none of them;
 - no delivery is still owed a decision, no seat has queued work, and the last sweep left
-  nothing standing in its own record (``_standing``: a stall alert, a stacked wait, ...);
+  nothing standing in its own record (``_standing``: a stall alert, a stacked wait, ...). A
+  delivery is a review request (``review_kick``) or a change request the last full sweep
+  handed the fixer's gate (``_verdict_owed``);
 - on a loop with webhooks, its reviewer is not a pending requested reviewer anywhere: the
   sweep delivers a request whose webhook was lost after a wait (#532), and that wait is a
   clock no fingerprint sees. (A sweep loop delivers a request at once, and what it delivered
@@ -51,12 +53,21 @@ from __future__ import annotations
 import hashlib
 import json
 
-from . import config, gh, review_kick, watch_health, watch_mode, watch_sweep_ingress
+from . import (
+    config,
+    gh,
+    review_kick,
+    verdict_delivery,
+    watch_health,
+    watch_mode,
+    watch_sweep_ingress,
+)
 from .util import iso_epoch
 
 FULL_EVERY_S = 12 * 60            # under a 15-minute job's interval, so each of its runs is full
 SETTLE_S = 60                     # an ``updated_at`` this recent may still gain a change unseen
-KEY = "quiet"                     # in the watch state: {"at": <full sweep's clock>, "print": <hex>}
+KEY = "quiet"                     # in the watch state: {"at": <full sweep's clock>, "print": <hex>,
+                                  # "verdicts": [[PR, review id, head], ...] that sweep handed over}
 SEATS = ("reviewer", "fixer", "triage")
 # What a sweep keeps in the watch state while something is unresolved, and re-reads each run:
 # standing stall alerts (a stall that clears and returns must alert at once, so its mark has to
@@ -141,6 +152,8 @@ def quiet(sweep) -> bool:
         return False                      # its first armed sweep is never a quiet one
     if any(sweep.st.queue_items(seat) for seat in SEATS) or _standing(watch, sweep.now):
         return False
+    if _verdict_owed(loop, last, sweep.prs):
+        return False
     hooked = not config.sweep_ingress(loop)
     for pr in sweep.prs:
         if review_kick.owed(loop, pr["number"], pr["head"]["sha"]):
@@ -149,6 +162,27 @@ def quiet(sweep) -> bool:
             return False                  # the lost-webhook wait (#532) is running, or may be
     watch[KEY] = last                     # still the last full sweep: the next run measures from it
     return True
+
+
+def _verdict_owed(loop: dict, last: dict, prs: list) -> bool:
+    """Whether a change request the last full sweep handed the fixer's gate is still owed a
+    decision, so this run must hand it over again (#3719). Only those are asked about: a record
+    can outlive its verdict (dismissed, approved since, the pull request a draft again), no sweep
+    delivers it then, and full runs for it would deliver nothing. A list that is missing (an
+    older version's entry) or malformed cannot be told, so it counts as owed. ``prs`` is this
+    run's listing, already found unchanged since that sweep."""
+    handed = last.get("verdicts")
+    heads = {pr["number"]: pr["head"]["sha"] for pr in prs}
+    return not isinstance(handed, list) or any(
+        not _handed_row(row, heads) or verdict_delivery.owed(loop, *row) for row in handed)
+
+
+def _handed_row(row, heads: dict) -> bool:
+    """Whether ``row`` is a ``[PR, review id, head]`` the last full sweep can have written:
+    whole numbers, and the pull request at the head it is listed at. Any other row would match
+    no delivery record, and so read as a verdict the gate has decided."""
+    return (isinstance(row, list) and len(row) == 3 and type(row[0]) is int
+            and type(row[1]) is int and row[0] in heads and row[2] == heads[row[0]])
 
 
 def _standing(watch: dict, now: float) -> bool:
@@ -166,6 +200,6 @@ def remember(sweep) -> None:
     complete = not (sweep.pr_failures or sweep.unjudged or sweep.unknown)
     mark = getattr(sweep, "listing_print", None)
     if complete and mark is not None:
-        sweep.watch[KEY] = {"at": sweep.now, "print": mark}
+        sweep.watch[KEY] = {"at": sweep.now, "print": mark, "verdicts": sweep.verdicts_handed}
     else:
         sweep.watch.pop(KEY, None)
