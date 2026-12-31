@@ -13,7 +13,6 @@ recorded.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import math
 import os
@@ -142,30 +141,15 @@ def _future_record_locked():
     and the later writer drops the other's entries (#1905 review F1). The directory, not a lock
     file beside the record: that would be one more file in the directory every listing sees.
     Raises ``FileNotFoundError`` when the directory does not exist. On a filesystem without
-    ``flock`` the lock does not take (as with ``util.hold_temp``) and overlapping runs are not
-    serialized.
+    ``flock`` the lock does not take and overlapping runs are not serialized. Any other ``flock``
+    error raises ``util.DirectoryLockError``, an ``OSError`` too, and nothing is recorded.
 
     The wait is bounded, as ``ledger.claim_lock``'s is: past ``LOCK_WAIT_S`` it raises
     ``TimeoutError``, an ``OSError``, so ``hermes dk backup`` warns that nothing was recorded and
     still exits 0. Unbounded, a holder that never lets go (stopped, or stuck in I/O) kept every
     later backup from its prune and its exit, its own archive still locked (#2462)."""
-    fd = os.open(backup.backups_dir(), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        until = time.monotonic() + LOCK_WAIT_S
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= until:
-                    raise TimeoutError(f"another backup held {backup.backups_dir()} past "
-                                       f"{LOCK_WAIT_S:g}s") from None
-                time.sleep(0.02)
-            except OSError:
-                break           # no flock on this filesystem: not serialized (above)
+    with util.directory_locked(backup.backups_dir(), LOCK_WAIT_S, "another backup"):
         yield
-    finally:
-        os.close(fd)        # closing the descriptor releases the flock
 
 
 def record_future_dated(now: float | None = None) -> list[pathlib.Path]:

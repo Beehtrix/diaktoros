@@ -1187,7 +1187,7 @@ def check_plugin_version(loop: dict, offline: bool = False) -> Check:
     if status in ("ahead", "identical"):
         return Check(name, VERIFIED, f"installed {short} is at or after the latest release ({tag}); "
                      f"{commits}")
-    return Check(name, UNKNOWN, f"installed {short} is {commits} and 1 release behind ({tag})",
+    return Check(name, UNKNOWN, f"installed {short} is {commits} and behind the latest release ({tag})",
                  "update the installed plugin to the latest release")
 
 

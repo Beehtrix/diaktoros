@@ -127,14 +127,17 @@ def convert(code: str, post=None) -> dict:
         raise WizardError("that is not a manifest code (GitHub's redirect carries ?code=…)")
     if post is None:
         import urllib.request
+        from . import gh_body
         from .config.host_guards import guard_network
 
         def post(url):
             req = urllib.request.Request(url, data=b"", method="POST", headers={
                 "Accept": "application/vnd.github+json", "User-Agent": "diaktoros"})
             guard_network(req.full_url)
+            deadline = time.monotonic() + 30
             with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read().decode() or "null")
+                headers = {k.lower(): v for k, v in resp.headers.items()}
+                return json.loads(gh_body.read(resp, headers, deadline, 1 << 20).decode() or "null")
     try:
         data = post(f"https://api.github.com/app-manifests/{code}/conversions")
     except Exception as exc:

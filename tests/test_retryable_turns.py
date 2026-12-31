@@ -839,12 +839,12 @@ class OperatorCommands(unittest.TestCase):
         self.assertEqual(self.sup.get('s')['state'], 'failed')
 
     def test_retry_rearms_prewrite_and_refuses_uncertain(self):
-        from diaktoros import cli
+        from diaktoros import cli, operator_commands
         code, out = self.run_cli(cli.cmd_retry, loop='widgets', pr=7, seat=None)
         self.assertEqual(code, 2, out)            # one refusal makes the command exit 2
         self.assertIn('reviewer #7 @ aaaaaaa re-armed (was failed: retry limit', out)
         self.assertIn('fixer #7 @ aaaaaaa uncertain: refused: run is uncertain', out)
-        self.assertIn('run_supervisor reconcile DB', out)
+        self.assertIn(operator_commands.reconcile(self.db, self.sup.get('f')['id']), out)
         self.assertIn('no private runtime file', out)
         self.assertEqual(self.sup.get('r')['state'], 'pending')
         self.assertEqual(self.sup.get('r')['retries'], 0)

@@ -391,7 +391,7 @@ def _print_held(loop: dict, pr: int, report: dict) -> None:
     # another seat's newer turns at this head (#2613 review, F10).
     newest = {row["seat"]: row for row in held}
     for row in sorted(newest.values(), key=held.index) or [None]:
-        print(f"  {'next:':<12}" + (views.next_step(row, loop["id"], loop) if row
+        print(f"  {'next:':<12}" + (views.next_step(row, loop["id"], _ledger_path(), loop=loop) if row
                                     else report['next']['action']))
 
 
@@ -411,6 +411,7 @@ def _seats_held(loop: dict, pr: int | None) -> list[str]:
 def _print_ledger_runs(loop: dict, pr: int | None, prefix: str, limit: int) -> list[dict]:
     """The isolated run ledger's failed/waiting/uncertain rows for this loop, read-only (#53).
     Prints them and returns them ([] when there is no readable ledger)."""
+    from .. import operator_commands
     from ..run_supervisor import views
 
     ledger = _ledger_path()
@@ -448,13 +449,13 @@ def _print_ledger_runs(loop: dict, pr: int | None, prefix: str, limit: int) -> l
         print(f"{prefix}note: no fresh open-PR listing from the watchdog — whether these PRs are "
               "still open is unknown")
     for row in rows[-limit:]:
-        print(prefix + views.describe_run(row, loop["id"], loop))
+        print(prefix + views.describe_run(row, loop["id"], ledger, loop=loop))
         if row.get("detail") and pr is not None:
             for line in str(row["detail"]).splitlines()[-6:]:
                 print(f"{' ' * len(prefix)}| {line[:200]}")
     if len(rows) > limit:
-        print(f"{prefix}… {len(rows) - limit} more: python -m diaktoros.run_supervisor "
-              f"status {ledger}")
+        print(f"{prefix}… {len(rows) - limit} more: "
+              + operator_commands.command("status", ledger))
     return rows
 
 

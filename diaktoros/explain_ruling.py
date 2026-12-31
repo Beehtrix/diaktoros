@@ -5,10 +5,13 @@ ledger stores it, as the operator notice reads it (``notices._ruling_message``).
 """
 from __future__ import annotations
 
-from . import config
+from . import config, operator_commands
 from .util import iso_at
 
-READ_IT = "read it with `python -m diaktoros.run_supervisor rulings DB`"
+
+def read_it() -> str:
+    """How to read a ruling that is not on the PR: the host command that lists the ledger's."""
+    return f"read it with `{operator_commands.command('rulings', config.host_path('ledger'))}`"
 
 
 def record(loop: dict, number: int, head: str, marker=None) -> dict | None:
@@ -57,9 +60,9 @@ def comment_words(c) -> str:
         return f"its comment is on the PR: {link}"
     if comment == "denied":
         return (f"not posted on the PR ({found.get('comment_error') or 'authorization denied'}); "
-                + READ_IT)
+                + read_it())
     if comment == "pending":                  # as the notice words it (``notices``)
-        return f"not posted on the PR (not attempted: delivery interrupted); {READ_IT}"
+        return f"not posted on the PR (not attempted: delivery interrupted); {read_it()}"
     if comment == "none":
-        return f"not posted on the PR; {READ_IT}"
+        return f"not posted on the PR; {read_it()}"
     return "the comment's POST outcome is unknown; check the PR before reposting"
