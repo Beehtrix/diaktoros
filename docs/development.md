@@ -93,6 +93,15 @@ harness's shared `from .fixture import *` namespace (`F405` under `tests/harness
 
 “Offline” here means no live GitHub/model service or real credential is required during the test run. It does not mean fixture tests create no sockets/processes: local HTTP servers, Unix sockets, SQLite files and disposable Git repositories are deliberately exercised. Installing Python, Git, bubblewrap, Hermes dependencies or Rust can itself require network access beforehand.
 
+### Backup and restore on a Mac
+
+CI's unit jobs run on Linux. For a change to `backup` or `restore`, start the same tests on GitHub's
+Intel Mac by hand, and link the run in the PR:
+
+```sh
+gh workflow run restore-macos.yml --ref <branch>
+```
+
 ### Compile and behavioral harness
 
 ```sh

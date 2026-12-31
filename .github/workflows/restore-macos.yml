@@ -1,0 +1,39 @@
+name: Backup and restore on macOS
+
+# By hand, for a change to backup or restore: SQLite's file locks and the temp folder's symlink
+# differ on a Mac, and CI's unit jobs are Linux only. `gh workflow run restore-macos.yml --ref BRANCH`.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/restore-macos.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: restore-macos-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  restore:
+    # Intel only: Apple silicon runners are often not to be had.
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Record the system and SQLite
+        run: |
+          sw_vers
+          uname -m
+          python -c 'import sqlite3, sys, tempfile; print(sys.version, sqlite3.sqlite_version, tempfile.gettempdir())'
+      - name: Backup tests
+        run: python tests/leakguard.py discover -v -s tests -p 'test_backup*.py' < /dev/null
+      - name: Restore tests
+        if: ${{ !cancelled() }}
+        run: python tests/leakguard.py discover -v -s tests -p 'test_restore*.py' < /dev/null
