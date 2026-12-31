@@ -10,7 +10,6 @@ from dataclasses import dataclass
 import hashlib
 import json
 import re
-from urllib.parse import quote
 
 from . import gh, pr_refs
 
@@ -60,7 +59,7 @@ def _verify_trunk(loop: dict, base_ref: str, base_sha: str) -> Resolution | None
     what a direct-trunk PR or a stack rooted on trunk is waiting for, and requiring equality
     would block every stack in an active repository after any merge.
     """
-    path = f"/repos/{loop['repo']}/git/ref/heads/{quote(base_ref, safe='/')}"
+    path = f"/repos/{loop['repo']}/git/ref/heads/{gh.ref_path(base_ref)}"
     live_ref, error = gh.fetch(loop, path)
     if error or not isinstance(live_ref, dict):
         return Resolution("blocked", f"trunk ref unreadable: {error or 'invalid response'}")

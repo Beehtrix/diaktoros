@@ -44,7 +44,6 @@ import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote
 
 from . import config, gh, hostdirs, pr_refs, prompts, route_intent, routes, state
 from .util import atomic_write, log, now_iso, register_lock
@@ -666,7 +665,7 @@ def base_identity(loop: dict, pr: object) -> str:
 def base_tip(loop: dict) -> str:
     """The configured base branch's current commit, read from the ref itself, or unknown."""
     branch = loop["base"]
-    path = f"/repos/{loop['repo']}/git/ref/heads/{quote(branch, safe='/')}"
+    path = f"/repos/{loop['repo']}/git/ref/heads/{gh.ref_path(branch)}"
     try:
         ref = gh.api(loop, path)
         obj = ref.get("object") if isinstance(ref, dict) else None

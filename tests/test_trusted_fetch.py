@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -497,6 +498,55 @@ class TrustedFetchTests(unittest.TestCase):
                 self.assertEqual(self.compares,
                                  [f"/repos/acme/widgets/compare/main...{self.head}"])
                 self.assertFalse(self.kw["sandbox_root"].exists())
+
+    def on_branches(self, branches: dict):
+        """A compare hook that finds the base in the path as a server does: the URL's fragment
+        is not sent and the path is percent-decoded. ``branches`` maps a branch to the compare
+        status of the head against it and to its merge base."""
+        self.compares = []
+
+        def compare(loop, path, login, limit, accept):
+            if "/compare/" not in path:
+                return None
+            self.compares.append(path)
+            sent = urllib.parse.urlsplit("https://api.github.invalid" + path).path
+            base = urllib.parse.unquote(sent.split("/compare/", 1)[1]).rsplit("...", 1)[0]
+            status, merge_base = branches.get(base, (None, None))
+            return json.dumps({"status": status, "files": [], "commits": [],
+                               "merge_base_commit": {"sha": merge_base}}).encode()
+        return compare
+
+    def test_an_issue_fix_is_held_to_a_base_whose_name_has_a_reserved_character(self):
+        """#3543, review F1: raw in the path, ``release#2`` asked GitHub about ``release`` and
+        ``a%2Fb`` about ``a/b``, so the fixer's base check was made against another branch."""
+        for name, other in (("release#2", "release"), ("a%2Fb", "a/b")):
+            self.loop["base"] = name
+            with self.subTest(base=name, head="on it"):
+                self.kw["sandbox_root"] = self.root / f"on-{other.replace('/', '')}"
+                hook = self.on_branches({name: ("identical", None), other: ("diverged", None)})
+                result = self.stage(hook, role="issue_fixer")
+                self.assertEqual((result / "hello.txt").read_bytes(), self.blob)
+                self.assertTrue(self.compares)
+            with self.subTest(base=name, head="on the other branch only"):
+                self.kw["sandbox_root"] = self.root / f"off-{other.replace('/', '')}"
+                hook = self.on_branches({name: ("diverged", None), other: ("identical", None)})
+                with self.assertRaisesRegex(trusted_fetch.FetchDenied,
+                                            "base commit is no longer on the base branch"):
+                    self.stage(hook, role="issue_fixer")
+                self.assertFalse(self.kw["sandbox_root"].exists())
+
+    def test_the_merge_base_staged_is_the_named_bases(self):
+        """#3543, review F1: ``stage_merge_base`` reads the same compare."""
+        mine, theirs = "b" * 40, "c" * 40
+        for name, other in (("release#2", "release"), ("a%2Fb", "a/b")):
+            with self.subTest(base=name):
+                self.loop["base"] = name
+                hook = self.on_branches({name: ("ahead", mine), other: ("ahead", theirs)})
+                with mock.patch.object(trusted_fetch, "_identity", return_value="reader"), \
+                     mock.patch.object(trusted_fetch, "_request", side_effect=hook), \
+                     mock.patch.object(trusted_fetch, "_stage") as stage:
+                    _path, base = trusted_fetch.stage_merge_base(self.loop, **self.kw)
+                self.assertEqual((base, stage.call_args.kwargs["commit"]), (mine, mine))
 
     def test_a_turn_costs_a_small_bounded_number_of_api_calls(self):
         # #66: one tarball call for the whole head, so the count does not grow with the file

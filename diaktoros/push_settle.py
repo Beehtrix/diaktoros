@@ -25,7 +25,6 @@ event re-arms it, unlike an operator reconciliation, which never is.
 from __future__ import annotations
 
 import json
-from urllib.parse import quote
 
 from . import config, gh
 from .util import finite_time
@@ -73,7 +72,7 @@ def _nothing_written(loop: dict, pr: dict | None, run) -> str:
     branch = (pr.get("head") or {}).get("ref")
     if not isinstance(branch, str) or not branch:
         return ""
-    ref = gh.api(loop, f"/repos/{loop['repo']}/git/ref/heads/{quote(branch, safe='/')}",
+    ref = gh.api(loop, f"/repos/{loop['repo']}/git/ref/heads/{gh.ref_path(branch)}",
                  login=loop.get("read_token"))
     if (not isinstance(ref, dict) or ref.get("ref") != f"refs/heads/{branch}"
             or (ref.get("object") or {}).get("sha") != head):

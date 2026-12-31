@@ -76,7 +76,7 @@ def inspect(loop: dict, sup, run_id: str) -> dict:
     elif "pull_request" in issue or issue.get("state") != "open":
         conflicts.append(f"issue #{number} is no longer an open issue")
     plan["plan_needed"] = _plan_needed(loop, number, issue, err)
-    ref, err = gh.fetch(loop, f"/repos/{repo}/git/ref/heads/{quote(branch, safe='/')}")
+    ref, err = gh.fetch(loop, f"/repos/{repo}/git/ref/heads/{gh.ref_path(branch)}")
     sha = None
     if gh.status_of(err) == 404:
         facts.append(f"branch {branch} is not on GitHub")
@@ -270,7 +270,7 @@ def post_plan(loop: dict, sup, run_id: str) -> tuple[bool, list[str]]:
     text = (f"Run `{run_id}` pushed a fix for this issue to `{fix['branch']}` at "
             f"`{str(fix['new_head'])[:12]}`, but the issue needs an approved plan before a PR. "
             f"The plan is that branch as it stands: https://github.com/{fix['repo']}/compare/"
-            f"{loop['base']}...{quote(fix['branch'], safe='/')}")
+            f"{gh.ref_path(loop['base'])}...{gh.ref_path(fix['branch'])}")
     with config.push_policy_lock():
         try:
             login = issue_prs.authorize_issue_fix(loop, repo=fix["repo"], number=number)

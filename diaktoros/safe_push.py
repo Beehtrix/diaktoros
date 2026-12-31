@@ -18,7 +18,6 @@ import re
 import subprocess
 import tempfile
 import time
-from urllib.parse import quote
 
 from . import (attribution, broker, config, conflict_person, gh, plain_archive, pr_refs, scope_lock,
                token_store, util)
@@ -813,7 +812,7 @@ def _before_attempt(loop: dict, *, repo: str, number: int, head: str, role: str,
             and ".." not in part and not part.endswith(".lock")
             for part in branch.split("/")):
         raise broker.BrokerDenied("unsafe branch ref")
-    ref_path = f"/repos/{repo}/git/ref/heads/{quote(branch, safe='/')}"
+    ref_path = f"/repos/{repo}/git/ref/heads/{gh.ref_path(branch)}"
 
     def check_ref() -> None:
         ref = _api(loop, ref_path, login=login)
@@ -940,7 +939,7 @@ def open_branch(loop: dict, *, repo: str, number: int, base: str, branch: str,
         raise broker.BrokerDenied("manifest base differs from the scoped base commit")
     if branch != config.ISSUE_FIX_BRANCH.format(number=number):
         raise broker.BrokerDenied("unsafe branch ref")
-    ref_path = f"/repos/{repo}/git/ref/heads/{quote(branch, safe='/')}"
+    ref_path = f"/repos/{repo}/git/ref/heads/{gh.ref_path(branch)}"
     login, identity = _issue_fix_reads(loop, repo, number, ref_path, branch, batch)
     receipt = {"repo": repo, "pr": number, "old_head": base, "branch": branch,
                "role": "issue_fixer", "login": login, "paths": [path for path, _ in files],
@@ -1139,7 +1138,7 @@ def update_branch(loop: dict, *, repo: str, number: int, head: str, branch: str,
     _authorize_update(loop, repo, number, head, branch, reader, behind)
     identity = _fixer_identity(loop, login, invalid="fixer identity changed")
     ref = f"refs/heads/{branch}"
-    ref_path = f"/repos/{repo}/git/ref/heads/{quote(branch, safe='/')}"
+    ref_path = f"/repos/{repo}/git/ref/heads/{gh.ref_path(branch)}"
     receipt = {"repo": repo, "pr": number, "old_head": head, "branch": branch,
                "role": "update_behind" if behind else "review_only_update", "login": login, "paths": [],
                "operation": "update_branch"}

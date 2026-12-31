@@ -16,7 +16,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from diaktoros import doctor, fix_hold, gh, issue_deps, merge_only, protection  # noqa: E402
+from diaktoros import ci_event, config, doctor, fix_hold, fix_restart, gh  # noqa: E402
+from diaktoros import issue_deps, main_check, merge_only, protection  # noqa: E402
 from diaktoros.cli import update  # noqa: E402
 from diaktoros.run_supervisor import pr_facts  # noqa: E402
 
@@ -73,17 +74,38 @@ class Sent(unittest.TestCase):
                 lambda cfg: pr_facts.unlisted_changes(cfg, cfg["repo"], cfg["base"], SHA, set()),
             "doctor.compare_plugin": lambda cfg: doctor.compare_plugin(cfg, SHA, cfg["base"]),
             "update._target_sha": lambda cfg: update._target_sha(cfg, cfg["base"], None),
+            "ci_event.act": lambda cfg: ci_event.act(cfg, mock.MagicMock(), SHA, []),
+            "main_check.sweep": lambda cfg: main_check.sweep(cfg, mock.MagicMock()),
         }
         for name, reader in readers.items():
             for base in NAMES:
                 with self.subTest(reader=name, base=base):
                     paths = self.paths(lambda reader=reader, base=base: reader(loop(base)))
                     self.assertTrue(paths, "the reader asked GitHub something")
-                    self.assertIn(SENT[base], paths[-1])
+                    self.assertTrue([path for path in paths if SENT[base] in path], paths)
                     for path in paths:
                         self.assertNotIn("#", path)
                         if base != "feature/x":
                             self.assertNotIn(base, path)
+
+    def test_a_restarted_issue_fix_asks_for_its_branch_encoded(self):
+        """The branch is made from ``config.ISSUE_FIX_BRANCH``; a pattern with a ``#`` in it is
+        the case that would go wrong."""
+        from diaktoros.run_supervisor import issue_inputs
+        cfg = loop("main")
+        with mock.patch.object(config, "ISSUE_FIX_BRANCH", "fix#{number}"), \
+             mock.patch.object(issue_inputs, "issue_fix_issue"), \
+             mock.patch.object(fix_restart, "_closed_head", return_value=SHA), \
+             mock.patch.object(fix_restart, "_ledger", return_value=([1], [])), \
+             mock.patch.object(fix_restart, "round_failed"):
+            paths = self.paths(lambda: fix_restart.check(cfg, 7, 9))
+        self.assertEqual(paths[-1], "/repos/owner/one/git/ref/heads/fix%237")
+
+    def test_a_link_to_a_compare_names_the_base_encoded(self):
+        from diaktoros import continue_run
+        source = (ROOT / "diaktoros" / "continue_run.py").read_text(encoding="utf-8")
+        self.assertIn("{gh.ref_path(loop['base'])}...{gh.ref_path(fix['branch'])}", source)
+        self.assertTrue(callable(continue_run.gh.ref_path))
 
     def test_an_ordinary_name_is_sent_as_written(self):
         for name in ("main", "release-1.2", "feature/x_y", "v0.8.0"):
