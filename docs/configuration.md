@@ -713,9 +713,11 @@ A runtime `seats` object permits only `reviewer`, `fixer`, `adjudicator`, `triag
 }
 ```
 
-This is a fragment to merge with the three required host-path keys (`source`, `venv`, `runtime`) and whichever runtimes the file records (`rust` is one of the required keys on macOS). `upstream` must be a full HTTPS endpoint ending in `/chat/completions`, without credentials, query, or fragment. `key_file` holds a non-empty single-line static key, is a regular non-symlink file owned by the current user, and has no group/other permissions. These model-key checks differ from GitHub token references, which can follow symlinks.
+This is a fragment to merge with the three required host-path keys (`source`, `venv`, `runtime`) and whichever runtimes the file records (`rust` is one of the required keys on macOS). `upstream` must be a full HTTPS endpoint ending in `/chat/completions`, without credentials, query, or fragment; a port, when given, is from 1 to 65535. `model` must not be only whitespace. `key_file` holds a non-empty single-line static key, is a regular non-symlink file owned by the current user, and has no group/other permissions. These model-key checks differ from GitHub token references, which can follow symlinks.
 
 Overrides always use `chat_completions` with a static key; OAuth seats come from profiles. A legacy top-level trio must supply all three keys or none. `setup` preserves overrides; it does not silently migrate or remove a legacy shared-model fallback.
+
+A turn whose override breaks the `model` or `upstream` rule is held, and `doctor`'s `model:<seat>` fails with the same reason without opening `key_file`. The legacy trio is judged the same way when a seat would fall back to it. `selftest` also checks the key file.
 
 ### Interpreter dependencies and preflight limits
 

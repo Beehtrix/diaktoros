@@ -296,26 +296,26 @@ def _interpreter_outside(link: Path, runtime: Path) -> str:
 
 
 def _check_override(report: Report, step: str, prefix: str, block: dict) -> bool:
-    """An explicit model override's upstream and key file; True when both are usable."""
+    """An explicit model override's model, upstream and key file; True when all are usable.
+
+    The model and upstream rules are the turn's own (``seat_model.check_override``), applied one
+    at a time so each has its row.
+    """
     from . import seat_model
-    from .inference_proxy import UPSTREAM_SUFFIX, _NoRedirectConnection
+    from .inference_proxy import UPSTREAM_SUFFIX
     ok = True
-    upstream = block["upstream"]
-    parts = urlsplit(upstream)
+    where = prefix.rstrip(":.")
     try:
-        _NoRedirectConnection(upstream)
-        shape_ok = True
-    except ValueError:
-        shape_ok = False
-    if parts.scheme != "https":
+        seat_model.check_model(block["model"], where)
+    except seat_model.SeatModelError as exc:
         ok = False
-        report.add(step, prefix + "upstream", FAIL, f"upstream scheme is {parts.scheme or '(none)'!r}",
-                   "use an https:// URL: the production worker refuses plain HTTP inference")
-    elif not shape_ok:
+        report.add(step, prefix + "model", FAIL, str(exc), "set model to the provider's model id")
+    try:
+        parts = urlsplit(seat_model.check_upstream(block["upstream"], where))
+    except seat_model.SeatModelError as exc:
         ok = False
-        report.add(step, prefix + "upstream", FAIL,
-                   f"upstream must be https://host[:port]/…{UPSTREAM_SUFFIX} with no credentials, "
-                   "query or fragment", f"set upstream to the provider's full …{UPSTREAM_SUFFIX} URL")
+        report.add(step, prefix + "upstream", FAIL, str(exc),
+                   f"set upstream to the provider's full https://…{UPSTREAM_SUFFIX} URL")
     else:
         report.add(step, prefix + "upstream", PASS,
                    f"https://{parts.hostname}{parts.path} (model {block['model']})")

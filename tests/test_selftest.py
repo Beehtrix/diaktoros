@@ -266,6 +266,24 @@ class ChecklistTests(SelftestBase):
         rc, text = self.run_selftest(model=False)
         self.assertIn("unexpected extra", text)
 
+    def test_an_override_the_turn_would_refuse_fails_its_own_row(self):
+        """#3669: a bad port and a blank model passed; an open bracket crashed the selftest."""
+        for row, change in (("upstream", {"upstream": "https://models.example:abc/v1/chat/completions"}),
+                            ("upstream", {"upstream": "https://models.example:70000/v1/chat/completions"}),
+                            ("upstream", {"upstream": "https://models.example:0/v1/chat/completions"}),
+                            ("upstream", {"upstream": "https://[::1/v1/chat/completions"}),
+                            ("model", {"model": "  "})):
+            block = {key: self.fx.settings[key] for key in ("model", "upstream", "key_file")}
+            for prefix, changes in (("runtime:", change),
+                                    ("runtime:seats.reviewer.",
+                                     {"seats": {"reviewer": {**block, **change}}})):
+                with self.subTest(prefix=prefix, **change):
+                    self.fx.write_runtime(**changes)
+                    rc, text = self.run_selftest(model=False)
+                    self.assertEqual(rc, 1)
+                    self.assertIn(f"❌ {prefix}{row} ", text)
+                    self.assertIn(f"✅ {prefix}key_file ", text)
+
     def test_key_file_readable_by_others_fails(self):
         pathlib.Path(self.fx.settings["key_file"]).chmod(0o640)
         rc, text = self.run_selftest()

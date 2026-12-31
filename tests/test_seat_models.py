@@ -268,6 +268,18 @@ HAS_RUAMEL = _have("ruamel.yaml")
 HAS_READER = HAS_RUAMEL or _have("yaml")
 
 
+# Runtime overrides no turn can use (#3669): (name, what is wrong in the block, the reason given).
+BAD_OVERRIDES = (
+    ("plain http", {"upstream": "http://o.test/v1/chat/completions"}, "must use HTTPS, got 'http'"),
+    ("wrong suffix", {"upstream": "https://o.test/v1/completions"}, "upstream must be https://"),
+    ("port not a number", {"upstream": "https://o.test:abc/v1/chat/completions"}, "a port from 1"),
+    ("port too high", {"upstream": "https://o.test:70000/v1/chat/completions"}, "a port from 1"),
+    ("port zero", {"upstream": "https://o.test:0/v1/chat/completions"}, "a port from 1"),
+    ("open bracket", {"upstream": "https://[::1/v1/chat/completions"}, "a valid host"),
+    ("blank model", {"model": "  "}, "model is blank"),
+)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -318,6 +330,11 @@ class Base(unittest.TestCase):
         path.write_text(value + "\n")
         path.chmod(0o600)
         return str(path)
+
+    def override(self, **change) -> dict:
+        """A usable runtime override (a seat's block, or the legacy trio), with ``change``."""
+        return {"model": "o-model", "upstream": "https://o.test/v1/chat/completions",
+                "key_file": self.key_file("o.key", "OVERRIDE-KEY-4444"), **change}
 
 
 class ProfileResolution(Base):
@@ -745,6 +762,77 @@ class Worker(Base):
         seen, row, _ = self.run_seat("reviewer", settings, loop)
         self.assertEqual(row, ("succeeded", None))
         self.assertEqual((seen["model"], seen["key"]), ("legacy-model", "LEGACY-KEY-5555"))
+
+    def test_a_bad_runtime_override_is_held_with_its_reason(self):
+        """#3669: the worker holds the run as an unresolved seat, before any GitHub read; a port
+        used to fail only when the proxy connected, an open bracket as a raw ValueError."""
+        for name, change, reason in BAD_OVERRIDES:
+            with self.subTest(name):
+                settings = {**self.settings, "seats": {"reviewer": self.override(**change)}}
+                seen, row, called_github = self.run_seat("reviewer", settings)
+                self.assertEqual((seen, called_github, row[0]), ({}, False, "failed"))
+                self.assertRegex(row[1], "^seat model unresolved: runtime seats.reviewer: .*" + reason)
+
+
+class OverrideAgreement(Base):
+    """#3669: doctor and the turn judge a runtime override by the same rule."""
+
+    def doctor_check(self, settings: dict, loop: dict | None = None):
+        """Doctor's ``model:reviewer`` for ``settings``; reading any key file is an error."""
+        path = self.home / "diaktoros-runtime.json"
+        path.write_text(json.dumps(settings))
+        path.chmod(0o600)
+        with mock.patch.object(seat_model, "_read_key_file",
+                               side_effect=AssertionError("read the key")):
+            checks = {c.name: c for c in seat_checks.check_seat_models(loop or self.loop)}
+        return checks["model:reviewer"]
+
+    def test_doctor_fails_a_bad_seat_override_as_the_turn_does(self):
+        for name, change, reason in BAD_OVERRIDES:
+            with self.subTest(name):
+                settings = {**self.settings, "seats": {"reviewer": self.override(**change)}}
+                with self.assertRaisesRegex(seat_model.SeatModelError, reason) as caught:
+                    seat_model.resolve_seat(self.loop, "reviewer", settings)
+                check = self.doctor_check(settings)
+                self.assertEqual(check.status, doctor.ABSENT)
+                self.assertIn(str(caught.exception), check.detail)
+                self.assertIn("will be held", check.detail)
+                self.assertIn("seats.reviewer", check.fix)
+
+    def test_doctor_fails_a_bad_legacy_fallback_as_the_turn_does(self):
+        ghost = {**self.loop, "seats": {**self.loop["seats"], "reviewer": {"profile": "ghost"}}}
+        for name, change, reason in BAD_OVERRIDES:
+            with self.subTest(name):
+                settings = {**self.settings, **self.override(**change)}
+                with self.assertRaisesRegex(seat_model.SeatModelError, reason) as caught:
+                    seat_model.resolve_seat(ghost, "reviewer", settings)
+                check = self.doctor_check(settings, ghost)
+                self.assertEqual(check.status, doctor.ABSENT)
+                self.assertIn(str(caught.exception), check.detail)
+                self.assertIn("will be held", check.detail)
+                # A seat whose profile resolves never uses the trio, so it is not failed for it.
+                self.assertEqual(self.doctor_check(settings).status, doctor.VERIFIED)
+
+    def test_custom_paths_ports_and_ipv6_stay_valid(self):
+        for upstream in ("https://o.test/chat/completions",
+                         "https://o.test/custom/path/v2/chat/completions",
+                         "https://o.test:8443/v1/chat/completions",
+                         "https://o.test:65535/v1/chat/completions",
+                         "https://o.test:/v1/chat/completions",
+                         "https://[::1]/v1/chat/completions",
+                         "https://[2001:db8::1]:8443/v1/chat/completions"):
+            with self.subTest(upstream):
+                settings = {**self.settings, "seats": {"reviewer": self.override(upstream=upstream)}}
+                self.assertEqual(self.doctor_check(settings).status, doctor.VERIFIED)
+                self.assertEqual(seat_model.resolve_seat(self.loop, "reviewer", settings).upstream,
+                                 upstream)
+
+    def test_a_refused_upstream_never_repeats_its_credentials(self):
+        settings = {**self.settings, "seats": {"reviewer": self.override(
+            upstream="https://user:hunter2@o.test:abc/v1/chat/completions")}}
+        check = self.doctor_check(settings)
+        self.assertEqual(check.status, doctor.ABSENT)
+        self.assertNotIn("hunter2", check.detail + check.fix)
 
 
 class DoctorAndModels(Base):

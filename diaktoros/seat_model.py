@@ -523,14 +523,34 @@ def seat_override(settings: dict, seat: str) -> dict | None:
 def check_upstream(upstream: str, where: str, api_mode: str = "chat_completions") -> str:
     from .inference_proxy import _NoRedirectConnection, contract_for
     suffix = contract_for(api_mode).upstream_suffix
-    if urlsplit(upstream).scheme != "https":
-        raise SeatModelError(f"{where}: inference must use HTTPS, got {upstream.split(':', 1)[0]!r}")
     try:
-        _NoRedirectConnection(upstream, suffix)
-    except ValueError:
-        raise SeatModelError(f"{where}: upstream must be https://host[:port]/…{suffix} "
-                             "with no credentials, query or fragment") from None
+        scheme = urlsplit(upstream).scheme
+        if scheme == "https":
+            _NoRedirectConnection(upstream, suffix)
+    except ValueError:      # its text can quote the URL, credentials included: never repeated
+        raise SeatModelError(f"{where}: upstream must be https://host[:port]/…{suffix} with a "
+                             "valid host, a port from 1 to 65535 if any, and no credentials, "
+                             "query or fragment") from None
+    if scheme != "https":
+        raise SeatModelError(f"{where}: inference must use HTTPS, got {scheme or '(none)'!r}")
     return upstream
+
+
+def check_model(model: str, where: str) -> str:
+    """An override's model name, refused when it is only whitespace."""
+    if not model.strip():
+        raise SeatModelError(f"{where}: model is blank")
+    return model
+
+
+def check_override(block: dict, where: str) -> None:
+    """Refuse a runtime override (a seat's, or the legacy trio) no turn could use.
+
+    Everything but the key file, which is never opened here: the turn applies this before it
+    reads the key, and doctor's description applies it alone (#3669).
+    """
+    check_model(block["model"], where)
+    check_upstream(block["upstream"], where)
 
 
 def upstream_for(base_url: str, where: str, api_mode: str = "chat_completions") -> str:
@@ -581,10 +601,17 @@ def _read_key_file(raw: str, where: str) -> str:
     return key
 
 
+LEGACY_WHERE = "runtime model/upstream/key_file"
+
+
+def _override_where(seat: str) -> str:
+    return f"runtime seats.{seat}"
+
+
 def _from_override(block: dict, seat: str, profile: str, origin: str, where: str,
                    warning: str = "") -> SeatInference:
-    upstream = check_upstream(block["upstream"], where)
-    return SeatInference(seat, profile, origin, "runtime", block["model"], upstream,
+    check_override(block, where)
+    return SeatInference(seat, profile, origin, "runtime", block["model"], block["upstream"],
                          _read_key_file(block["key_file"], where), warning)
 
 
@@ -924,7 +951,7 @@ def resolve_seat(loop: dict, seat: str, settings: dict, *, resolver=None) -> Sea
     profile = config.seat_profile(loop, seat)
     override = seat_override(settings, seat)
     if override is not None:
-        return _from_override(override, seat, profile, "override", f"runtime seats.{seat}")
+        return _from_override(override, seat, profile, "override", _override_where(seat))
     try:
         return resolver(profile, seat, settings)
     except ProviderSettingsError:
@@ -933,7 +960,7 @@ def resolve_seat(loop: dict, seat: str, settings: dict, *, resolver=None) -> Sea
         legacy = legacy_override(settings)
         if legacy is None:
             raise
-        return _from_override(legacy, seat, profile, "legacy", "runtime model/upstream/key_file",
+        return _from_override(legacy, seat, profile, "legacy", LEGACY_WHERE,
                               warning=f"{exc}; using the legacy runtime model instead")
 
 
@@ -953,6 +980,42 @@ def describe_seat(loop: dict, seat: str, settings: dict | None) -> tuple[str, st
     return describe_seat_wire(loop, seat, settings)[:3]
 
 
+def _describe_override(override: dict, seat: str,
+                       profile: str) -> tuple[str, str, str, dict | None]:
+    """``describe_seat_wire`` for a seat with a runtime override: ``fail`` when the turn would
+    refuse it. The key file is not opened."""
+    try:
+        check_override(override, _override_where(seat))
+    except SeatModelError as exc:
+        return ("fail", f"{exc}; the {seat} turn will be held",
+                f"correct seats.{seat} in {config.host_path('runtime')}, or remove it to use the "
+                "seat's profile", None)
+    return ("ok", f"runtime override seats.{seat}: {override['model']} via "
+                  f"{urlsplit(override['upstream']).hostname} [chat_completions, API key] "
+                  f"(profile {profile or '-'} unused)", "",
+            {"provider": "override", "api_mode": "chat_completions",
+             "base_url": override["upstream"]})
+
+
+def _describe_fallback(legacy: dict | None, seat: str, reason: str,
+                       fix: str) -> tuple[str, str, str, dict | None]:
+    """``describe_seat_wire`` for a seat whose profile cannot resolve (``reason``): the legacy
+    runtime model when there is one the turn can use, else ``fail``."""
+    if legacy is None:
+        return ("fail", f"{reason}; the {seat} turn will be held", fix, None)
+    try:
+        check_override(legacy, LEGACY_WHERE)
+    except SeatModelError as exc:
+        return ("fail", f"{reason}; the LEGACY fallback cannot be used either ({exc}); the {seat} "
+                        "turn will be held",
+                f"{fix}; or correct the top-level model/upstream in {config.host_path('runtime')}",
+                None)
+    return ("warn", f"{reason}; falls back to the LEGACY runtime model {legacy['model']} "
+                    "(every such seat shares it)", fix,
+            {"provider": "legacy", "api_mode": "chat_completions",
+             "base_url": legacy["upstream"]})
+
+
 def describe_seat_wire(loop: dict, seat: str,
                        settings: dict | None) -> tuple[str, str, str, dict | None]:
     """``describe_seat`` plus the wire the seat is expected to use — ``{"provider", "api_mode",
@@ -962,11 +1025,7 @@ def describe_seat_wire(loop: dict, seat: str,
     profile = config.seat_profile(loop, seat)
     override = seat_override(settings or {}, seat)
     if override is not None:
-        return ("ok", f"runtime override seats.{seat}: {override['model']} via "
-                      f"{urlsplit(override['upstream']).hostname} [chat_completions, API key] "
-                      f"(profile {profile or '-'} unused)", "",
-                {"provider": "override", "api_mode": "chat_completions",
-                 "base_url": override["upstream"]})
+        return _describe_override(override, seat, profile)
     legacy = legacy_override(settings or {})
     problem = profile_problem(profile, seat)
     reason, fix = problem, ""
@@ -1065,9 +1124,4 @@ def describe_seat_wire(loop: dict, seat: str,
                     "", wire)
     fix = fix or (f"set a supported provider in profile {profile or '<name>'} (see "
                   f"`docs/configuration.md`), or add seats.{seat} to the runtime file")
-    if legacy is not None:
-        return ("warn", f"{reason}; falls back to the LEGACY runtime model {legacy['model']} "
-                        "(every such seat shares it)", fix,
-                {"provider": "legacy", "api_mode": "chat_completions",
-                 "base_url": str(legacy.get("upstream") or "")})
-    return ("fail", f"{reason}; the {seat} turn will be held", fix, None)
+    return _describe_fallback(legacy, seat, reason, fix)
