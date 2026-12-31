@@ -11,6 +11,7 @@ from __future__ import annotations
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import errno
 import os
+import shutil
 import sys
 import tarfile
 import unittest
@@ -45,10 +46,12 @@ class Unreadable(tb.Base):
         self.out = self.root / "b.tar.gz"
 
     def scandir_failing(self, at: Path, error: OSError):
-        real = os.scandir
+        """Listing directory ``at`` fails with ``error``. The walk lists an open handle, so the
+        directory is known by what the handle is, not by a name."""
+        real, where = os.scandir, os.stat(at)
 
         def scandir(path="."):
-            if isinstance(path, (str, os.PathLike)) and Path(os.fspath(path)) == at:
+            if isinstance(path, int) and os.path.samestat(os.fstat(path), where):
                 raise error
             return real(path)
         return mock.patch.object(os, "scandir", side_effect=scandir)
@@ -68,12 +71,31 @@ class Unreadable(tb.Base):
         self.assertTrue(all(path.exists() for path in kept), "a backup that failed pruned nothing")
 
     def test_a_directory_cleaned_up_meanwhile_is_passed_over(self):
-        gone = FileNotFoundError(errno.ENOENT, "No such file or directory", str(self.inner))
-        with self.scandir_failing(self.inner, gone):
+        real = os.open
+
+        def opening(path, flags, mode=0o777, *, dir_fd=None):
+            if path == self.inner.name and dir_fd is not None and self.inner.exists():
+                shutil.rmtree(self.inner)           # examined a moment ago; gone as it is entered
+            return real(path, flags, mode, dir_fd=dir_fd)
+        with mock.patch.object(os, "open", side_effect=opening):
             backup.create(self.out)
+        self.assertFalse(self.inner.exists())
         archived = {entry["path"] for entry in backup.read_manifest(self.out)["files"]}
         self.assertIn(str(self.state / "queue.json"), archived)
         self.assertNotIn(str(self.inner / "detail.json"), archived)
+
+    def test_a_file_removed_as_the_walk_reaches_it_is_passed_over(self):
+        target, real = self.inner / "detail.json", os.lstat
+
+        def lstat(path, *, dir_fd=None):
+            if path == target.name and dir_fd is not None:
+                target.unlink(missing_ok=True)      # listed a moment ago; gone as it is examined
+            return real(path, dir_fd=dir_fd)
+        with mock.patch.object(os, "lstat", side_effect=lstat):
+            backup.create(self.out)
+        archived = {entry["path"] for entry in backup.read_manifest(self.out)["files"]}
+        self.assertIn(str(self.state / "queue.json"), archived)
+        self.assertNotIn(str(target), archived)
 
     def test_a_file_that_cannot_be_examined_fails_and_one_that_is_gone_does_not(self):
         target, real = self.inner / "detail.json", Path.lstat
@@ -121,25 +143,89 @@ class Unreadable(tb.Base):
             def close(self):
                 self.listing.close()
 
+        wrapped = []
+
         def scandir(path="."):
-            under = isinstance(path, (str, os.PathLike)) and self.state in (Path(path), *Path(path).parents)
-            return Listing(path) if under else real(path)
+            if not isinstance(path, int):
+                return real(path)
+            wrapped.append(path)
+            return Listing(path)
         with mock.patch.object(os, "scandir", side_effect=scandir):
             found = backup._regular_files(self.state)
         self.assertIn(self.inner / "detail.json", found)
+        self.assertGreaterEqual(len(wrapped), 3, "the state directory, artifacts and 7")
 
     def test_a_directory_that_cannot_be_examined_fails_the_backup(self):
-        real = Path.lstat
+        real = os.lstat
 
-        def lstat(path):
-            if path == self.inner:
+        def lstat(path, *, dir_fd=None):
+            if path == self.inner.name and dir_fd is not None:
                 raise OSError(errno.EIO, "Input/output error")
-            return real(path)
-        with mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
+            return real(path, dir_fd=dir_fd)
+        with mock.patch.object(os, "lstat", side_effect=lstat), \
              self.assertRaises(backup.BackupError) as raised:
             backup.create(self.out)
         self.assertEqual(str(raised.exception), f"cannot read {self.inner}: Input/output error")
         self.assertFalse(self.out.exists())
+
+    def swapped_for_a_symlink(self, when: str):
+        """The backup's error when ``artifacts`` is replaced by a symlink to a directory outside
+        the state that holds a file of the same name, at the moment ``when``."""
+        artifacts, outside = self.state / "artifacts", self.root / "outside"
+        (outside / "7").mkdir(parents=True)
+        (outside / "7" / "detail.json").write_text("SECRET")
+        done = []
+
+        def swap():
+            if not done:
+                done.append(artifacts.rename(self.root / "moved-away"))
+                artifacts.symlink_to(outside, target_is_directory=True)
+        real_open, real_add = os.open, backup_walk.add
+
+        def opening(path, flags, mode=0o777, *, dir_fd=None):
+            if when == "as the walk enters it" and path == "artifacts" and dir_fd is not None:
+                swap()
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+
+        def add(tar, source, member):
+            if when == "between the listing and the read" and "detail.json" in str(source):
+                swap()
+            return real_add(tar, source, member)
+        with mock.patch.object(os, "open", side_effect=opening), \
+             mock.patch.object(backup_walk, "add", add), \
+             self.assertRaises(backup.BackupError) as raised:
+            backup.create(self.out)
+        self.assertTrue(done, "the swap happened")
+        self.assertFalse(self.out.exists(), "no archive holds the other directory's file")
+        return str(raised.exception)
+
+    def test_a_directory_replaced_by_a_symlink_is_never_entered(self):
+        """Review of #3931, F4: the directory was examined and then listed by name, and a file
+        was opened by its full name, so a symlink put in place of a directory was followed."""
+        self.assertIn(str(self.state / "artifacts"),
+                      self.swapped_for_a_symlink("as the walk enters it"))
+
+    def test_a_file_is_read_below_the_directory_that_was_walked(self):
+        self.assertIn(str(self.inner / "detail.json"),
+                      self.swapped_for_a_symlink("between the listing and the read"))
+
+    def test_a_host_file_that_cannot_be_examined_fails_the_backup_and_prunes_nothing(self):
+        """Review of #3931, F5: the host files were asked ``is_file()``, which answers no for
+        a file it could not examine."""
+        notice = config.host_path("host_notice")
+        notice.write_text("{}")
+        kept = [backup.create(keep=0) for _ in range(2)]
+        real = Path.lstat
+
+        def lstat(path):
+            if path == notice:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path)
+        with mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
+             self.assertRaises(backup.BackupError) as raised:
+            backup.create(keep=1)
+        self.assertEqual(str(raised.exception), f"cannot read {notice}: Input/output error")
+        self.assertTrue(all(path.exists() for path in kept))
 
     @unittest.skipIf(os.geteuid() == 0, "root reads a directory whatever its mode")
     def test_a_directory_without_permission_fails_the_backup(self):

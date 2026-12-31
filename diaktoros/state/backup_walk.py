@@ -32,43 +32,82 @@ def kind(path: pathlib.Path, error) -> int | None:
         raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
 
 
+_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# Every directory ``entries`` has walked, as it was spelled. A file under one is opened by ``add``
+# through it, a component at a time: what was listed below a root is read below that root.
+_roots: set[pathlib.Path] = set()
+
+
 def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
     """Every entry under directory ``root`` that is not a directory, sorted. A directory that
     cannot be listed, or an entry that cannot be examined, raises ``error``; one gone by its turn
     was cleaned up, and is passed over. A symlinked directory is not entered.
 
-    Each entry is told from a directory by its own ``lstat`` (``kind``). ``os.walk`` asks
-    ``DirEntry.is_dir()`` and takes an error there for "a file", so a directory it could not
-    examine lost its whole subtree without a word."""
+    The walk holds each directory open and examines, lists and enters its entries through that
+    handle, never following a symlink: a directory replaced by a symlink after it was examined is
+    an error, not a way into another tree. Each entry is told from a directory by its own
+    ``lstat``; ``os.walk`` asks ``DirEntry.is_dir()`` and takes an error there for "a file"."""
     found: list[pathlib.Path] = []
 
-    def walk(folder: pathlib.Path) -> None:
+    def enter(name, folder: pathlib.Path, parent: int | None) -> None:
         try:
-            with os.scandir(folder) as listing:
-                names = [entry.name for entry in listing]
+            handle = os.open(name, _DIR, dir_fd=parent)
         except FileNotFoundError:
             return
         except OSError as exc:
             raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
-        for name in names:
-            mode = kind(folder / name, error)
-            if mode is not None and stat.S_ISDIR(mode):
-                walk(folder / name)
-            elif mode is not None:
-                found.append(folder / name)
-    walk(root)
+        try:
+            try:
+                with os.scandir(handle) as listing:
+                    names = [entry.name for entry in listing]
+            except OSError as exc:
+                raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
+            for name in names:
+                try:
+                    mode = os.lstat(name, dir_fd=handle).st_mode
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise error(f"cannot read {folder / name}: {exc.strerror or exc}") from exc
+                if stat.S_ISDIR(mode):
+                    enter(name, folder / name, handle)
+                else:
+                    found.append(folder / name)
+        finally:
+            os.close(handle)
+    _roots.add(root)
+    enter(root, root, None)
     return sorted(found)
+
+
+def _open(source: pathlib.Path) -> int:
+    """A read-only descriptor on file ``source``, no symlink followed below the walked root it
+    is under (``_roots``; the deepest one), nor at the file itself."""
+    under = [root for root in _roots if root in source.parents]
+    if not under:
+        return os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    root = max(under, key=lambda found: len(found.parts))
+    *folders, name = source.relative_to(root).parts
+    handle = os.open(root, _DIR)
+    try:
+        for folder in folders:
+            deeper = os.open(folder, _DIR, dir_fd=handle)
+            os.close(handle)
+            handle = deeper
+        return os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=handle)
+    finally:
+        os.close(handle)
 
 
 def add(tar: tarfile.TarFile, source, member: str) -> None:
     """Add regular file ``source`` to ``tar`` as ``member``, with its bytes.
 
-    The file is opened once, without following a symlink, and the member's size and bytes are that
-    open file's: a name replaced between the listing and the read is never followed to another
-    file (a symlink there is an ``OSError``). ``tarfile`` stores a second name of a file it has
-    already taken as a link to the first; verify and restore take regular members only, so each
-    name is stored whole (#3539)."""
-    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+    The file is opened once (``_open``), and the member's size and bytes are that open file's: a
+    name or a directory above it replaced between the listing and the read is never followed to
+    another file (a symlink there is an ``OSError``). ``tarfile`` stores a second name of a file
+    it has already taken as a link to the first; verify and restore take regular members only,
+    so each name is stored whole (#3539)."""
+    with os.fdopen(_open(pathlib.Path(source)), "rb") as handle:
         info = tar.gettarinfo(arcname=member, fileobj=handle)
         if info.islnk():
             info.type, info.linkname = tarfile.REGTYPE, ""

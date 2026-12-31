@@ -379,7 +379,7 @@ def _listed_files(loops: list[dict], lock: bool = True) -> tuple[
     files += _loop_files(lock)
     for key in backup_walk.HOST_FILES:
         path = config.host_path(key)
-        if path.is_file() and not path.is_symlink():
+        if stat.S_ISREG(backup_walk.kind(path, BackupError) or 0):
             files.append((path, path, "file"))
     skipped: list[str] = []
     for key in backup_walk.HOST_DIRS:
