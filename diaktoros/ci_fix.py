@@ -359,7 +359,8 @@ def fix_history(loop: dict, number: int, db=None) -> str:
     if not isinstance(commits, list):
         return head + "(the CI-fix commits could not be read: check the test changes in the diff)"
     out, room = [], PATCHES_MAX
-    for fixed in pushed[-HISTORY_MAX:]:
+    # Spend the patch budget newest-first so the latest unreviewed fix always fits.
+    for fixed in reversed(pushed[-HISTORY_MAX:]):
         made = [c for c in commits if isinstance(c, dict)
                 and fixed in [p.get("sha") for p in c.get("parents") or [] if isinstance(p, dict)]]
         if not made:
@@ -373,6 +374,7 @@ def fix_history(loop: dict, number: int, db=None) -> str:
         shown, room = _patches(tests, room)
         out.append(f"- `{sha[:7]}` (CI fix of `{fixed[:7]}`): "
                    + (f"test files changed:\n{shown}" if tests else "no test files changed"))
+    out.reverse()
     return head + "\n".join(out)
 
 
