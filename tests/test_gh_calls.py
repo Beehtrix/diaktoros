@@ -450,6 +450,99 @@ class Counted(unittest.TestCase):
                 data = json.loads(raw)
                 self.assertEqual((data["since"], data["logins"]["reader"]["spent"]), (first, 5))
 
+    def limits(self, **files):
+        """Write one count file per name: its ``limits`` record for ``reader``, 5 calls each."""
+        gh_calls.directory().mkdir(parents=True, exist_ok=True)
+        for old in gh_calls.directory().glob("*.json"):
+            old.unlink()
+        hour = int(time.time() // 3600 * 3600)
+        for name, seen in files.items():
+            (gh_calls.directory() / f"{name}.json").write_text(json.dumps({
+                "counts": [[hour, "reader", "GET", "/repos/R/pulls/N", "spent", 5]],
+                "limits": {"reader": seen}}))
+
+    def spent(self, **changed):
+        """A record of a spent limit, as ``record`` writes one: header strings, a float ``at``."""
+        return {"limit": "5000", "remaining": "0", "used": "5000", "reset": str(self.reset),
+                "resource": "core", "at": time.time() - 60, **changed}
+
+    def calls_text(self):
+        rc, text = t.run_cli(t.parser_for({}).parse_args(["calls"]))
+        self.assertEqual(rc, 0, text)
+        return text
+
+    BAD_TIMES = ("bad", None, True, [1], "", "nan", "inf", "1_0", float("nan"), float("inf"), -5,
+                 10 ** 400, "9" * 400, 1e100, "1e100")
+
+    def test_a_record_with_an_invalid_time_never_hides_a_valid_sibling(self):
+        # #3221: one bad `at` raised out of the summary, whichever file came first.
+        for bad in self.BAD_TIMES:
+            invalid, valid = self.spent(at=bad, used="1", remaining="4999"), self.spent()
+            for order, files in (("first", {"a": invalid, "b": valid}),
+                                 ("last", {"a": valid, "b": invalid})):
+                with self.subTest(at=str(bad)[:20], invalid=order):
+                    self.limits(**files)
+                    reader = gh_calls.summary(0)["reader"]
+                    self.assertEqual((reader["spent"], reader["limit"]["used"]), (10, "5000"))
+                    self.assertEqual(gh_calls.limited_until("reader", 0), float(self.reset))
+                    self.assertIn("5000 of 5000 used (core)", self.calls_text())
+
+    def test_a_sole_invalid_record_leaves_the_counts_and_no_wait(self):
+        for bad in self.BAD_TIMES:
+            with self.subTest(at=str(bad)[:20]):
+                self.limits(a=self.spent(at=bad))
+                reader = gh_calls.summary(0)["reader"]
+                self.assertEqual((reader["spent"], reader["limit"]), (5, None))
+                self.assertIsNone(gh_calls.limited_until("reader", 0))
+                text = self.calls_text()
+                self.assertIn("reader: 5 spent", text)
+                self.assertNotIn("GitHub at", text)
+
+    def test_an_invalid_or_missing_reset_is_unknown_and_never_waited_for(self):
+        missing = self.spent()
+        del missing["reset"]
+        for bad in (missing, *(self.spent(reset=value) for value in self.BAD_TIMES)):
+            with self.subTest(reset=str(bad.get("reset", "missing"))[:20]):
+                self.limits(a=bad)
+                limit = gh_calls.summary(0)["reader"]["limit"]
+                self.assertEqual((limit["used"], limit["reset"]), ("5000", None))
+                self.assertIsNone(gh_calls.limited_until("reader", 0))
+                self.assertIn("resets at an unknown time", self.calls_text())
+                # An older sibling that does say when the limit resets is still heard...
+                older = self.spent(at=time.time() - 120)
+                self.limits(a=older, b=bad)
+                self.assertEqual(gh_calls.limited_until("reader", 0), float(self.reset))
+                # ...but not over a newer answer with calls left.
+                self.limits(a=older, b={**bad, "remaining": "9"})
+                self.assertIsNone(gh_calls.limited_until("reader", 0))
+
+    def test_valid_resets_are_read_as_header_strings_or_numbers(self):
+        for good in (str(self.reset), f"{self.reset}.0", self.reset, float(self.reset)):
+            with self.subTest(reset=good):
+                self.limits(a=self.spent(reset=good))
+                self.assertEqual(gh_calls.summary(0)["reader"]["limit"]["reset"], self.reset)
+                self.assertEqual(gh_calls.limited_until("reader", 0), float(self.reset))
+                self.assertIn(time.strftime("resets %H:%M", time.localtime(self.reset)),
+                              self.calls_text())
+
+    def test_a_file_that_disappears_during_the_scan_loses_only_itself(self):
+        # #3221: one failed stat dropped every sibling's record.
+        for gone in ("a", "b", "c"):
+            with self.subTest(gone=gone):
+                self.limits(a=self.spent(), b=self.spent(), c=self.spent())
+                listed = sorted(gh_calls.directory().glob("*.json"))
+                (gh_calls.directory() / f"{gone}.json").unlink()
+                with mock.patch.object(Path, "glob", lambda _self, _pattern: iter(listed)):
+                    self.assertEqual(gh_calls.limited_until("reader", 0), float(self.reset))
+                    self.assertEqual(gh_calls.summary(0)["reader"]["spent"], 10)
+
+    def test_an_infinite_count_row_is_skipped_by_itself(self):
+        self.limits(a=self.spent())
+        (gh_calls.directory() / "b.json").write_text(json.dumps({"counts": [
+            [float("inf"), "reader", "GET", "/repos/R/pulls/N", "spent", 5],
+            [int(time.time()), "reader", "GET", "/repos/R/pulls/N", "spent", 2]]}))
+        self.assertEqual(gh_calls.summary(0)["reader"]["spent"], 7)
+
 
 class Shape(unittest.TestCase):
     def test_what_varies_is_taken_out(self):
