@@ -94,7 +94,8 @@ FAKE_HERMES = {
         class _P:
             def __init__(self, auth_type):
                 self.auth_type = auth_type
-        PROVIDER_REGISTRY = {"deepseek": _P("api_key"), "someoauth": _P("oauth_device_code")}
+        PROVIDER_REGISTRY = {"deepseek": _P("api_key"), "someoauth": _P("oauth_device_code"),
+                             "nous": _P("oauth_device_code")}
     """,
     "hermes_cli/runtime_provider.py": """
         import os
@@ -131,6 +132,7 @@ FAKE_HERMES = {
     # the pinned Hermes's own. HermesAgreement checks doctor against the real ones.
     "hermes_cli/runtime_provider_custom.py": """
         from hermes_cli.config import load_config
+        _DIRECT_API_BASE_URLS = {"openai": "https://api.openai.com/v1"}
         def get_secret_str(name, default=""):
             raise AssertionError("doctor's describe step must never read a secret")
         def _get_named_custom_provider(requested):
@@ -877,6 +879,62 @@ class ProfileEndpointAgreement(Base):
                 self.assertEqual(check.status, doctor.UNKNOWN)
                 self.assertIn("LEGACY runtime model fallback-model", check.detail)
                 self.assertRegex(check.detail, reason)
+
+    # Names ``profile_endpoint`` reads that ``HERMES_WIRE_FUNCTIONS`` does not require: (what this
+    # Hermes lacks, the module, the line that removes it, the provider whose endpoint needs it).
+    DRIFTS = (("registry", "auth", "del PROVIDER_REGISTRY", "deepseek"),
+              ("registry row", "auth", "del PROVIDER_REGISTRY['deepseek']", "deepseek"),
+              ("row's auth type", "auth", "del PROVIDER_REGISTRY['deepseek'].auth_type", "deepseek"),
+              ("direct aliases", "runtime_provider_custom", "del _DIRECT_API_BASE_URLS", "deepseek"),
+              ("anthropic helper", "runtime_provider", "", "anthropic"),
+              ("codex helper", "runtime_provider", "", "openai-codex"))
+
+    def drifted(self):
+        """Each of ``DRIFTS`` in turn, as ``(case, provider)`` with the fake Hermes changed."""
+        for case, module, line, provider in self.DRIFTS:
+            path = pathlib.Path(self.settings["source"]) / "hermes_cli" / f"{module}.py"
+            whole = path.read_text()
+            path.write_text(f"{whole}\n{line}\n")
+            try:
+                yield case, provider
+            finally:
+                path.write_text(whole)
+
+    def endpoint_profile(self, provider: str, url: str, **extra) -> None:
+        write_profile(self.home, "rev", {"default": "profile-model", "provider": provider,
+                                         "base_url": url}, {"DEEPSEEK_API_KEY": KEYS["rev"]}, extra)
+
+    def test_a_bad_endpoint_hermes_cannot_place_is_unknown_never_verified(self):
+        """A Hermes lacking a name the endpoint question needs: the turn still refuses the URL (or
+        falls back), so doctor says it could not tell, and what happens if the URL is used."""
+        legacy = {**self.settings, **self.override(model="fallback-model")}
+        for case, provider in self.drifted():
+            self.endpoint_profile(provider, "https://api.test:70000/v1")
+            for settings, outcome in ((self.settings, "the reviewer turn will be held"),
+                                      (legacy, "LEGACY runtime model fallback-model")):
+                with self.subTest(case, outcome=outcome):
+                    if provider == "deepseek" and settings is legacy:
+                        turn = seat_model.resolve_seat(self.loop, "reviewer", settings)
+                        self.assertEqual((turn.origin, turn.model), ("legacy", "fallback-model"))
+                    elif provider == "deepseek":
+                        with self.assertRaisesRegex(seat_model.SeatModelError, "a port from 1"):
+                            seat_model.resolve_seat(self.loop, "reviewer", settings)
+                    check = self.doctor_check(settings)
+                    self.assertEqual(check.status, doctor.UNKNOWN)
+                    self.assertIn("could not tell whether this Hermes sends the turn", check.detail)
+                    self.assertIn("a port from 1", check.detail)
+                    self.assertIn(outcome, check.detail)
+                    self.assertIn("selftest", check.fix)
+
+    def test_an_undecided_endpoint_does_not_soften_or_invent_a_problem(self):
+        """A usable URL is fine whether or not Hermes uses it, and a bad effort still holds."""
+        for case, provider in self.drifted():
+            with self.subTest(case):
+                self.endpoint_profile(provider, "https://api.test/v1")
+                self.assertEqual(self.doctor_check(self.settings).status, doctor.VERIFIED)
+                self.endpoint_profile(provider, "https://api.test:70000/v1",
+                                      agent={"reasoning_effort": "bogus"})
+                self.assertEqual(self.doctor_check(self.settings).status, doctor.ABSENT)
 
     def test_a_blank_profile_model_fails_as_the_turn_does(self):
         write_profile(self.home, "rev", {"default": "  ", "provider": "openrouter"},

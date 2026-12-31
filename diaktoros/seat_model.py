@@ -1036,8 +1036,9 @@ def _profile_wire(answer: dict, requested: str, model: str, configured: str, ent
 
 def _endpoint_problem(profile: str, wire: dict) -> str:
     """Why the turn would refuse the endpoint this profile sets (``upstream_for``, the turn's own
-    rule), or "". Judged only when Hermes said the turn uses that URL, and never for one holding a
-    ``${VAR}``, whose value is not read here."""
+    rule), or "". Judged when Hermes said the turn uses that URL, or could not say
+    (``endpoint_unknown``, which the caller weighs), and never for one holding a ``${VAR}``, whose
+    value is not read here."""
     url = str((wire["entry"] or {}).get("url") or (wire["hermes"] or {}).get("endpoint") or "")
     if not url or "${" in url:
         return ""
@@ -1046,6 +1047,45 @@ def _endpoint_problem(profile: str, wire: dict) -> str:
     except SeatModelError as exc:
         return str(exc)
     return ""
+
+
+def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
+                      legacy: dict | None) -> tuple[str, str, str, dict | None]:
+    """``describe_seat_wire`` for a seat whose profile names a provider and model the proxy can
+    carry: its endpoint, its reasoning effort, and whether Hermes itself was asked."""
+    config_file = config.profile_dir(profile) / "config.yaml"
+    hermes, entry, not_asked = wire["hermes"] or {}, wire["entry"], wire["not_asked"]
+    requested, mode = wire["provider"], wire["api_mode"]
+    refused = _endpoint_problem(profile, wire)
+    fix_url = f"correct the provider's base_url in {config_file}"
+    # Hermes lacks a name doctor needs to tell whether the turn uses model.base_url.
+    undecided = "" if entry else _redact(str(hermes.get("endpoint_unknown") or ""))
+    if refused and not undecided:
+        return _describe_fallback(legacy, seat, refused, fix_url)
+    label = "API key" if entry else expected_wire(requested, wire["configured"])[1]
+    shown = (entry or {}).get("url") or wire["base_url"]
+    detail = (f"profile {profile}: {requested} / {wire['model']}"
+              + (f" via {urlsplit(shown).hostname}" if shown else "")
+              + f" [{mode}, {label}]")
+    # The turn thinks at the profile's agent.reasoning_effort (the sandbox's config).
+    effort = str(answer.get("effort") or "")
+    if effort and effort not in REASONING_EFFORTS:
+        return ("fail", f"{detail}: agent.reasoning_effort {effort!r} is not one Hermes "
+                        f"accepts; the {seat} turn will be held",
+                f"set it to one of {', '.join(REASONING_EFFORTS)} in {config_file}", wire)
+    detail += f" · reasoning {effort or 'Hermes default (unset)'}"
+    if not_asked:
+        return ("warn", f"{detail} by doctor's own table, NOT by Hermes: {not_asked}",
+                "point source/venv in the runtime file at the Hermes install the turn runs "
+                "(then re-run doctor)", wire)
+    if refused:
+        outcome = _describe_fallback(legacy, seat, refused, "")[1]
+        return ("warn", f"{detail}: doctor could not tell whether this Hermes sends the turn to "
+                        f"model.base_url ({undecided}). If it does: {outcome}",
+                f"{fix_url}, or run `hermes dk selftest`, which resolves the seat", wire)
+    return ("ok", detail + " (the configured model, not necessarily the one a turn "
+                           "resolves; credential and resolved model checked by selftest)",
+            "", wire)
 
 
 def describe_seat_wire(loop: dict, seat: str,
@@ -1122,31 +1162,7 @@ def describe_seat_wire(loop: dict, seat: str,
             reason = f"profile {profile} has no model.default"
         else:
             wire = _profile_wire(answer, requested, model, configured, entry, hermes, not_asked)
-            refused = _endpoint_problem(profile, wire)
-            if refused:
-                return _describe_fallback(legacy, seat, refused, "correct the provider's base_url "
-                                          f"in {config.profile_dir(profile) / 'config.yaml'}")
-            mode = wire["api_mode"]
-            label = "API key" if entry else expected_wire(requested, configured)[1]
-            shown = (entry or {}).get("url") or wire["base_url"]
-            detail = (f"profile {profile}: {requested} / {model}"
-                      + (f" via {urlsplit(shown).hostname}" if shown else "")
-                      + f" [{mode}, {label}]")
-            # The turn thinks at the profile's agent.reasoning_effort (the sandbox's config).
-            effort = str(answer.get("effort") or "")
-            if effort and effort not in REASONING_EFFORTS:
-                return ("fail", f"{detail}: agent.reasoning_effort {effort!r} is not one Hermes "
-                                f"accepts; the {seat} turn will be held",
-                        f"set it to one of {', '.join(REASONING_EFFORTS)} in "
-                        f"{config.profile_dir(profile) / 'config.yaml'}", wire)
-            detail += f" · reasoning {effort or 'Hermes default (unset)'}"
-            if not_asked:
-                return ("warn", f"{detail} by doctor's own table, NOT by Hermes: {not_asked}",
-                        "point source/venv in the runtime file at the Hermes install the turn runs "
-                        "(then re-run doctor)", wire)
-            return ("ok", detail + " (the configured model, not necessarily the one a turn "
-                                   "resolves; credential and resolved model checked by selftest)",
-                    "", wire)
+            return _describe_profile(answer, wire, profile, seat, legacy)
     fix = fix or (f"set a supported provider in profile {profile or '<name>'} (see "
                   f"`docs/configuration.md`), or add seats.{seat} to the runtime file")
     return _describe_fallback(legacy, seat, reason, fix)

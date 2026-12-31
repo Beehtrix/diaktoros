@@ -719,7 +719,7 @@ Overrides always use `chat_completions` with a static key; OAuth seats come from
 
 A turn whose override breaks the `model` or `upstream` rule is held, and `doctor`'s `model:<seat>` fails with the same reason without opening `key_file`. The legacy trio is judged the same way when a seat would fall back to it. `selftest` also checks the key file.
 
-A profile's own endpoint follows the same HTTPS, host and port rules. When Hermes would send the turn to the profile's `model.base_url`, or to its named provider entry's URL, and the turn would refuse that URL, `model:<seat>` fails with the turn's reason, or warns that the seat falls back to the legacy trio when there is a usable one. A `model.base_url` that Hermes ignores for the provider is not judged. Doctor reads no credentials, so it cannot see an endpoint set by a `*_BASE_URL` variable in the profile's `.env`, stored with a pooled credential, or written as `${VAR}`; `selftest` resolves those.
+A profile's own endpoint follows the same HTTPS, host and port rules. When Hermes would send the turn to the profile's `model.base_url`, or to its named provider entry's URL, and the turn would refuse that URL, `model:<seat>` fails with the turn's reason, or warns that the seat falls back to the legacy trio when there is a usable one. A `model.base_url` that Hermes ignores for the provider is not judged. When the installed Hermes lacks a name doctor needs to tell whether it uses that URL, a URL the turn would refuse is a warning that says so, not a pass. Doctor reads no credentials, so it cannot see an endpoint set by a `*_BASE_URL` variable in the profile's `.env`, stored with a pooled credential, or written as `${VAR}`; `selftest` resolves those.
 
 ### Interpreter dependencies and preflight limits
 

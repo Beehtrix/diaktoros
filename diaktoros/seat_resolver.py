@@ -192,13 +192,16 @@ def profile_endpoint(name, block):
     """``model.base_url`` when Hermes would send a turn on built-in provider ``name`` there, else
     "": Hermes ignores it for an alias it does not register (claude, kimi), for most OAuth
     providers, and where it names another vendor's host. Not seen here, because they live with the
-    credentials: an endpoint stored on a pooled credential, and a ``*_BASE_URL`` in ``.env``."""
+    credentials: an endpoint stored on a pooled credential, and a ``*_BASE_URL`` in ``.env``.
+
+    Raises when this Hermes lacks a name read here: the caller reports that as undecided, so no
+    lookup below may have a default that stands for "ignored"."""
     from urllib.parse import urlsplit
     from hermes_cli import auth, runtime_provider as rp
     from hermes_cli import runtime_provider_custom as rpc
     url = str(block.get("base_url") or "").strip().rstrip("/")
     known = str(auth.resolve_provider(name) or "")
-    if not url or name in getattr(rpc, "_DIRECT_API_BASE_URLS", {}):
+    if not url or name in rpc._DIRECT_API_BASE_URLS:
         return ""
     if known == "custom":
         return url
@@ -207,10 +210,10 @@ def profile_endpoint(name, block):
         return url if name == known and (not own or url.lower().startswith("https://")) else ""
     if known in ("anthropic", "openai-codex"):
         helper = "_anthropic_cfg_base_url" if known == "anthropic" else "_codex_config_base_url"
-        return str(getattr(rp, helper, lambda _: "")(dict(block, provider=name)) or "")
-    row, asked = auth.PROVIDER_REGISTRY.get(known), auth.PROVIDER_REGISTRY.get(name)
-    same = name == known or (asked is not None and asked.id == getattr(row, "id", None))
-    return url if same and getattr(row, "auth_type", "") == "api_key" else ""
+        return str(getattr(rp, helper)(dict(block, provider=name)) or "")
+    row, asked = auth.PROVIDER_REGISTRY[known], auth.PROVIDER_REGISTRY.get(name)
+    same = name == known or (asked is not None and asked.id == row.id)
+    return url if same and row.auth_type == "api_key" else ""
 
 
 def _hermes_facts(requested, block):
@@ -260,8 +263,9 @@ def _hermes_facts(requested, block):
     if "url_error" not in facts:
         try:
             facts["endpoint"] = profile_endpoint(name, block)
-        except Exception:       # a Hermes without one of these names: the URL is left to the turn
-            facts["endpoint"] = ""
+        except Exception as exc:    # a Hermes without one of these names: undecided, never "unused"
+            facts["endpoint"] = str(block.get("base_url") or "")
+            facts["endpoint_unknown"] = plain(exc)
     return facts
 
 
