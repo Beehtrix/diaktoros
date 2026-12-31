@@ -1,7 +1,7 @@
 name: Backup and restore on macOS
 
-# By hand, for a change to backup or restore: SQLite's file locks and the temp folder's symlink
-# differ on a Mac, and CI's unit jobs are Linux only. `gh workflow run restore-macos.yml --ref BRANCH`.
+# By hand, for a change to backup or restore: SQLite's file locks are its own on a Mac, and CI's
+# unit jobs are Linux only. `gh workflow run restore-macos.yml --ref BRANCH`.
 on:
   pull_request:
     paths:
@@ -31,7 +31,10 @@ jobs:
         run: |
           sw_vers
           uname -m
-          python -c 'import sqlite3, sys, tempfile; print(sys.version, sqlite3.sqlite_version, tempfile.gettempdir())'
+          # The temp folder is behind a symlink (/var is /private/var), and restore refuses to write
+          # behind one: the tests' homes go in the folder itself.
+          python -c 'import os, tempfile; print("TMPDIR=" + os.path.realpath(tempfile.gettempdir()))' | tee -a "$GITHUB_ENV"
+          python -c 'import sqlite3, sys; print(sys.version, sqlite3.sqlite_version)'
       - name: Backup tests
         run: python tests/leakguard.py discover -v -s tests -p 'test_backup*.py' < /dev/null
       - name: Restore tests
