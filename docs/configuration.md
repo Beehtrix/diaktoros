@@ -721,7 +721,7 @@ A turn whose override breaks the `model` or `upstream` rule is held, and `doctor
 
 A profile's own endpoint follows the same HTTPS, host and port rules. When Hermes would send the turn to the profile's `model.base_url`, or to its named provider entry's URL, and the turn would refuse that URL, `model:<seat>` fails with the turn's reason, or warns that the seat falls back to the legacy trio when there is a usable one. A `model.base_url` that Hermes ignores for the provider is not judged. When the installed Hermes lacks a name doctor needs to tell whether it uses that URL, a URL the turn would refuse is a warning that says so, not a pass. Doctor reads no credentials, so it cannot see an endpoint set by a `*_BASE_URL` variable in the profile's `.env`, stored with a pooled credential, or written as `${VAR}`; `selftest` resolves those.
 
-`model:<seat>` also fails for a seat on the Anthropic Messages API (a Claude model, for one) when the installed Hermes no longer has a function a turn is built from, and names it. Nothing in the profile is wrong then: update Diaktoros, or point `source`/`venv` in the runtime file at the Hermes it was tested with.
+`model:<seat>` also fails for a seat on the Anthropic Messages API (a Claude model, for one) when the installed Hermes no longer has a function a turn is built from, and names it. For a seat only its credential puts on that API (Kimi, with a Kimi Code key), which `doctor` does not read, it is a warning. Nothing in the profile is wrong then: update Diaktoros, or point `source`/`venv` in the runtime file at the Hermes it was tested with.
 
 ### Interpreter dependencies and preflight limits
 

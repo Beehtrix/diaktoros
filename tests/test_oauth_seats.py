@@ -539,6 +539,13 @@ OAUTH_HERMES = {
                     return {"provider": "nous", "api_mode": "chat_completions",
                             "base_url": "https://inference.nous.test/v1", "api_key": "NOUS-JWT",
                             "expires_at": "2030-01-01T00:00:00+00:00"}
+                if provider == "kimi-coding":       # a Kimi Code key is sent to another endpoint
+                    key = os.environ.get("KIMI_API_KEY", "")
+                    code = key.startswith("sk-kimi-")
+                    return {"provider": provider, "api_key": key,
+                            "api_mode": "anthropic_messages" if code else "chat_completions",
+                            "base_url": "https://api.kimi.com/coding" if code
+                                        else "https://api.moonshot.test/v1"}
                 raise RuntimeError("Unknown provider " + provider)
             finally:
                 _log("end %f" % time.time())
@@ -555,7 +562,7 @@ OAUTH_HERMES = {
         def _get_claude_code_version():
             return "9.9.9"
         def _auth_style(key, base_url, normalized):
-            return "api_key"
+            return "kimi" if "api.kimi.com" in base_url else "api_key"
         def _attribution_headers():
             return {}
     """,
@@ -693,6 +700,33 @@ class OAuthResolution(OAuthBase):
                 for said in (*refused, fix):
                     self.assertIn("update Diaktoros", said)
         self.assertEqual(self.described("claude")[0], "ok")
+
+    def test_doctor_does_not_verify_a_seat_that_may_speak_messages_over_a_moved_name(self):
+        # Review of #4008, F1: the key decides a built-in Kimi seat's wire, and doctor reads none.
+        path = tsm.write_profile(self.home, "kimi", {"default": "kimi-k2.6", "provider": "kimi-coding"})
+        env, spoken = path / ".env", 0
+        env.write_text("KIMI_API_KEY=sk-kimi-FAKE\n")
+        self.assertEqual(self.seat("kimi").api_mode, "anthropic_messages")
+        self.assertEqual(self.described("kimi")[0], "ok")
+        for module, name in messages_names():
+            with self.subTest(name), self.without(module, name):
+                status, detail, fix = self.described("kimi")
+                self.assertEqual(status, "warn")
+                for said in (f"{module}.{name}", "with a Kimi Code key", "will be held"):
+                    self.assertIn(said, detail)
+                self.assertIn("update Diaktoros", fix)
+                self.assertNotIn("FAKE", detail + fix)
+                try:
+                    self.seat("kimi")
+                except seat_model.SeatModelError as exc:
+                    spoken += 1
+                    self.assertIn(f"{module}.{name}", str(exc))
+        self.assertEqual(spoken, 6)         # all but a Claude subscription's two
+        # A plain key stays on chat completions: that turn runs, so doctor may not fail the seat.
+        env.write_text("KIMI_API_KEY=sk-plain-FAKE\n")
+        with self.without("agent.anthropic_message_convert", "normalize_model_name"):
+            self.assertEqual(self.seat("kimi").api_mode, "chat_completions")
+            self.assertEqual(self.described("kimi")[0], "warn")
 
     def test_a_moved_name_is_weighed_by_the_seat_that_needs_it(self):
         kimi = {"name": "Moon", "base_url": "https://api.kimi.com/coding", "api_key": "k-FAKE",

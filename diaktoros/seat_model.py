@@ -1033,9 +1033,11 @@ def _profile_wire(answer: dict, requested: str, model: str, configured: str, ent
             "lacks": [str(name) for name in answer.get("messages_lacks") or []],
             "facts": {"nous_anthropic_wire": str(answer.get("nous_anthropic_wire") or "")}}
     explain: dict = {}
-    extras_for(requested, mode, base, model=model, configured=configured,
-               facts=wire["facts"], entry=entry, hermes=hermes,
-               entry_hint=wire["entry_hint"], explain=explain)
+    _, possible = extras_for(requested, mode, base, model=model, configured=configured,
+                             facts=wire["facts"], entry=entry, hermes=hermes,
+                             entry_hint=wire["entry_hint"], explain=explain)
+    # Why the turn may be on the Messages wire though this one is expected, or "" (#3990).
+    wire["may_speak"] = explain["anthropic"] if "anthropic" in possible else ""
     # The wire Hermes will use, when decided — not the profile's own spelling.
     wire["api_mode"] = explain.get("wire") or mode
     return wire
@@ -1057,9 +1059,9 @@ def _endpoint_problem(profile: str, wire: dict) -> str:
 
 
 def _messages_drift(wire: dict, who: str) -> str:
-    """The Hermes names a turn on this seat's wire would miss, or "": only the Messages wire is
-    built from them, and one of them only for Kimi (``who`` is the provider and its URL)."""
-    if wire["api_mode"] != "anthropic_messages":
+    """The Hermes names a turn on the Messages wire would miss, or "", for a seat that is on that
+    wire or may be. One of them is only for Kimi (``who`` is the provider and its URL)."""
+    if wire["api_mode"] != "anthropic_messages" and not wire["may_speak"]:
         return ""
     return ", ".join(name for name in wire["lacks"]
                      if "._attribution_headers" not in name or "kimi" in who.lower())
@@ -1081,7 +1083,7 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
     label = "API key" if entry else expected_wire(requested, wire["configured"])[1]
     shown = (entry or {}).get("url") or wire["base_url"]
     lacks = _messages_drift(wire, f"{requested} {shown}")
-    if lacks:
+    if lacks and mode == "anthropic_messages":
         return _describe_fallback(legacy, seat, f"profile {profile}: {requested} speaks the Anthropic "
                                   f"Messages API, and this Hermes lacks {lacks}, which a turn on it "
                                   "needs", DRIFT_FIX)
@@ -1095,6 +1097,10 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
                         f"accepts; the {seat} turn will be held",
                 f"set it to one of {', '.join(REASONING_EFFORTS)} in {config_file}", wire)
     detail += f" · reasoning {effort or 'Hermes default (unset)'}"
+    if lacks:
+        return ("warn", f"{detail}: this Hermes lacks {lacks}, and the {seat} turn will be held if it "
+                        f"goes over the Anthropic Messages API ({wire['may_speak']})",
+                f"{DRIFT_FIX}; `hermes dk selftest` resolves the seat and settles it", wire)
     if not_asked:
         return ("warn", f"{detail} by doctor's own table, NOT by Hermes: {not_asked}",
                 "point source/venv in the runtime file at the Hermes install the turn runs "
