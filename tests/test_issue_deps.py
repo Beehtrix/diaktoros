@@ -204,6 +204,23 @@ class Deps(GateFixture):
         self.assertEqual(issue_deps.met(self.loop, 5),
                          (True, "PR #41, which closes #5, merged into main"))
 
+    def test_an_unreadable_reopen_time_is_unknown_and_holds(self):
+        self.depends(12, on=5)
+        self.run_gate(self.labeled())
+        self.close_a(None)
+        for bad in (None, "", "garbage", "2026-13-99T99:99:99Z"):
+            with self.subTest(bad=bad):
+                reopened = {"event": "reopened", "created_at": bad}
+                self.timeline[5] = [self.closing_pr(), reopened]
+                fix_hold.sweep(self.loop, self.st)
+                self.assertEqual((self.enqueued, self.st.dep_waits()), ([], [12]))
+                self.assertEqual(issue_deps.met(self.loop, 5),
+                                 (None, "when #5 was last reopened could not be read"))
+                self.timeline[5] = [reopened]                    # no closing PR: known unmet
+                self.assertIs(issue_deps.met(self.loop, 5)[0], False)
+                self.timeline[5] = [self.closing_pr(merged=bad)]    # never read as merged
+                self.assertIs(issue_deps.met(self.loop, 5)[0], False)
+
     def test_an_unreadable_closing_pr_or_timeline_is_unknown_and_holds(self):
         self.depends(12, on=5)
         self.run_gate(self.labeled())

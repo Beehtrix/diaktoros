@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from . import gh
 from .issue_facts import closing_references
-from .util import epoch
+from .util import iso_epoch
 
 EVENT_PAGES = 3
 
@@ -103,21 +103,27 @@ def _fix_prs(loop: dict, number: int) -> list[int]:
         return issue_fix_prs_on(con, loop["repo"], number)
 
 
-def _closing_prs(loop: dict, number: int, timeline: list[dict]) -> list[int]:
+def _closing_prs(loop: dict, number: int, timeline: list[dict]) -> list[int] | None:
     """This repository's merged pull requests that ``timeline`` says close ``number``, newest
-    first. One merged before the issue was last reopened is left out: that fix did not hold."""
-    reopened = max((epoch(event.get("created_at")) for event in timeline
-                    if event.get("event") == "reopened"), default=0.0)
-    found = set()
+    first. One merged before the issue was last reopened is left out: that fix did not hold.
+    None when there are some but a reopening's time is unreadable: which came first is unknown."""
+    reopened = [iso_epoch(event.get("created_at")) for event in timeline
+                if event.get("event") == "reopened"]
+    found = {}
     for event in timeline:
         if event.get("event") != "cross-referenced":
             continue
         source = (event.get("source") or {}).get("issue") or {}
-        merged = epoch((source.get("pull_request") or {}).get("merged_at"))
-        if (merged > reopened and not elsewhere(loop, source)
+        merged = iso_epoch((source.get("pull_request") or {}).get("merged_at"))
+        if (merged is not None and not elsewhere(loop, source)
                 and number in closing_references(loop["repo"], source.get("body"))):
-            found.add(source["number"])
-    return sorted(found, reverse=True)
+            found[source["number"]] = merged
+    if not found:
+        return []
+    if None in reopened:
+        return None
+    last = max(reopened, default=0.0)
+    return sorted((pr for pr, merged in found.items() if merged > last), reverse=True)
 
 
 def _merged_by_pr(loop: dict, number: int) -> tuple[bool | None, str]:
@@ -130,8 +136,11 @@ def _merged_by_pr(loop: dict, number: int) -> tuple[bool | None, str]:
         "timeline event", EVENT_PAGES, login=loop["read_token"])
     if timeline is None:
         return None, f"#{number}'s timeline could not be read in full ({why})"
+    closing = _closing_prs(loop, number, timeline)
+    if closing is None:
+        return None, f"when #{number} was last reopened could not be read"
     unread = ""
-    for pr in _closing_prs(loop, number, timeline):
+    for pr in closing:
         data = gh.api(loop, gh.pr_path(loop, pr), login=loop["read_token"])
         if not isinstance(data, dict) or data.get("number") != pr:
             unread = unread or f"PR #{pr}, which closes #{number}, could not be read"
