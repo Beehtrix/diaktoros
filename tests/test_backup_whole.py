@@ -323,9 +323,10 @@ class MustHold(tb.Base):
             if path == target:
                 raise OSError(errno.EIO, "Input/output error")
             return real(path)
-        # Reading the loops comes first and raises the error as it is; the backup's own look at
-        # the file (``_loop_files``) is checked on its own below.
-        self.refused("Input/output error", error=OSError,
+        # Reading the loops comes first. ``is_symlink`` asks ``lstat`` there on Python 3.11 and raises
+        # the error as it is; on 3.14 it doesn't, and the backup's own look at the file
+        # (``_loop_files``, checked on its own below) refuses.
+        self.refused("Input/output error", error=(OSError, backup.BackupError),
                      broken=mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat))
         with mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
              self.assertRaises(backup.BackupError) as raised:
