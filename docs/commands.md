@@ -3114,10 +3114,12 @@ endpoint and profile, with no model in it, so a model switch alone doesn't end t
 clears every hold on the seat's profile, a provider's own 429 window too, with the outage and
 provider-failure counts behind it. Then it makes this loop's runs held on a closed account due
 now, on every seat of that profile, and starts a worker. A turn that meets the same outage or
-429 holds the account again. An account whose hold had already lapsed but whose outage strikes
-or failure count were still there is named too (`no live hold; its counts reset`): those counts
-would have doubled the next outage window or held the next failure at once. `nothing to clear`
-means there was none.
+429 holds the account again. A seat the loop doesn't have (an adjudicator with no route, triage
+that is off) has no account: the command refuses and clears nothing. An adjudicator with a route
+and no profile named runs as `default`, so that is the profile it reopens. An account whose hold
+had already lapsed but whose outage strikes or failure count were still there is named too
+(`no live hold; its counts reset`): those counts would have doubled the next outage window or
+held the next failure at once. `nothing to clear` means there was none.
 
 ```bash
 hermes dk retry --loop "<loop-id>" --seat fixer --clear-hold

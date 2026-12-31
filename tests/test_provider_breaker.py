@@ -319,6 +319,44 @@ class ClearHold(tp.ProductionBase):
         self.assertIsNotNone(pacing.held(unnamed))
         resume.assert_not_called()
 
+    def test_an_absent_adjudicator_leaves_the_default_profiles_hold(self):
+        """#3670: with no adjudicator route there is no account to reopen, whoever holds default."""
+        default = pacing.account_key("openai-codex", self.inference.upstream, "default")
+        pacing.count_provider_failure(default, DEEPSEEK, 1)              # held, with its counts
+        before = json.loads(pacing.path().read_text())
+        self.assertIn(default, before["provider_failures"])
+        rc, out = self.cli("clear_hold", True, "seat", "adjudicator")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("the adjudicator seat has no profile in loop widgets", out)
+        self.assertEqual(json.loads(pacing.path().read_text()), before)
+
+    def test_status_shows_the_hold_of_an_adjudicator_whose_profile_is_blank(self):
+        """#3670: ``normalize`` fills in a missing profile but keeps a blank or null one."""
+        default = pacing.account_key("openai-codex", self.inference.upstream, "default")
+        pacing.hold(default, time.time() + 3600, "openai-codex answered 429")
+        for block in ({"route": "b"}, {"route": "b", "profile": ""}, {"route": "b", "profile": None}):
+            with self.subTest(adjudicator=block):
+                loop = config.normalize({**self.raw, "adjudicator": block})
+                self.assertIn("held: openai-codex as profile default until ",
+                              "\n".join(operations._pacing_lines(loop)))
+        self.assertEqual(operations._pacing_lines(self.loop), [], "no adjudicator, no hold of its")
+
+    def test_a_routed_adjudicator_clears_the_profile_it_runs_as(self):
+        """#3670: ``default`` when it names none, else its own; the other's hold stays."""
+        for block, profile, other in (({"route": "b"}, "default", "arbiter"),
+                                      ({"route": "b", "profile": "arbiter"}, "arbiter", "default")):
+            with self.subTest(adjudicator=block):
+                self.loop = {**self.loop, "adjudicator": block}
+                mine, theirs = (pacing.account_key("openai-codex", self.inference.upstream, name)
+                                for name in (profile, other))
+                for key in (mine, theirs):
+                    pacing.hold(key, time.time() + 3600, "openai-codex answered 429")
+                rc, out = self.cli("clear_hold", True, "seat", "adjudicator")
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"hold cleared: openai-codex as profile {profile}", out)
+                self.assertIsNone(pacing.held(mine))
+                self.assertIsNotNone(pacing.held(theirs))
+
     def cli(self, *argv):
         args = argparse.Namespace(loop="widgets", pr=None, seat=None, clear_hold=False)
         for flag, value in zip(argv[::2], argv[1::2], strict=True):   # a flag with no value:
