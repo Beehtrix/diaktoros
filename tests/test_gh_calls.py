@@ -532,7 +532,8 @@ class Counted(unittest.TestCase):
                 self.limits(a=self.spent(), b=self.spent(), c=self.spent())
                 listed = sorted(gh_calls.directory().glob("*.json"))
                 (gh_calls.directory() / f"{gone}.json").unlink()
-                with mock.patch.object(Path, "glob", lambda _self, _pattern: iter(listed)):
+                with mock.patch.object(Path, "glob",
+                                       lambda _self, _pattern, listed=listed: iter(listed)):
                     self.assertEqual(gh_calls.limited_until("reader", 0), float(self.reset))
                     self.assertEqual(gh_calls.summary(0)["reader"]["spent"], 10)
 
