@@ -52,8 +52,8 @@ class Now(unittest.TestCase):
         with mock.patch.object(self.sup, "_spawn"):
             self.sup.enqueue(f"d{self.n}", repo, 300 + self.n, "a" * 40, seat)
         with ledger.connect(self.db) as con:
-            con.execute("UPDATE runs SET state=?, updated=?, error=? WHERE delivery=?",
-                        (state, updated, error, f"d{self.n}"))
+            con.execute("UPDATE runs SET state=?, created=?, updated=?, error=? WHERE delivery=?",
+                        (state, updated, updated, error, f"d{self.n}"))
 
     def test_live_runs_and_the_last_days_failures_without_their_text(self):
         self.row("running", NOW - 10)
