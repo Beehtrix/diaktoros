@@ -64,8 +64,102 @@ class Backup(Fixture):
             self.assertNotIn(str(path), archived)
         for path in (self.state / "queue.json", self.log, self.deeper, self.elsewhere, self.db):
             self.assertIn(str(path), archived)
-        self.assertEqual(backup.read_manifest(self.out)["skipped"], [], "not temps: not listed")
+        self.assertEqual(backup.read_manifest(self.out)["skipped"],
+                         [f"{self.state / name}/" for name in sorted(hostdirs.CACHE_DIRS)],
+                         "each cache directory left out is named in the manifest")
         self.assertEqual(backup.verify(self.out)[1], [])
+
+    def test_the_backup_says_which_caches_it_left_out(self):
+        """Nothing goes missing without a word: the command names them, on a line of their own."""
+        (self.state / ".queue.json.abcd1234.dktmp").write_text("half")
+        self.live_temp(self.state / ".queue.json.abcd1234.dktmp")
+        code, out = self.run_cmd(cli.cmd_backup, out=str(self.out), keep=None, verify=None)
+        self.assertEqual(code, 0, out)
+        names = ", ".join(f"{self.state / name}/" for name in sorted(hostdirs.CACHE_DIRS))
+        self.assertIn("\nleft out (3 cache directories the host builds again; a restore "
+                      f"leaves the ones on the host as they are): {names}\n", out)
+        self.assertIn("\nleft out (1 file(s): a writer's in-progress temp files, or files "
+                      "removed while the backup ran): ", out)
+        shutil.rmtree(self.state / "deps")
+        shutil.rmtree(self.state / "ci-cache")
+        code, out = self.run_cmd(cli.cmd_backup, out=str(self.root / "one.tar.gz"), keep=None,
+                                 verify=None)
+        self.assertIn("\nleft out (1 cache directory the host builds again; a restore "
+                      f"leaves the ones on the host as they are): {self.state / 'isolated-runs'}/\n",
+                      out)
+
+    def test_migrates_own_backup_says_it_too_each_line_after_its_prefix(self):
+        from diaktoros.cli import lifecycle
+        self.live_temp(self.state / ".queue.json.abcd1234.dktmp")
+        backup.create(self.out)
+        said = lifecycle._left_out(self.out, "backup: ")
+        self.assertEqual(said.count("\nbackup: left out (3 cache directories"), 1)
+        self.assertTrue(said.startswith("left out (1 file(s)"))
+        self.assertEqual(len(lifecycle._left_out(self.out).splitlines()), 2)
+
+    def test_a_host_with_no_caches_gets_no_such_line(self):
+        for name in hostdirs.CACHE_DIRS:
+            shutil.rmtree(self.state / name)
+        code, out = self.run_cmd(cli.cmd_backup, out=str(self.out), keep=None, verify=None)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("left out", out)
+
+
+class Links(Fixture):
+    """A symlink in or at a cache directory leads nowhere: not on backup, not on restore."""
+
+    def setUp(self):
+        super().setUp()
+        self.secret = self.root / "outside" / "secret.txt"
+        self.put({self.secret: "SECRET"})
+
+    def members(self, out: Path) -> bytes:
+        with tarfile.open(out, "r:gz") as tar:
+            return b"".join(tar.extractfile(member).read() for member in tar.getmembers()
+                            if member.isreg())
+
+    def test_a_link_inside_a_cache_directory_is_never_reached(self):
+        (self.state / "deps" / "to-a-file").symlink_to(self.secret)
+        (self.state / "isolated-runs" / "to-a-directory").symlink_to(self.secret.parent,
+                                                                    target_is_directory=True)
+        (self.state / "ci-cache" / "to-the-state").symlink_to(self.state, target_is_directory=True)
+        backup.create(self.out)
+        self.assertNotIn(b"SECRET", self.members(self.out))
+        self.assertFalse([path for path in self.archived(self.out) if "outside" in path])
+        self.assertEqual(backup.verify(self.out)[1], [])
+
+    def test_a_cache_directory_that_is_a_link_is_not_followed_and_is_named(self):
+        shutil.rmtree(self.state / "deps")
+        (self.state / "deps").symlink_to(self.secret.parent, target_is_directory=True)
+        backup.create(self.out)
+        self.assertNotIn(b"SECRET", self.members(self.out))
+        self.assertIn(f"{self.state / 'deps'}/", backup.read_manifest(self.out)["skipped"])
+
+    def test_a_restore_does_not_write_through_a_cache_directory_that_is_a_link_now(self):
+        """An older archive holds ``deps/...``; on this host ``deps`` has since become a link."""
+        old = self.old_archive()
+        shutil.rmtree(self.state / "deps")
+        (self.state / "deps").symlink_to(self.secret.parent, target_is_directory=True)
+        for dry_run in (True, False):
+            code, out = self.restore(old, dry_run)
+            self.assertEqual(code, 0, out)
+            self.assertIn(f"left out {len(self.caches)} cache file(s)", out)
+        self.assertEqual(sorted(path.name for path in self.secret.parent.iterdir()), ["secret.txt"])
+        self.assertTrue((self.state / "deps").is_symlink())
+
+    def test_a_cache_path_cannot_be_spelled_into_a_write(self):
+        """What a restore calls a cache is only ever not written, and a path dressed up as one
+        (``deps/../queue.json``) is refused with the manifest, as any ``..`` is."""
+        old = self.old_archive()
+        dressed = self.root / "dressed.tar.gz"
+
+        def aim(manifest):
+            manifest["files"][0]["path"] = str(self.state / "deps" / ".." / "queue.json")
+        tb.rewrite_manifest(old, dressed, aim)
+        with self.assertRaisesRegex(backup.BackupError, "manifest names an unsafe path"):
+            backup.read_manifest(dressed)           # ``..`` never gets as far as the question
+        code, out = self.restore(dressed, dry_run=True)
+        self.assertEqual(code, 2, out)
 
     def test_the_archive_does_not_grow_with_the_caches(self):
         backup.create(self.out)

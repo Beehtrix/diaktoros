@@ -256,7 +256,7 @@ def _regular_files(root: pathlib.Path, skipped: list[str] | None = None,
     from .. import app_tokens
     shared, real = app_tokens.directory().resolve(), root.resolve()
     found = []
-    for path in backup_walk.entries(root, BackupError, prune):
+    for path in backup_walk.entries(root, BackupError, prune, skipped):
         if (real / path.relative_to(root)).is_relative_to(shared):  # no symlink is below ``root``
             continue        # live App tokens (#1780), even under a state_dir set to state/ itself
         if _transient(path, root) and _path_key(path) not in keep:

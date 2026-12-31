@@ -2047,7 +2047,10 @@ profiles and model logins.
 It leaves out the caches the host builds again: `deps/`, `isolated-runs/` and `ci-cache/`
 directly in a loop's state directory. They can be gigabytes, and every gate and sweep waits while
 a backup copies. A directory of one of those names anywhere else, or deeper in a state
-directory, is state and is archived.
+directory, is state and is archived, and so is a regular file of such a name. Each cache
+directory left out is named: `backup` prints a `left out (N cache directories ...)` line, and
+the manifest lists them with a trailing `/`. A symlink in such a directory is never reached,
+and a cache directory that is itself a symlink is named and not followed.
 
 It also leaves out the plugin's empty lock files directly in a state directory and the temp files
 a writer holds open (see the `*.lock` row in [State files](configuration.md#state-files)). A file

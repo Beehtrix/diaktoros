@@ -98,7 +98,7 @@ _ROOT = os.O_RDONLY | os.O_DIRECTORY                 # a walked root: its own na
 _roots: dict[pathlib.Path, tuple[int, int]] = {}
 
 
-def entries(root: pathlib.Path, error, prune=()) -> list[pathlib.Path]:
+def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Path]:
     """Every regular file under directory ``root``, sorted. A directory that cannot be listed,
     or an entry that cannot be examined, raises ``error``; one gone by its turn was cleaned up,
     and is passed over. A symlink is neither entered nor taken.
@@ -115,8 +115,11 @@ def entries(root: pathlib.Path, error, prune=()) -> list[pathlib.Path]:
     ``root`` itself is opened by name, and a symlink to a directory is followed: a state
     directory moved to another disk and linked back is backed up under its usual path (#3961).
 
-    A directory directly in ``root`` whose name is in ``prune`` is not entered (a loop's caches,
-    ``hostdirs.CACHE_DIRS``, #3612). A file of such a name, and the name any deeper, are taken."""
+    An entry directly in ``root`` whose name is in ``prune`` is passed over unless it is a
+    regular file (a loop's caches, ``hostdirs.CACHE_DIRS``, #3612): a directory is not entered,
+    and a symlink to one, which is never followed, is not taken either. Each is added to
+    ``pruned`` when given, with a trailing ``/``, so the archive says what it did not take. The
+    same name any deeper is like any other."""
     found: list[pathlib.Path] = []
 
     def enter(name, folder: pathlib.Path, parent: int | None) -> None:
@@ -131,7 +134,7 @@ def entries(root: pathlib.Path, error, prune=()) -> list[pathlib.Path]:
                 _roots[root] = _same(handle)
             try:
                 with os.scandir(handle) as listing:
-                    names = [entry.name for entry in listing]
+                    names = sorted(entry.name for entry in listing)
             except OSError as exc:
                 raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
             for name in names:
@@ -141,9 +144,11 @@ def entries(root: pathlib.Path, error, prune=()) -> list[pathlib.Path]:
                     continue
                 except OSError as exc:
                     raise error(f"cannot read {folder / name}: {exc.strerror or exc}") from exc
-                if stat.S_ISDIR(mode):
-                    if parent is not None or name not in prune:
-                        enter(name, folder / name, handle)
+                if parent is None and name in prune and not stat.S_ISREG(mode):
+                    if pruned is not None:
+                        pruned.append(f"{folder / name}/")
+                elif stat.S_ISDIR(mode):
+                    enter(name, folder / name, handle)
                 elif stat.S_ISREG(mode):
                     found.append(folder / name)
         finally:
