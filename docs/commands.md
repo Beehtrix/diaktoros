@@ -2793,8 +2793,12 @@ hermes dk depends --loop "<loop-id>" --issue 42 --waive 41
   or waived (an unreadable dependency holds too, and `--waive` releases it); one already running
   isn't recalled.
 - **Done means merged into the base**, on evidence: 41's own issue-fix PR merged into the base,
-  or 41 closed by a commit the base contains (a `Fixes #41` merge). Closing 41 any other way
-  isn't done, and 42 keeps waiting. A fact GitHub can't answer keeps it waiting too.
+  41 closed by a commit the base contains (`Fixes #41` in the commit message), or any pull
+  request of this repository whose description closes 41 (`Fixes #41`) merged into the base.
+  That pull request must have merged after 41 was last reopened, if it was. One linked to 41 only
+  in GitHub's sidebar is not seen. Closing 41 any other way isn't done, and 42 keeps waiting. A
+  fact GitHub can't answer keeps it waiting too, and so does a timeline (comments included) of
+  more than 300 entries when no commit settles it: waive that one.
 - **While it waits**, labelling 42 spends no turn: one comment names the prerequisite, and
   `status` shows the wait. The watchdog sweep queues 42's fix from the base's current commit
   once every prerequisite is done, after re-checking that 42 is still eligible, and only once.

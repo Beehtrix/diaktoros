@@ -1,7 +1,7 @@
 """Issue dependencies a maintainer declares (#671): B's fix waits for A's implementation to be
 merged into the base, through the same hand-off and sweep as every held issue fix.
 
-GitHub is faked per path (issues, events, compare, pulls); the gate script, the loop state and
+GitHub is faked per path (issues, events, timeline, compare, pulls); the gate script, the loop state and
 the sweep are real. ``issue_deps._fix_prs`` (the ledger's issue-fix PRs) is faked per test.
 """
 from __future__ import annotations
@@ -33,6 +33,7 @@ class Deps(GateFixture):
         self.issues = {12: tif.issue(), 5: tif.issue(number=5, body="the prerequisite"),
                        6: tif.issue(number=6)}
         self.events, self.compare, self.pulls, self.fix_prs = {}, {}, {}, {}
+        self.timeline = {}
 
         def api(loop, path, method="GET", body=None, login=None):
             if method == "POST":
@@ -46,6 +47,8 @@ class Deps(GateFixture):
             if "/events" in path:
                 number = int(path.split("/issues/")[1].split("/")[0])
                 return self.events.get(number, [])
+            if "/timeline" in path:
+                return self.timeline.get(int(path.split("/issues/")[1].split("/")[0]), [])
             if "/pulls/" in path:
                 return self.pulls.get(int(path.rsplit("/", 1)[1]))
             number = int(path.rsplit("/", 1)[1])
@@ -151,6 +154,90 @@ class Deps(GateFixture):
         self.depends(12, waive=5)                                # a person decides
         fix_hold.sweep(self.loop, self.st)
         self.assertEqual(len(self.enqueued), 1)
+
+    # -- closed by a merged pull request (#3528) -----------------------------------------------
+
+    def closing_pr(self, number=40, *, body="Fixes #5", merged="2026-10-14T00:00:00Z",
+                   base="main", repo=REPO):
+        """The cross-reference PR ``number`` leaves on #5's timeline; the PR itself is readable."""
+        self.pulls[number] = {"number": number, "merged_at": merged, "base": {"ref": base},
+                              "body": body}
+        return {"event": "cross-referenced", "source": {"type": "issue", "issue": {
+            "number": number, "body": body, "pull_request": {"merged_at": merged},
+            "repository_url": f"https://api.github.com/repos/{repo}"}}}
+
+    def test_a_prerequisite_closed_by_a_merged_pr_releases_it(self):
+        self.depends(12, on=5)
+        self.run_gate(self.labeled())
+        self.close_a(None)                                       # GitHub names no commit
+        self.timeline[5] = [{"event": "commented", "body": "Fixes #5"}, self.closing_pr(),
+                            {"event": "closed", "commit_id": None}]
+        fix_hold.sweep(self.loop, self.st)
+        self.assertEqual(self.enqueued, [("issue_fixer", 12, BASE, "issue-fix")])
+        self.assertEqual(self.st.dep_waits(), [])
+        self.assertEqual(issue_deps.met(self.loop, 5),
+                         (True, "PR #40, which closes #5, merged into main"))
+
+    def test_a_pr_that_did_not_implement_the_prerequisite_keeps_it_waiting(self):
+        self.depends(12, on=5)
+        self.run_gate(self.labeled())
+        self.close_a(None)
+        for name, change in (("another base", {"base": "release"}), ("unmerged", {"merged": None}),
+                             ("only mentions it", {"body": "See #5"}),
+                             ("closes another issue", {"body": "Fixes #6"}),
+                             ("another repository", {"repo": "other/repo"})):
+            with self.subTest(name):
+                self.timeline[5] = [self.closing_pr(**change)]
+                fix_hold.sweep(self.loop, self.st)
+                self.assertEqual((self.enqueued, self.st.dep_waits()), ([], [12]))
+                done, why = issue_deps.met(self.loop, 5)
+                self.assertIs(done, False)                      # known, not unreadable
+                self.assertIn("closed without an implementation merged into main", why)
+
+    def test_only_a_pr_merged_since_the_last_reopen_counts(self):
+        self.close_a(None)
+        old = self.closing_pr(40, merged="2026-10-14T00:00:00Z")
+        reopened = {"event": "reopened", "created_at": "2026-10-15T00:00:00Z"}
+        self.timeline[5] = [old, reopened]
+        self.assertIs(issue_deps.met(self.loop, 5)[0], False)
+        self.timeline[5] += [self.closing_pr(41, merged="2026-10-16T00:00:00Z")]
+        self.assertEqual(issue_deps.met(self.loop, 5),
+                         (True, "PR #41, which closes #5, merged into main"))
+
+    def test_an_unreadable_reopen_time_is_unknown_and_holds(self):
+        self.depends(12, on=5)
+        self.run_gate(self.labeled())
+        self.close_a(None)
+        for bad in (None, "", "garbage", "2026-13-99T99:99:99Z"):
+            with self.subTest(bad=bad):
+                reopened = {"event": "reopened", "created_at": bad}
+                self.timeline[5] = [self.closing_pr(), reopened]
+                fix_hold.sweep(self.loop, self.st)
+                self.assertEqual((self.enqueued, self.st.dep_waits()), ([], [12]))
+                self.assertEqual(issue_deps.met(self.loop, 5),
+                                 (None, "when #5 was last reopened could not be read"))
+                self.timeline[5] = [reopened]                    # no closing PR: known unmet
+                self.assertIs(issue_deps.met(self.loop, 5)[0], False)
+                self.timeline[5] = [self.closing_pr(merged=bad)]    # never read as merged
+                self.assertIs(issue_deps.met(self.loop, 5)[0], False)
+
+    def test_an_unreadable_closing_pr_or_timeline_is_unknown_and_holds(self):
+        self.depends(12, on=5)
+        self.run_gate(self.labeled())
+        self.close_a(None)
+        self.timeline[5] = [self.closing_pr(40), self.closing_pr(41)]
+        self.pulls.pop(41)                                       # another one settles it
+        self.assertIs(issue_deps.met(self.loop, 5)[0], True)
+        self.pulls[40]["base"] = {"ref": "release"}              # none does now
+        fix_hold.sweep(self.loop, self.st)
+        self.assertEqual(issue_deps.met(self.loop, 5),
+                         (None, "PR #41, which closes #5, could not be read"))
+        self.timeline[5] = None
+        fix_hold.sweep(self.loop, self.st)
+        done, why = issue_deps.met(self.loop, 5)
+        self.assertIsNone(done)
+        self.assertIn("timeline could not be read in full", why)
+        self.assertEqual((self.enqueued, self.st.dep_waits()), ([], [12]))
 
     def test_unreadable_facts_never_start_blocked_work(self):
         self.depends(12, on=5)
