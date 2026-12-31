@@ -19,7 +19,7 @@ from contextlib import closing, redirect_stdout
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from diaktoros import config, gate, inference_proxy, pacing, retry_action  # noqa: E402
+from diaktoros import cancel_action, config, desktop_api, gate, inference_proxy, pacing, retry_action, run_supervisor  # noqa: E402
 from diaktoros.cli import operations  # noqa: E402
 from diaktoros.config import lists  # noqa: E402
 from diaktoros.run_supervisor import Supervisor, views  # noqa: E402
@@ -356,6 +356,85 @@ class ClearHold(tp.ProductionBase):
                 self.assertIn(f"hold cleared: openai-codex as profile {profile}", out)
                 self.assertIsNone(pacing.held(mine))
                 self.assertIsNotNone(pacing.held(theirs))
+
+    def test_only_the_runs_of_seats_the_loop_has_are_made_due(self):
+        """#3670: which held runs ``--clear-hold`` re-arms on a shared ``default``: the reviewer's,
+        and the adjudicator's only when the loop has one; never another profile's or a cap's."""
+        later = time.time() + 7200
+        pacing.hold(self.account, later, "openai-codex answered 429")
+        self.run_production(lambda *a, **k: self.fail("launched into a held account"))
+        shared = pacing.account_key("openai-codex", self.inference.upstream, "default")
+        cap = run_supervisor.daily_hold_line("reviewer", run_supervisor.DAILY_TURN_CAP, 1, "00:00")
+        waiting = {"reviewer": ("reviewer", pacing.hold_line("reviewer", "openai-codex", later)),
+                   "adjudicator": ("adjudicator",
+                                   pacing.hold_line("adjudicator", "openai-codex", later)),
+                   "capped": ("reviewer", cap)}
+        with closing(sqlite3.connect(self.ledger)) as con, con:
+            for number, (name, (seat, error)) in enumerate(waiting.items(), 20):
+                con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,turn_key,state,created,"
+                            "updated,error) SELECT ?,?,repo,?,head,?,'',state,created,updated,? "
+                            "FROM runs WHERE seat='fixer'", (name, name, number, seat, error))
+            con.execute("UPDATE runs SET id='fixer' WHERE seat='fixer'")
+        seats = {**self.raw["seats"], "reviewer": {"profile": "default", "route": "r"}}
+        for block, asked, due in (({}, "reviewer", {"reviewer"}),
+                                  ({"route": "b"}, "reviewer", {"reviewer", "adjudicator"}),
+                                  ({"route": "b"}, "adjudicator", {"reviewer", "adjudicator"})):
+            with self.subTest(adjudicator=block, seat=asked):
+                self.loop = config.normalize({**self.raw, "seats": seats, "adjudicator": block})
+                pacing.hold(shared, later, "openai-codex answered 429")
+                with closing(sqlite3.connect(self.ledger)) as con, con:
+                    con.execute("UPDATE runs SET retry_at=?", (later,))
+                rc, out = self.cli("clear_hold", True, "seat", asked)
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"{len(due)} held run(s) due now", out)
+                with closing(sqlite3.connect(self.ledger)) as con:
+                    times = dict(con.execute("SELECT id, retry_at FROM runs"))
+                self.assertEqual({name for name, at in times.items() if at <= time.time()}, due)
+                self.assertEqual({name for name, at in times.items() if at == later},
+                                 {"fixer", "capped", "reviewer", "adjudicator"} - due)
+
+    def test_a_run_held_before_its_seat_was_turned_off_is_not_told_to_clear_the_hold(self):
+        """#3670: status, explain, the Desktop and the notice name what works, and it does."""
+        pacing.hold_unavailable(self.account, "x" * 300)      # the longest reason a hold keeps
+        on = config.normalize({**self.raw, "adjudicator": {"route": "b", "profile": "fix"}})
+        refused = "has no profile"
+        for loop, off in ((on, False), (self.loop, True)):
+            with self.subTest(off=off):
+                self.loop, notices = loop, []
+                with mock.patch("diaktoros.observer.notify",
+                                side_effect=lambda *a, **k: notices.append(k["outcome"])):
+                    row = self.run_production(lambda *a, **k: self.fail("launched"), loop=loop,
+                                              seat="adjudicator")
+                self.assertTrue(row["error"].startswith("held: adjudicator provider unavailable ("))
+                out = io.StringIO()
+                with mock.patch.object(operations, "_ledger_path", return_value=self.ledger), \
+                        mock.patch.object(run_supervisor, "production_ledger",
+                                          return_value=self.ledger), \
+                        mock.patch.object(config, "readable_loops", return_value=([loop], [])), \
+                        redirect_stdout(out):
+                    operations._print_ledger_runs(loop, 8, "run: ", 10)
+                    status = out.getvalue()
+                    operations._print_held(loop, 8, {"head": row["head"], "blockers": [],
+                                                     "next": {"action": "none"}})
+                    explain = out.getvalue()[len(status):]
+                    desktop = desktop_api.pr_view("widgets", 8)["stuck"][0]["next"]
+                for said in (status, explain, desktop, *notices):
+                    self.assertEqual(refused in said, off, said)
+                    self.assertEqual(f"--run {row['id']}`" in said, off, said)
+                    self.assertIn("--seat adjudicator --clear-hold`", said)   # whole, not cut
+                    self.assertEqual("once the account is usable again" in said, not off, said)
+                self.assertEqual(len(notices), 1)
+        # Both ways out work: the seat set up again reopens the account, and cancel drops the run.
+        rc, out = self.cli("clear_hold", True, "seat", "adjudicator")
+        self.assertEqual(rc, 2, out)              # an older notice may still name the command
+        self.assertIn("`hermes dk status --loop widgets` names what moves it", out)
+        self.loop = on
+        rc, out = self.cli("clear_hold", True, "seat", "adjudicator")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1 held run(s) due now", out)
+        result = cancel_action.perform(self.loop, run_id=row["id"], ledger=self.ledger)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.rows()["adjudicator"]["state"], "cancelled")
 
     def cli(self, *argv):
         args = argparse.Namespace(loop="widgets", pr=None, seat=None, clear_hold=False)

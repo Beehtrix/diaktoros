@@ -715,12 +715,13 @@ def dependency_view(db: str | Path, repo: str, pr: int | None = None,
 BUDGET_KILL = 'turn budget (sandbox stopped'
 
 
-def describe_run(row: dict, loop_id: str = 'LOOP') -> str:
-    """One operator line: state, reason and the next step for a ``runs_view`` row."""
+def describe_run(row: dict, loop_id: str = 'LOOP', loop: dict | None = None) -> str:
+    """One operator line: state, reason and the next step for a ``runs_view`` row. ``loop`` as in
+    ``next_step``."""
     text = (f"{row['seat']} #{row['pr']} @ {str(row['head'])[:7]} {row['state']}"
             + (f" ({row['turn_key']})" if row.get('turn_key') else '')
             + f" — {row['error'] or 'no reason recorded'}")
-    return f"{text}; {next_step(row, loop_id)}; {hold_explanation(row)['text']}"
+    return f"{text}; {next_step(row, loop_id, loop)}; {hold_explanation(row)['text']}"
 
 
 # The structured hold reasons a waiting ledger row can carry (#674), keyed by
@@ -821,10 +822,19 @@ def hold_explanation(row: dict) -> dict:
             'next_eligible_start': due, 'operator_action': 'inspect', 'text': text}
 
 
-def _held_step(row: dict, loop_id: str) -> str:
+def no_account(loop: dict | None, seat: str) -> bool:
+    """Whether ``retry --clear-hold`` refuses ``seat`` in this loop: a run held before its seat was
+    turned off outlives it, and the command has no account to reopen for it (#3670). False when
+    the caller has no loop to ask."""
+    from .. import pacing
+    return loop is not None and not pacing.account_profile(loop, seat)
+
+
+def _held_step(row: dict, loop_id: str, loop: dict | None = None) -> str:
     """A pacing hold's next step (#619): when its recorded recheck falls, by the clock as well
     as in seconds, and how to run it sooner. An account hold (a usage window or an unavailable
-    provider) is reopened by ``retry --clear-hold``; a daily cap by raising it, then ``retry``."""
+    provider) is reopened by ``retry --clear-hold``, once the loop has the seat (``no_account``);
+    a daily cap by raising it, then ``retry``."""
     from .. import pacing
     error = str(row.get('error') or '')
     due_at = row.get('retry_at')
@@ -835,6 +845,11 @@ def _held_step(row: dict, loop_id: str) -> str:
     if login := token_refused.held_login(error):
         return f"{step}; replace {login}'s token if it expired or was revoked"
     if run_supervisor.account_hold(error):
+        if no_account(loop, row['seat']):
+            return (f"{step}; the {row['seat']} seat is off or has no profile in this loop, so "
+                    f"`--clear-hold` is refused for it: drop this run with `hermes dk cancel --loop "
+                    f"{loop_id} --run {row['id']}`, or set the seat up again, then `hermes dk retry "
+                    f"--loop {loop_id} --seat {row['seat']} --clear-hold`")
         return (f"{step}; to run it sooner once the account is usable again: `hermes dk retry "
                 f"--loop {loop_id} --seat {row['seat']} --clear-hold`")
     flag = run_supervisor.hold_remedy(row['seat'], error)
@@ -864,9 +879,9 @@ def _retry_step(row: dict, due: int) -> str:
             "sweep; a start still depends on host eligibility)")
 
 
-def next_step(row: dict, loop_id: str = 'LOOP') -> str:
+def next_step(row: dict, loop_id: str = 'LOOP', loop: dict | None = None) -> str:
     """What moves a failed, waiting, uncertain or push-policy-cancelled ``runs_view`` row on
-    (#53)."""
+    (#53). ``loop``, when given, is asked whether it still has a held run's seat (#3670)."""
     # Presentation must not recommend a reset/re-admission over durable write evidence.
     # The admission policy is unchanged; Supervisor.retry remains authoritative.
     if row.get('write') is not None and row['state'] in ('waiting', 'cancelled'):
@@ -874,7 +889,7 @@ def next_step(row: dict, loop_id: str = 'LOOP') -> str:
     if row['state'] == 'uncertain' and row.get('write') is None:
         return 'outcome uncertain — never replayed; inspect external state'
     if row['state'] == 'waiting' and str(row.get('error') or '').startswith('held: '):
-        return _held_step(row, loop_id)
+        return _held_step(row, loop_id, loop)
     if row['state'] == 'waiting':
         due = max(0, int((row['retry_at'] or 0) - time.time()))
         if run_supervisor.LIMIT_WAIT in str(row.get('error') or ''):

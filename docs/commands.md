@@ -3115,7 +3115,9 @@ clears every hold on the seat's profile, a provider's own 429 window too, with t
 provider-failure counts behind it. Then it makes this loop's runs held on a closed account due
 now, on every seat of that profile, and starts a worker. A turn that meets the same outage or
 429 holds the account again. A seat the loop doesn't have (an adjudicator with no route, triage
-that is off) has no account: the command refuses and clears nothing. An adjudicator with a route
+that is off) has no account: the command refuses and clears nothing. A run held before its seat was
+turned off stays queued, and its next step and `held` notice say so: drop it with
+[`cancel --run`](#cancel), or set the seat up again and then clear the hold. An adjudicator with a route
 and no profile named runs as `default`, so that is the profile it reopens. An account whose hold
 had already lapsed but whose outage strikes or failure count were still there is named too
 (`no live hold; its counts reset`): those counts would have doubled the next outage window or

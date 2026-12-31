@@ -35,6 +35,25 @@ def feed_clause(row) -> str:
             'uncertain': ' · PR comment POST outcome unknown'}.get(row['comment'], '')
 
 
+def _sooner(row, run_id: str, loop: dict) -> str:
+    """The tail of a pacing hold's ``held`` notice: how to run it sooner, or ``""`` when no
+    command does. A notice is cut at 400 characters, so each form is short."""
+    error, seat = str(row["error"] or ""), row["seat"]
+    flag = run_supervisor.hold_remedy(seat, error)
+    if flag:
+        return (f" · to run it sooner, raise the cap (`{flag}`), then `retry "
+                f"--pr {row['pr']} --seat {seat}`")
+    if not run_supervisor.account_hold(error):
+        return ""
+    if views.no_account(loop, seat):
+        # Its seat was turned off under it (#3670): ``--clear-hold`` would be refused.
+        return (f" · its seat has no profile: `cancel --run {run_id}`, or set it up again, "
+                f"then `retry --seat {seat} --clear-hold`")
+    # A closed account (#619): reopened by hand once it is usable again.
+    return (f" · to run it sooner once the account is usable again, "
+            f"`retry --seat {seat} --clear-hold`")
+
+
 class OperatorNotices:
     """The operator-notice methods of :class:`~diaktoros.run_supervisor.Supervisor`."""
 
@@ -480,6 +499,10 @@ class OperatorNotices:
                                   "WHERE id=?", (run_id,)).fetchone()
             if row is None:
                 return
+            from .. import config, fix_retry, observer, state as state_mod
+            loop = config.by_repo(row["repo"])
+            if loop is None:
+                return
             event = "failed"
             if state == "waiting" and str(row["error"] or "").startswith(run_supervisor.CI_HOLD):
                 if " — conflicts with " in str(row["error"]):
@@ -498,15 +521,7 @@ class OperatorNotices:
             elif state == "waiting" and str(row["error"] or "").startswith("held:"):
                 # A pacing hold (#219, #247): the run waits without spending a retry.
                 event, kind = "held", token_refused.notice_kind(row)
-                outcome = f"{row['seat']} {row['error']}"
-                flag = run_supervisor.hold_remedy(row["seat"], str(row["error"] or ""))
-                if flag:
-                    outcome += (f" · to run it sooner, raise the cap (`{flag}`), then `retry "
-                                f"--pr {row['pr']} --seat {row['seat']}`")
-                elif run_supervisor.account_hold(str(row["error"] or "")):
-                    # A closed account (#619): reopened by hand once it is usable again.
-                    outcome += (f" · to run it sooner once the account is usable again, "
-                                f"`retry --seat {row['seat']} --clear-hold`")
+                outcome = f"{row['seat']} {row['error']}{_sooner(row, run_id, loop)}"
             elif state == "waiting":
                 if (row["retries"] or 0) != 1:
                     return               # a later retry: the first one was already reported
@@ -518,10 +533,6 @@ class OperatorNotices:
             else:
                 outcome = f"{row['seat']} {state}: {row['error']}"
                 kind = state
-            from .. import config, fix_retry, observer, state as state_mod
-            loop = config.by_repo(row["repo"])
-            if loop is None:
-                return
             tail = ""
             if state == "failed":
                 try:

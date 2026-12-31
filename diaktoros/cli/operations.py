@@ -391,7 +391,7 @@ def _print_held(loop: dict, pr: int, report: dict) -> None:
     # another seat's newer turns at this head (#2613 review, F10).
     newest = {row["seat"]: row for row in held}
     for row in sorted(newest.values(), key=held.index) or [None]:
-        print(f"  {'next:':<12}" + (views.next_step(row, loop["id"]) if row
+        print(f"  {'next:':<12}" + (views.next_step(row, loop["id"], loop) if row
                                     else report['next']['action']))
 
 
@@ -448,7 +448,7 @@ def _print_ledger_runs(loop: dict, pr: int | None, prefix: str, limit: int) -> l
         print(f"{prefix}note: no fresh open-PR listing from the watchdog — whether these PRs are "
               "still open is unknown")
     for row in rows[-limit:]:
-        print(prefix + views.describe_run(row, loop["id"]))
+        print(prefix + views.describe_run(row, loop["id"], loop))
         if row.get("detail") and pr is not None:
             for line in str(row["detail"]).splitlines()[-6:]:
                 print(f"{' ' * len(prefix)}| {line[:200]}")
@@ -1153,7 +1153,8 @@ def _retry_clear_hold(args, loop: dict) -> bool:
         return True
     result = retry_action.clear_hold(loop, args.seat, ledger=_ledger_path())
     if not result["profile"]:
-        print(f"retry: the {args.seat} seat has no profile in loop {loop['id']}: no account to reopen")
+        print(f"retry: the {args.seat} seat has no profile in loop {loop['id']}: no account to reopen "
+              f"(a run it left held: `hermes dk status --loop {loop['id']}` names what moves it)")
         return True
     for key in result["cleared"] + result["reset"]:   # reset: no live hold, its counts (#2148)
         what = "hold cleared" if key in result["cleared"] else "no live hold; its counts reset"
