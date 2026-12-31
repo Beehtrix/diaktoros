@@ -286,7 +286,7 @@ class Publish(Fixture):
                 before = {p.name: p.read_bytes() for p in out.iterdir()}
                 with self.failing_flock(code), \
                         mock.patch.object(pub, "ROOT", out), \
-                        mock.patch.object(pub, "publish", lambda raw: real(raw, out)), \
+                        mock.patch.object(pub, "publish", lambda raw, out=out: real(raw, out)), \
                         contextlib.redirect_stdout(io.StringIO()), \
                         contextlib.redirect_stderr(err):
                     self.assertEqual(pub.main([str(source)]), 1)
