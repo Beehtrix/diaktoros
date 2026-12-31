@@ -127,6 +127,8 @@ class Scan(unittest.TestCase):
                     "diaktoros/stats_public.py::closed_listing::/repos/{}/issues?state=closed"
                     "&per_page=100",
                     "diaktoros/issue_deps.py::met::/repos/{}/issues/{}/events?per_page=100",
+                    "diaktoros/issue_deps.py::_merged_by_pr::/repos/{}/issues/{}/timeline"
+                    "?per_page=100",
                     "diaktoros/gh.py::branch_rules_read::/repos/{}/rules/branches/{}"
                     "?per_page=100",
                     "diaktoros/gh.py::rulesets_read::/repos/{}/rulesets?per_page=100"

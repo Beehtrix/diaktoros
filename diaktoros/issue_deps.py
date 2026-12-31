@@ -7,7 +7,9 @@ rules for both: ``declare_problem``/``declare``, ``waive`` and ``listing`` (``ro
 ``one_shot_action`` only call them. A prerequisite counts as done only on evidence that its implementation is in the base:
 
 - an issue-fix PR the ledger recorded for it, merged into the base; or
-- the issue closed by a commit GitHub says the base contains (a ``Fixes #A`` merge).
+- the issue closed by a commit GitHub says the base contains (``Fixes #A`` in its message); or
+- a pull request of this repository whose description closes the issue, merged into the base
+  since the issue was last reopened (#3528). GitHub names no commit on the close such a merge makes.
 
 Closing A any other way is not done: B keeps waiting until a maintainer waives the dependency.
 An unreadable fact is never guessed: B waits, and the reason says GitHub could not be read. An
@@ -20,6 +22,8 @@ A waiver removes the dependency and records who waived it and when beside the re
 from __future__ import annotations
 
 from . import gh
+from .issue_facts import closing_references
+from .util import epoch
 
 EVENT_PAGES = 3
 
@@ -99,6 +103,43 @@ def _fix_prs(loop: dict, number: int) -> list[int]:
         return issue_fix_prs_on(con, loop["repo"], number)
 
 
+def _closing_prs(loop: dict, number: int, timeline: list[dict]) -> list[int]:
+    """This repository's merged pull requests that ``timeline`` says close ``number``, newest
+    first. One merged before the issue was last reopened is left out: that fix did not hold."""
+    reopened = max((epoch(event.get("created_at")) for event in timeline
+                    if event.get("event") == "reopened"), default=0.0)
+    found = set()
+    for event in timeline:
+        if event.get("event") != "cross-referenced":
+            continue
+        source = (event.get("source") or {}).get("issue") or {}
+        merged = epoch((source.get("pull_request") or {}).get("merged_at"))
+        if (merged > reopened and not elsewhere(loop, source)
+                and number in closing_references(loop["repo"], source.get("body"))):
+            found.add(source["number"])
+    return sorted(found, reverse=True)
+
+
+def _merged_by_pr(loop: dict, number: int) -> tuple[bool | None, str]:
+    """Did a pull request that closes ``number`` merge into the base (#3528)? Answers as ``met``
+    does, with no reason when none did. The timeline only names candidates; each is read itself,
+    since only the pull request names its base. One unreadable candidate leaves the answer unknown
+    unless another one settles it."""
+    timeline, why = gh._read_pages(
+        loop, f"/repos/{loop['repo']}/issues/{number}/timeline?per_page=100",
+        "timeline event", EVENT_PAGES, login=loop["read_token"])
+    if timeline is None:
+        return None, f"#{number}'s timeline could not be read in full ({why})"
+    unread = ""
+    for pr in _closing_prs(loop, number, timeline):
+        data = gh.api(loop, gh.pr_path(loop, pr), login=loop["read_token"])
+        if not isinstance(data, dict) or data.get("number") != pr:
+            unread = unread or f"PR #{pr}, which closes #{number}, could not be read"
+        elif data.get("merged_at") and (data.get("base") or {}).get("ref") == loop["base"]:
+            return True, f"PR #{pr}, which closes #{number}, merged into {loop['base']}"
+    return (None if unread else False), unread
+
+
 def met(loop: dict, prerequisite: int) -> tuple[bool | None, str]:
     """Is ``prerequisite``'s implementation merged into the base? ``(True, evidence)``,
     ``(False, why not yet)`` or ``(None, what could not be read)``. The issue is read first, so
@@ -130,6 +171,9 @@ def met(loop: dict, prerequisite: int) -> tuple[bool | None, str]:
             return None, f"whether {base} contains {closer[:7]} could not be read"
         if inside:
             return True, f"#{prerequisite} was closed by {closer[:7]}, which {base} contains"
+    done, why = _merged_by_pr(loop, prerequisite)
+    if done is not False:
+        return done, why
     return False, (f"#{prerequisite} was closed without an implementation merged into {base} — "
                    f"waive it with `hermes dk depends --loop {loop['id']} --issue <dependent> "
                    f"--waive {prerequisite}` if it should not block")
