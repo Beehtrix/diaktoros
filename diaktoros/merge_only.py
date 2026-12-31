@@ -52,7 +52,7 @@ def _read(loop: dict, path: str):
 def _files(loop: dict, base: str, head: str):
     """The PR side's diff from ``base`` to ``head`` as (path, status, blob); ``TOO_LARGE`` when
     GitHub may have cut the list; None unreadable."""
-    data = _read(loop, f"/repos/{loop['repo']}/compare/{base}...{head}")
+    data = _read(loop, f"/repos/{loop['repo']}/compare/{gh.ref_path(base)}...{head}")
     if not isinstance(data, dict) or not isinstance(data.get("files"), list):
         return None
     files = data["files"]
@@ -75,7 +75,7 @@ UNDECIDED_WHY = ("whether a change request carries over the merge to this head i
 def _on_base(loop: dict, commit: str) -> bool | None:
     """Whether ``commit`` is on the loop's base branch (an ancestor of its tip, or the tip), or
     None unreadable. A merge from any other branch is not a base merge (#2757 review, F2)."""
-    data = _read(loop, f"/repos/{loop['repo']}/compare/{commit}...{loop['base']}")
+    data = _read(loop, f"/repos/{loop['repo']}/compare/{commit}...{gh.ref_path(loop['base'])}")
     if not isinstance(data, dict) or not isinstance(data.get("status"), str):
         return None
     return data["status"] in ("identical", "ahead") and data.get("behind_by") == 0

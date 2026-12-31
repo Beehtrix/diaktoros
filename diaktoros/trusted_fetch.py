@@ -508,7 +508,7 @@ def _base_head(loop: dict, repo: str, head: str, reader: str) -> None:
     the metadata bound once the base was 50 commits ahead, and every queued issue fix failed
     staging with "GitHub response exceeds bounds" (2026-10-27).
     """
-    compare = _json(loop, f"/repos/{repo}/compare/{loop.get('base')}...{head}", reader)
+    compare = _json(loop, f"/repos/{repo}/compare/{gh.ref_path(loop.get('base'))}...{head}", reader)
     if not isinstance(compare, dict) or compare.get("status") not in ("identical", "behind"):
         raise FetchDenied("base commit is no longer on the base branch")
 
@@ -587,7 +587,7 @@ def stage_merge_base(loop: dict, *, repo: str, number: int, head: str, ref: str,
     PR's diff is against. Returns ``(checkout, merge_base_sha)``; refuses as ``stage`` does, and
     lists what it leaves out in ``not_exported`` as ``stage`` does."""
     reader = _identity(loop, repo, number, head, ref, role)
-    compare = _json(loop, f"/repos/{repo}/compare/{loop.get('base')}...{head}?per_page=1", reader)
+    compare = _json(loop, f"/repos/{repo}/compare/{gh.ref_path(loop.get('base'))}...{head}?per_page=1", reader)
     base = ((compare.get("merge_base_commit") or {}).get("sha")
             if isinstance(compare, dict) else None)
     if not isinstance(base, str) or not _SHA.fullmatch(base):

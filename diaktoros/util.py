@@ -13,6 +13,7 @@ from pathlib import Path
 import secrets
 import sys
 import time
+import urllib.parse
 from typing import NoReturn
 from . import envnames
 
@@ -37,6 +38,13 @@ LOCK_NAMES: set[str] = set()
 
 # A PR, issue or finding number as state files store it: at most this many ASCII digits.
 NUMBER_DIGITS_MAX = 18
+
+
+def ref_path(name) -> str:
+    """A branch, tag or ref name as it goes into a GitHub request path. Git allows ``#``, ``%``
+    and ``?`` in a name; raw in a URL a ``#`` starts the fragment, and the request is for another
+    ref. ``/`` is kept: GitHub takes ``heads/a/b`` as written."""
+    return urllib.parse.quote(str(name), safe="/")
 
 
 def plain_number(text) -> int | None:

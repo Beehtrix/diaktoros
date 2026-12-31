@@ -108,7 +108,7 @@ def read(loop: dict, login: str | None = None) -> Protection:
             elif rule.get("type") == "pull_request":
                 found.approvals = max(found.approvals,
                                       _count(params.get("required_approving_review_count")))
-    classic = gh.request(loop, f"/repos/{loop['repo']}/branches/{base}/protection", login=login)
+    classic = gh.request(loop, f"/repos/{loop['repo']}/branches/{gh.ref_path(base)}/protection", login=login)
     if classic.status != 404 and (classic.error or not isinstance(classic.data, dict)):
         found.unread.append(f"classic branch protection ({gh.one_line(classic.error or 'no answer')})")
     elif isinstance(classic.data, dict):

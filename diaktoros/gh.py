@@ -33,7 +33,7 @@ import urllib.parse
 import urllib.request
 from typing import NamedTuple
 
-from .util import epoch, log, lost
+from .util import epoch, log, lost, ref_path
 from . import envnames, gh_paging, token_refused, token_store
 
 API = "https://api.github.com"
@@ -575,7 +575,7 @@ def branch_rules_read(loop: dict, base: str,
     A 404 on the first page is GitHub saying the branch has no rules, read as ``([], "")`` as
     the callers always have; a failed later page leaves the whole listing unknown (#2299).
     """
-    path = f"/repos/{loop['repo']}/rules/branches/{base}?per_page=100"
+    path = f"/repos/{loop['repo']}/rules/branches/{ref_path(base)}?per_page=100"
     rules, error = _read_pages(loop, path, "branch rule", MAX_RULE_PAGES, login=login)
     if rules is None and re.match(r"branch rule page 1: HTTP 404\b", error):
         return [], ""

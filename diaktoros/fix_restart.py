@@ -178,7 +178,7 @@ def check(loop: dict, issue: int, pr: int) -> str:
         raise Refused(f"the ledger has no issue fix of #{issue} that opened PR #{pr}")
     round_failed(loop, pr, head)
     branch = config.ISSUE_FIX_BRANCH.format(number=issue)
-    existing, error = gh.fetch(loop, f"/repos/{loop['repo']}/git/ref/heads/{branch}",
+    existing, error = gh.fetch(loop, f"/repos/{loop['repo']}/git/ref/heads/{gh.ref_path(branch)}",
                                login=reader)
     if gh.status_of(error) == 404:
         return head                        # absent, as the push's lease requires

@@ -367,7 +367,7 @@ def unlisted_changes(loop: dict, repo: str, base: str, head: str,
     tree and drops every path the listing already named. Raises when any of it is unreadable.
     """
     from .. import gh
-    data, error = gh.fetch(loop, f"/repos/{repo}/compare/{base}...{head}?per_page=1",
+    data, error = gh.fetch(loop, f"/repos/{repo}/compare/{gh.ref_path(base)}...{head}?per_page=1",
                            login=loop['read_token'])
     merge_base = (data.get('merge_base_commit') or {}).get('sha') if isinstance(data, dict) else None
     if error or not isinstance(merge_base, str):

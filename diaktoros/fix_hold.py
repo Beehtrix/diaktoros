@@ -95,7 +95,7 @@ def _queue_fix(loop: dict, number: int, turn_key: str, settle: bool,
 
 def _base_tip(loop: dict) -> str:
     """The base branch's current commit; raises ``RuntimeError`` when it can't be read."""
-    ref = gh.api(loop, f"/repos/{loop['repo']}/git/ref/heads/{loop['base']}",
+    ref = gh.api(loop, f"/repos/{loop['repo']}/git/ref/heads/{gh.ref_path(loop['base'])}",
                  login=loop["read_token"])
     base = ((ref or {}).get("object") or {}).get("sha") if isinstance(ref, dict) else None
     if not isinstance(base, str) or len(base) != 40:

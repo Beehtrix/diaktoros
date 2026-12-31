@@ -56,7 +56,7 @@ def _plural(n: int, word: str) -> str:
 def _target_sha(loop: dict, target: str, comparison) -> str:
     """The commit ``target`` names now: GitHub's answer, else the compare's last commit when the
     compare listed every commit. Empty when neither can be read."""
-    resp = gh.request(loop, f"/repos/{doctor.UPSTREAM_REPO}/commits/{target}")
+    resp = gh.request(loop, f"/repos/{doctor.UPSTREAM_REPO}/commits/{gh.ref_path(target)}")
     sha = resp.data.get("sha") if isinstance(resp.data, dict) else None
     if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha):
         return sha
