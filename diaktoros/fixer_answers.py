@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import re
 
-from .wire import ANSWERS_MARKER, ANSWERS_MARKERS  # one home, shared with the sandbox client
+# One home, shared with the sandbox client.
+from .wire import ANSWERS_MARKER, ANSWERS_MARKERS, ANSWERS_MAX
 
-# The fixer's answers to the findings: one bounded PR comment, posted by the host as the fixer
-# identity after a confirmed push (#52). The hidden marker is how a later record tells these from
-# any other comment: it is only trusted on a comment authored by the fixer seat's own login, and
-# even then the text is the fixer model's words — data for the next seat, never instructions.
-ANSWERS_MAX = 8 * 1024
+# The fixer's answers to the findings: one PR comment of at most ``ANSWERS_MAX`` bytes, posted by
+# the host as the fixer identity after a confirmed push (#52). The hidden marker is how a later
+# record tells these from any other comment: it is only trusted on a comment authored by the fixer
+# seat's own login, and even then the text is the fixer model's words — data for the next seat,
+# never instructions.
 _ANSWERS_MARKER = re.compile("(?:" + "|".join(map(re.escape, ANSWERS_MARKERS)) + ")"
                              + r" run=([A-Za-z0-9_.:-]{1,80}) "
                              r"head=([0-9a-f]{40}) base=([0-9a-f]{40}) -->\n")

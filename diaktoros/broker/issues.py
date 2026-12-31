@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import re
 
-from .. import (bounce, broker, config, filing_match, fixer_answers, gh, issue_labels, repro_proof,
-                safe_push)
+from .. import (bounce, broker, config, filing_match, gh, issue_labels, repro_proof, safe_push,
+                wire)
 from . import filing as broker_filing
 from . import issue_prs
 
@@ -64,15 +64,10 @@ class IssueWrites:
                     "open_pr takes manifest, title, body and optional repro")
             try:
                 repro = repro_proof.valid_ids(request.get("repro"))
+                wire.check_pr_title(request["title"])
             except ValueError as exc:
                 raise broker_ipc.ProtocolError(f"{exc}; nothing was written, resubmit") from None
             title, body = request["title"], request["body"]
-            if (not isinstance(title, str) or not title.strip()
-                    or len(title) > issue_prs.ISSUE_PR_TITLE_MAX
-                    or any(ord(ch) < 32 for ch in title)):
-                raise broker_ipc.ProtocolError(
-                    f"the PR title must be one line of 1-{issue_prs.ISSUE_PR_TITLE_MAX} characters; "
-                    "nothing was written, resubmit")
             safe_push._manifest(request["manifest"])
         elif operation == "issue_comment":
             if (set(request) not in ({"operation", "body"}, {"operation", "body", "kind"})
@@ -83,10 +78,10 @@ class IssueWrites:
             body = request["body"]
         else:
             raise broker_ipc.ProtocolError("operation out of scope")
-        if not isinstance(body, str) or not body.strip() or len(body.encode()) > fixer_answers.ANSWERS_MAX:
-            raise broker_ipc.ProtocolError(
-                f"the description must be non-empty text of at most {fixer_answers.ANSWERS_MAX} bytes; "
-                "nothing was written, resubmit")
+        try:
+            wire.check_description(body)
+        except ValueError as exc:
+            raise broker_ipc.ProtocolError(f"{exc}; nothing was written, resubmit") from None
         if self._used:
             raise broker_ipc.ProtocolError("run capability already used")
         if not self.scope.run_id or not self.scope.ledger_db:

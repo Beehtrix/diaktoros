@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from .. import broker
+from ..wire import ISSUE_PR_TITLE_MAX  # noqa: F401 - shared with the sandbox client (#3939)
 
 
 def authorize_issue_fix(loop: dict, *, repo: str, number: int, plan_first: bool = False) -> str:
@@ -56,7 +57,6 @@ def authorize_issue_fix(loop: dict, *, repo: str, number: int, plan_first: bool 
     return fixer
 
 
-ISSUE_PR_TITLE_MAX = 120               # the model's part; the host adds the issue numbers
 _REF_GROUP = re.compile(r"\s*\(\s*(#\d+(?:\s*,\s*#\d+)*)\s*\)")
 _CLOSING = ",.;:!?)]}"                  # needs no space before it
 

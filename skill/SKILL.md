@@ -131,8 +131,10 @@ operator and no fixer turn starts. Your one publish is a push followed by the re
    the request — the only way your side reaches the next reviewer and the adjudicator (your final
    summary is not published). You cannot comment any other way, and a comment whose POST outcome
    is unknown is not retried. The broker's `ok` answer says how the comment went (`answers`:
-   `posted`, `uncertain` or `denied`); report that. If a write is refused, stop and say so plainly;
-   never describe a fix as published without an `ok`.
+   `posted`, `uncertain` or `denied`); report that. A refusal that ends "nothing was
+   written, resubmit", or that the client made before sending, leaves the write unspent: correct
+   the request and send it again. After any other refusal, stop and say so plainly; an uncertain or
+   unknown outcome is never retried. Never describe a fix as published without an `ok`.
    The comment is **public** to everyone who can see the PR: write it for that audience, and never
    include secrets, credentials or anything from outside this repository.
 6. **If your steps run out before a fix is ready**, do not push unfinished work. Leave your draft
@@ -194,6 +196,11 @@ python -P -m diaktoros.broker_client issue_comment --body-file /tmp/why.md
 saying it fixes the issue, and requests the loop's reviewer; the same limits as a fixer push apply.
 If you cannot fix it (unclear, too large, or it needs a decision), do not open a PR: post why with
 `issue_comment` so a person can pick it up. You cannot review, merge or close anything.
+
+A refusal that ends "nothing was written, resubmit", or that the client made before sending (a
+title over 120 characters, a description over 8 KiB, more than 8 `--repro` ids), leaves your write
+unspent: correct the request and send it again. Any other refusal is final, and an uncertain or
+unknown outcome is never retried.
 
 ## If you are the shadow
 
