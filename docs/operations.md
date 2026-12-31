@@ -955,8 +955,8 @@ than calling old history newly stalled. New head observations, not commit author
 drive reviewer stall clocks; an effective current-head approval ends that check.
 
 The default sweep budget is 600 seconds, per-read cap 20 seconds. The cap covers a read's whole
-answer, body included: an answer still arriving when it is spent fails as `Late`, and one over
-64 MiB fails as `TooLarge` (reading the status line and headers is limited per network read, not
+answer, body included: an answer still arriving when it is spent fails as `Late`, one over
+64 MiB as `TooLarge`, and one that ends before its declared length as `Short` (reading the status line and headers is limited per network read, not
 in total). Slow reads can stop
 remaining work; the next scheduled sweep starts fresh. The cron script may report
 failure while exiting zero: monitor output and state, not exit code alone. Never set

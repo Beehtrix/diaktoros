@@ -7,10 +7,15 @@ short of its declared length, reset the connection, or stop sending.
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import http.client
 import io
+import shutil
 import socket
+import ssl
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -120,6 +125,50 @@ class Deadline(Peer):
         self.assertEqual((response.data, response.error, response.status), ({"number": 7}, "", 200))
 
 
+class Framing(Peer):
+    """Review of #3926, F1 and F2: a short fixed-length body, and chunked framing."""
+    CHUNKED = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+
+    def test_a_body_shorter_than_its_declared_length_is_no_answer_and_is_not_stored(self):
+        """``read1`` hands back what came; the old ``read()`` raised IncompleteRead here."""
+        self.answers(head(200, 100) + b"{}")                # valid JSON, and 98 bytes short
+        with mock.patch.object(gh_cache, "store") as store:
+            response, _ = self.call()
+        self.assertIsNone(response.data)
+        self.assertEqual(response.error, "Short: the answer declares 100 bytes and ended after 2")
+        store.assert_not_called()
+        with mock.patch.object(github_app, "jwt", return_value="j"), \
+             mock.patch.object(github_app, "entry", return_value={"app_id": 5}):
+            self.assertIn("Short", github_app._as_app(LOOP, "an-app[bot]", "/app").error)
+
+    def test_a_whole_chunked_body_is_read(self):
+        self.answers(self.CHUNKED + b'd\r\n{"number": 7}\r\n0\r\n\r\n')
+        response, _ = self.call()
+        self.assertEqual((response.data, response.error), ({"number": 7}, ""))
+
+    def test_a_chunked_body_cut_inside_a_chunk_is_no_answer(self):
+        self.answers(self.CHUNKED + b'd\r\n{"numb')
+        with mock.patch.object(gh_cache, "store") as store:
+            response, _ = self.call()
+        self.assertIsNone(response.data)
+        self.assertTrue(response.error.startswith("IncompleteRead"), response.error)
+        store.assert_not_called()
+
+    def test_chunk_framing_sent_a_byte_at_a_time_ends_at_the_deadline(self):
+        """The chunk-size line, its extension and the trailers are read inside http.client, many
+        socket reads to one ``read1``: only shutting the socket bounds them."""
+        slow = {"a chunk extension": (b"", b"2;" + b"e" * 200 + b"\r\n{}\r\n0\r\n\r\n"),
+                "the trailers": (b"2\r\n{}\r\n0\r\n", b"X-Trailer: " + b"t" * 200 + b"\r\n\r\n")}
+        for name, (at_once, dripped) in slow.items():
+            with self.subTest(slow=name):
+                self.serve = lambda conn, at_once=at_once, dripped=dripped: (
+                    conn.sendall(self.CHUNKED + at_once), self.drip(conn, dripped, 0.03))
+                response, took = self.call(timeout=0.3)
+                self.assertIsNone(response.data)
+                self.assertTrue(response.error.startswith("Late: "), response.error)
+                self.assertLess(took, 0.6, "the framing does not outlast the call")
+
+
 class ErrorBody(Peer):
     """#3542: the status line and headers are the answer, whatever became of the body."""
 
@@ -147,6 +196,26 @@ class ErrorBody(Peer):
                     self.assertTrue(response.error.startswith("HTTP 502"), response.error)
                     self.assertEqual(len(self.records), 1, "one record for the one answer")
                     self.assertLess(took, 1.2)
+
+    def test_a_late_error_body_waits_what_is_left_of_the_call_on_both_transports(self):
+        """Review of #3926, F3: an HTTPError holds the response one level down, so the socket was
+        not found and the last read waited a whole new timeout."""
+        def serve(conn):
+            conn.sendall(head(502, 400))
+            time.sleep(0.3)                         # most of the call's time is gone...
+            conn.sendall(b"{")
+            self.stop.wait(3)                       # ...and then nothing more comes
+        self.serve = serve
+        response, took = self.call(timeout=0.4)
+        self.assertEqual((response.status, response.error), (502, "HTTP 502"))
+        self.assertLess(took, 0.6, "not the 0.7s of a second whole timeout")
+        began = time.monotonic()
+        with mock.patch.object(github_app, "jwt", return_value="j"), \
+             mock.patch.object(github_app, "entry", return_value={"app_id": 5}), \
+             mock.patch.object(gh, "_budgeted", return_value=0.4):
+            response = github_app._as_app(LOOP, "an-app[bot]", "/app")
+        self.assertEqual(response.status, 502)
+        self.assertLess(time.monotonic() - began, 0.6)
 
     def test_a_rejected_token_is_recorded_though_the_401s_body_was_cut(self):
         self.cut(401)
@@ -235,6 +304,52 @@ class Ceiling(Peer):
             with self.assertRaises(app_manifest.WizardError) as raised:
                 app_manifest.convert("abc")
         self.assertIn("TooLarge", str(raised.exception))
+
+
+@unittest.skipUnless(shutil.which("openssl"), "needs the openssl command to make a certificate")
+class Tls(unittest.TestCase):
+    """The API is HTTPS: the socket to shut is an SSLSocket. ``gh.API`` cannot be pointed at a
+    self-signed peer, so the reader is driven through ``http.client`` directly."""
+
+    def test_a_body_dripped_over_tls_ends_at_the_deadline(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        key, cert = f"{folder}/k.pem", f"{folder}/c.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key,
+                        "-out", cert, "-days", "1", "-subj", "/CN=localhost"],
+                       check=True, capture_output=True)
+        serving = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        serving.load_cert_chain(cert, key)
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def serve():
+            try:
+                with serving.wrap_socket(listener.accept()[0], server_side=True) as conn:
+                    conn.recv(65536)
+                    conn.sendall(head(200, 500))
+                    for _ in range(500):
+                        if stop.is_set():
+                            return
+                        conn.sendall(b"x")
+                        time.sleep(0.03)
+            except OSError:
+                pass
+        threading.Thread(target=serve, daemon=True).start()
+        trusting = ssl.create_default_context()
+        trusting.check_hostname, trusting.verify_mode = False, ssl.CERT_NONE
+        peer = http.client.HTTPSConnection("127.0.0.1", listener.getsockname()[1], timeout=5,
+                                           context=trusting)
+        self.addCleanup(peer.close)
+        peer.request("GET", "/")
+        response = peer.getresponse()
+        self.assertIsInstance(gh_body._socket(response), ssl.SSLSocket)
+        began = time.monotonic()
+        with self.assertRaises(gh_body.Late):
+            gh_body.read(response, {"content-length": "500"}, began + 0.3)
+        self.assertLess(time.monotonic() - began, 0.6)
 
 
 class StandIn(unittest.TestCase):
