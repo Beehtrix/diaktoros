@@ -23,6 +23,7 @@ from diaktoros.run_supervisor import ledger_schema
 
 REPO = "o/r"
 T = 1_790_000_000.0                       # 2026-09-21, UTC
+DAY = 86400
 SECRET = "ghp_" + "A" * 36
 LEAKS = ("TITLE-LEAK", "BODY-LEAK", "OUTPUT-LEAK", "/home/jeremy/.hermes", "drey-coe1",
          SECRET, "tokens_in", "tokens_out", "cost", "login", "title", "body", "4242")
@@ -121,6 +122,42 @@ class Export(unittest.TestCase):
         self.assertEqual(data["window"], {"first": "2026-09-21", "last": "2026-09-21",
                                           "prs": 3, "turns": 9})
         self.assertEqual(data["schema"], 1)
+
+    def add_runs(self, *runs):
+        """Add ``(number, seat, created)`` turns to the ledger."""
+        con = sqlite3.connect(self.db)
+        con.executemany("INSERT INTO runs (id, delivery, repo, pr, head, seat, state, created, "
+                        "updated) VALUES (?,?,?,?,'h',?,'succeeded',?,?)",
+                        [(f"x{n}", f"x{n}", REPO, number, seat, at, at)
+                         for n, (number, seat, at) in enumerate(runs)])
+        con.commit()
+        con.close()
+
+    def test_issue_runs_are_turns_not_prs(self):
+        self.add_runs((50, "triage", T + 30), (51, "issue_fixer", T + 31))        # #3553
+        window = self.export()["window"]
+        self.assertEqual((window["prs"], window["turns"]), (3, 11))
+
+    def test_a_window_of_issue_runs_only_has_no_prs(self):
+        self.add_runs((50, "triage", T + 2000), (51, "issue_fixer", T + 2000 + DAY))
+        data = stats_public.collect(self.loop, self.db, T + 1500, T + 2 * DAY, listing=listing)
+        self.assertEqual(data["window"], {"first": "2026-09-21", "last": "2026-09-22",
+                                          "prs": 0, "turns": 2})
+
+    def test_a_pr_with_several_turns_counts_once_beside_issue_runs(self):
+        self.add_runs((7, "fixer", T + 30), (7, "reviewer", T + 31), (50, "triage", T + 32),
+                      (50, "issue_fixer", T + 33))
+        window = self.export()["window"]
+        self.assertEqual((window["prs"], window["turns"]), (3, 13))
+
+    def test_window_bounds_hold_and_an_issue_run_still_sets_the_last_day(self):
+        since, until = T + 10 * DAY, T + 15 * DAY
+        self.add_runs((60, "reviewer", since - 1), (50, "triage", since),
+                      (61, "reviewer", since), (62, "reviewer", since + DAY),
+                      (51, "issue_fixer", until - DAY), (63, "reviewer", until))
+        data = stats_public.collect(self.loop, self.db, since, until, listing=listing)
+        self.assertEqual(data["window"], {"first": "2026-10-01", "last": "2026-10-05",
+                                          "prs": 2, "turns": 4})
 
     def test_no_title_body_output_token_cost_login_or_path_leaves_the_host(self):
         text = json.dumps(self.export(with_models=True))
