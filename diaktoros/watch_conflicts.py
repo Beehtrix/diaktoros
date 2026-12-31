@@ -312,8 +312,7 @@ def base_tip(loop: dict) -> str | None:
 
     A conflict turn merges this, not a PR's ``base.sha`` (the base as of the PR's last update).
     """
-    from urllib.parse import quote
-    ref = gh.api(loop, f"/repos/{loop['repo']}/git/ref/heads/{quote(loop['base'], safe='/')}",
+    ref = gh.api(loop, f"/repos/{loop['repo']}/git/ref/heads/{gh.ref_path(loop['base'])}",
                  login=loop["read_token"])
     obj = ref.get("object") if isinstance(ref, dict) else None
     sha = obj.get("sha") if isinstance(obj, dict) else None

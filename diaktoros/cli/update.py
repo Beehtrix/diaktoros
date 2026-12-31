@@ -60,7 +60,7 @@ def _commit_sha(value) -> str:
 
 def _target_sha(loop: dict, target: str) -> str:
     """The commit GitHub says ``target`` names now, or "" when that cannot be read."""
-    resp = gh.request(loop, f"/repos/{doctor.UPSTREAM_REPO}/commits/{target}")
+    resp = gh.request(loop, f"/repos/{doctor.UPSTREAM_REPO}/commits/{gh.ref_path(target)}")
     return _commit_sha(resp.data.get("sha")) if isinstance(resp.data, dict) else ""
 
 

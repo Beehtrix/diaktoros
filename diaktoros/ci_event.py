@@ -134,7 +134,7 @@ def handoff(loop: dict, st, log=log, by_head: dict | None = None) -> list[str]:
 def act(loop: dict, st, head: str, numbers: list[int]) -> list[str]:
     """What the sweep would do for ``head`` alone; what it acted on, for the decision record."""
     acted = []
-    base = gh.api(loop, f"/repos/{loop['repo']}/commits/{loop['base']}",
+    base = gh.api(loop, f"/repos/{loop['repo']}/commits/{gh.ref_path(loop['base'])}",
                   login=loop.get("read_token"))
     if isinstance(base, dict) and base.get("sha") == head:
         main_check.sweep(loop, st, log)

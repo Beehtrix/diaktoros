@@ -75,7 +75,7 @@ def read_issue(loop: dict, number: int) -> dict | None:
 
 def _in_base(loop: dict, sha: str) -> bool | None:
     """Does the base branch contain ``sha``? None when GitHub cannot say."""
-    data = gh.api(loop, f"/repos/{loop['repo']}/compare/{sha}...{loop['base']}",
+    data = gh.api(loop, f"/repos/{loop['repo']}/compare/{sha}...{gh.ref_path(loop['base'])}",
                   login=loop["read_token"])
     if not isinstance(data, dict) or not data.get("status"):
         return None

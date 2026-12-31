@@ -811,7 +811,7 @@ def base_requires_up_to_date(loop: dict) -> tuple[bool | None, str]:
                 and isinstance(params, dict)
                 and params.get("strict_required_status_checks_policy") is True):
             return True, ""
-    classic = gh.request(loop, f"/repos/{loop['repo']}/branches/{base}/protection/required_status_checks")
+    classic = gh.request(loop, f"/repos/{loop['repo']}/branches/{gh.ref_path(base)}/protection/required_status_checks")
     if classic.status != 404 and (classic.error or not isinstance(classic.data, dict)):
         unread.append(f"classic branch protection: {gh.one_line(classic.error or 'no answer')}")
     elif isinstance(classic.data, dict) and classic.data.get("strict") is True:
@@ -1052,7 +1052,7 @@ def check_branch_protection(loop: dict, offline: bool) -> Check | None:
                 params = rule.get("parameters") if isinstance(rule.get("parameters"), dict) else {}
                 have |= {str(c.get("context")) for c in params.get("required_status_checks") or []
                          if isinstance(c, dict) and c.get("context")}
-    classic = gh.request(loop, f"/repos/{loop['repo']}/branches/{base}/protection/required_status_checks")
+    classic = gh.request(loop, f"/repos/{loop['repo']}/branches/{gh.ref_path(base)}/protection/required_status_checks")
     if classic.status != 404 and (classic.error or not isinstance(classic.data, dict)):
         unread.append(f"classic branch protection ({gh.one_line(classic.error or 'no answer')})")
     elif isinstance(classic.data, dict):
@@ -1145,7 +1145,7 @@ class PluginComparison(NamedTuple):
 
 def compare_plugin(loop: dict, sha: str, target: str = "main") -> PluginComparison:
     """``sha`` (installed) compared with ``target`` (a branch, tag or sha) in the upstream repo."""
-    resp = gh.request(loop, f"/repos/{UPSTREAM_REPO}/compare/{sha}...{target}")
+    resp = gh.request(loop, f"/repos/{UPSTREAM_REPO}/compare/{sha}...{gh.ref_path(target)}")
     data = resp.data if isinstance(resp.data, dict) else {}
     commits = data.get("commits")
     commits = tuple(c for c in commits if isinstance(c, dict)) if isinstance(commits, list) else ()

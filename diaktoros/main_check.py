@@ -151,7 +151,7 @@ def sweep(loop: dict, st, log=lambda _msg: None) -> bool:
     writes are the flake rerun's POSTs, one per distinct failed workflow run and none when there
     is no rerun: #2283, #2537). True when a notice was sent now."""
     from . import observer
-    ref = gh.api(loop, f"/repos/{loop['repo']}/commits/{loop['base']}",
+    ref = gh.api(loop, f"/repos/{loop['repo']}/commits/{gh.ref_path(loop['base'])}",
                  login=loop.get("read_token"))
     head = ref.get("sha") if isinstance(ref, dict) else None
     if not isinstance(head, str) or not head:
