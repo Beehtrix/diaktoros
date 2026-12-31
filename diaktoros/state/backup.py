@@ -377,7 +377,10 @@ def _listed_files(loops: list[dict], lock: bool = True) -> tuple[
     files += _loop_files(lock)
     for key in backup_walk.HOST_FILES:
         path = config.host_path(key)
-        if stat.S_ISREG(backup_walk.kind(path, BackupError) or 0):
+        mode = backup_walk.kind(path, BackupError) or 0
+        if stat.S_ISLNK(mode):
+            raise BackupError(f"cannot back up symlinked host file {path}")
+        if stat.S_ISREG(mode):
             files.append((path, path, "file"))
     skipped: list[str] = []
     for key in backup_walk.HOST_DIRS:
