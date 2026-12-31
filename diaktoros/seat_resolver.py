@@ -258,6 +258,23 @@ def profile_endpoint(name, block):
     return url if same and row.auth_type == "api_key" else ""
 
 
+def built_in_wire(name, block, endpoint):
+    """The API mode Hermes gives built-in API-key provider ``name``, by the function its turn is
+    resolved with: ``endpoint`` is the profile's own URL when Hermes uses it. "" for a provider that
+    signs in another way, and "by key" for one that picks per model with its key, which is not read
+    here (its hook may ask the provider). Raises when this Hermes cannot say."""
+    from hermes_cli import auth, runtime_provider as rp
+    known = auth.resolve_provider(name)
+    row = auth.PROVIDER_REGISTRY.get(known)
+    if row is None or row.auth_type != "api_key":
+        return ""
+    if rp._per_model_profile(known) is not None:
+        return "by key"
+    return rp._api_key_provider_api_mode(
+        known, dict(block), "", endpoint or str(row.inference_base_url or ""),
+        str(block.get("default") or block.get("model") or ""), opencode_by_model=True) or ""
+
+
 def _hermes_facts(requested, block):
     """Hermes's OWN answers for the wire questions doctor needs. Read-only and credential-free:
     ``load_config`` only reads config.yaml, and the named-provider lookup's one secret read (a
@@ -308,6 +325,10 @@ def _hermes_facts(requested, block):
         except Exception as exc:    # a Hermes without one of these names: undecided, never "unused"
             facts["endpoint"] = str(block.get("base_url") or "")
             facts["endpoint_unknown"] = plain(exc)
+        try:
+            facts["wire"] = "" if name == "custom" else built_in_wire(name, block, facts["endpoint"])
+        except Exception:           # a Hermes that cannot say: doctor's own table decides
+            facts["wire"] = ""
     return facts
 
 
