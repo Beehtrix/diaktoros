@@ -138,10 +138,12 @@ class Select(unittest.TestCase):
     def test_the_default_budget_reaches_them_and_the_harness_1662(self):
         # #1662 review: the tests that only load watchdog.py came first, alphabetically mixed
         # with the direct ones, and a 360 s budget ran out before test_turn_budget,
-        # test_stacked_reconciliation or the harness (that run averaged under 8 s a module). At
-        # 20 s a module they now all run. Tuck's ruling on #2879: a module whose public names are
-        # common words (conflict_scan's ``run``, ``path``) put ~60 sweep tests ahead of its own
-        # importers and the harness; a bare name no longer counts.
+        # test_stacked_reconciliation or the harness. The ruling on #2879: a module whose public
+        # names are common words (conflict_scan's ``run``, ``path``) put ~60 sweep tests ahead of
+        # its own importers and the harness; a bare name no longer counts.
+        # So what runs ahead of the harness names the changed module, or shares a word with it in
+        # its own name. How many such tests a module has is no fault (#3928 added one): the clock
+        # runs at the 8 s a module that run averaged at most, not at a guess with no room left.
         for change, wanted in (("diaktoros/watch_stacked.py",
                                 ("test_turn_budget", "test_stacked_reconciliation")),
                                ("diaktoros/watch_conflicts.py", ("test_conflict_turn",)),
@@ -149,7 +151,14 @@ class Select(unittest.TestCase):
                                ("diaktoros/ci_event.py", ("test_ci_event",)),
                                ("diaktoros/envnames.py", ("test_wire_names",))):
             order = affected.select([change])
-            clock = iter(range(0, 20 * (len(order) + 2), 20))
+            module = pathlib.Path(change).stem
+            words = {word.rstrip("s") for word in module.split("_")} - {"watch"}
+            strays = [name for name in order[1:order.index("run_tests")]
+                      if module not in (ROOT / "tests" / f"{name}.py").read_text()
+                      and not words & {word.rstrip("s") for word in name.split("_")}]
+            with self.subTest(change=change, ahead="of the harness"):
+                self.assertEqual(strays, [])
+            clock = iter(range(0, 8 * (len(order) + 2), 8))
             done = [subprocess.CompletedProcess([], 0, "", "")] * len(order)
             with self.subTest(change=change), redirect_stdout(io.StringIO()), \
                     mock.patch.object(affected.subprocess, "run", side_effect=done) as run:
