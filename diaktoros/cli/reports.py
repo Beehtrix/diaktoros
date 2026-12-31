@@ -79,8 +79,9 @@ def cmd_calls(args) -> int:
         print(f"\n{login}: {counts or 'nothing'}")
         limit = entry["limit"]
         if limit:
-            when = time.strftime("%H:%M", time.localtime(float(limit.get("at") or 0)))
-            reset = time.strftime("%H:%M", time.localtime(float(limit.get("reset") or 0)))
+            when = time.strftime("%H:%M", time.localtime(limit["at"]))
+            reset = "at an unknown time" if limit["reset"] is None else time.strftime(
+                "%H:%M", time.localtime(limit["reset"]))
             print(f"  GitHub at {when}: {limit.get('used')} of {limit.get('limit')} used "
                   f"({limit.get('resource') or 'core'}), resets {reset}")
         for method, path, result, calls in entry["paths"][:args.top]:

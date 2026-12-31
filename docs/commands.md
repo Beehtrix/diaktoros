@@ -705,7 +705,9 @@ with the read token outside `gh`) is counted the same way.
 
 Beside each login it shows the newest rate-limit figure GitHub sent it (used, limit, reset). A
 GitHub figure well past the host's **spent** count means the same credential is spending
-somewhere else. The issue searches a filing makes (`/search/issues`) are counted as calls,
+somewhere else. A recorded figure whose own time is invalid is skipped, and one whose reset is
+missing or invalid shows `resets at an unknown time` (`null` with `--json`, which gives both times
+as epoch seconds). The issue searches a filing makes (`/search/issues`) are counted as calls,
 but their figure is GitHub's separate search limit (30 a minute), so it is never shown here or
 taken as the login's limit being spent.
 
