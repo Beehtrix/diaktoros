@@ -162,15 +162,14 @@ class Environment(unittest.TestCase):
     # --- #556: plugin-version ---
     SHA = "57bfffa" + "0" * 33
 
-    def version_fake(self, behind_release=False, main_ahead=41, fail=None):
+    def version_fake(self, release_status="ahead", main_ahead=41, fail=None):
         def fake(loop, path, method="GET", body=None, login=None):
             if fail and fail in path:
                 return gh.Response(None, "HTTP 500", 500, {})
             if path.endswith("/releases/latest"):
                 return gh.Response({"tag_name": "v0.2.0"}, "", 200, {})
             if "/compare/v0.2.0..." in path:
-                st = "behind" if behind_release else "ahead"
-                return gh.Response({"status": st}, "", 200, {})
+                return gh.Response({"status": release_status}, "", 200, {})
             if path.endswith("...main"):
                 return gh.Response({"ahead_by": main_ahead}, "", 200, {})
             return self.fake(loop, path, method, body, login)
@@ -188,12 +187,21 @@ class Environment(unittest.TestCase):
         self.assertEqual(c.status, doctor.VERIFIED)
 
     def test_plugin_version_behind_warns_with_counts(self):
-        c = self.version_check(behind_release=True)
+        c = self.version_check(release_status="behind")
         self.assertEqual(c.status, doctor.UNKNOWN)
         self.assertFalse(c.failed)
         self.assertIn("57bfffa", c.detail)
         self.assertIn("41 commits behind main", c.detail)
         self.assertIn("v0.2.0", c.detail)
+
+    def test_plugin_version_behind_claims_no_release_count(self):
+        # #3579: only the latest release is compared, so how many releases behind is not known
+        for status in ("behind", "diverged"):
+            with self.subTest(status=status):
+                c = self.version_check(release_status=status)
+                self.assertEqual(c.status, doctor.UNKNOWN)
+                self.assertNotRegex(c.detail, r"\d+ releases?\b")
+                self.assertIn("behind the latest release (v0.2.0)", c.detail)
 
     def test_plugin_version_unreadable_is_unknown(self):
         for fail in ("releases/latest", "/compare/"):
