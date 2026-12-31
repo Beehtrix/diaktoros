@@ -115,11 +115,12 @@ class Acts(Base):
         self.sweep()
         self.sweep()
         cited = self.n
-        command = f"python -m diaktoros.run_supervisor rulings {self.db} r{cited}"
+        command = f"python -m diaktoros.run_supervisor rulings <ledger> r{cited}"
         for text in (self.approve.call_args.kwargs["text"],
                      self.dismiss.call_args.kwargs["message"]):
             self.assertIn("not posted as a comment (comment pending)", text)
             self.assertIn(f"`{command}` on the host", text)
+            self.assertNotIn(str(self.db), text)          # posted to GitHub: no host path (#3569)
         # Review of #1605, rounds 2 and 3, F4: the cited command prints that ruling's text, even
         # after more than the 50 a plain listing shows have been made since.
         import contextlib
@@ -128,7 +129,8 @@ class Acts(Base):
         for _ in range(55):
             self.ruled("REJECT", head="c" * 40)
         out = io.StringIO()
-        with mock.patch.object(sys, "argv", command.split()[2:]), contextlib.redirect_stdout(out):
+        argv = command.replace("<ledger>", str(self.db)).split()[2:]
+        with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
             run_supervisor.main()
         (printed,) = json.loads(out.getvalue())
         self.assertEqual((printed["run_id"], printed["body"]), (f"r{cited}", "because"))

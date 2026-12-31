@@ -4,18 +4,18 @@ another's, and a review as the log and the ledger name it."""
 from __future__ import annotations
 
 from . import gate, gh
-from .run_supervisor import production_ledger
+from .operator_commands import MODULE
 
 
 def cite(loop: dict, number: int, ruling: dict) -> str:
     """Where the ruling can be read: its PR comment's link, or, with none, the host command that
-    prints its full text from the run ledger."""
+    prints its full text from the run ledger. This is posted to GitHub, so the ledger's place is
+    ``<ledger>``: a host path never goes there (#3569)."""
     if type(ruling.get("comment_id")) is int and ruling.get("comment") == "posted":
         return (f"https://github.com/{loop['repo']}/pull/{number}"
                 f"#issuecomment-{ruling['comment_id']}")
     return (f"not posted as a comment (comment {ruling.get('comment') or 'unknown'}); its full text: "
-            f"`python -m diaktoros.run_supervisor rulings {production_ledger()} "
-            f"{ruling.get('run_id') or '?'}` on the host")
+            f"`python -m {MODULE} rulings <ledger> {ruling.get('run_id') or '?'}` on the host")
 
 
 def ruling_tag(run: str) -> str:
