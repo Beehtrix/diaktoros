@@ -158,6 +158,48 @@ HERMES_WIRE_FUNCTIONS = (
 )
 
 
+# What a turn on the Messages wire is built from: the turn takes each one through ``messages_name``
+# and describe looks them all up the same way, so doctor cannot pass a seat the turn would refuse
+# because Hermes moved one (#3990).
+HERMES_MESSAGES_NAMES = (
+    ("agent.anthropic_credentials", "anthropic_route_is_oauth"),
+    ("agent.anthropic_adapter", "_common_betas_for_base_url"),
+    ("agent.anthropic_adapter", "_OAUTH_ONLY_BETAS"),
+    ("agent.anthropic_adapter", "_get_claude_code_version"),
+    ("agent.anthropic_adapter", "_auth_style"),
+    ("agent.anthropic_adapter", "_attribution_headers"),
+    ("agent.anthropic_endpoints", "_is_nous_portal_endpoint"),
+    ("agent.anthropic_message_convert", "normalize_model_name"),
+)
+
+
+class HermesDrift(Exception):
+    """This Hermes has no such name. Its text is an entry of the table above, never Hermes's own
+    words, so it may be shown even after a credential was read."""
+
+
+def messages_name(name):
+    import importlib
+    module = {n: m for m, n in HERMES_MESSAGES_NAMES}[name]
+    try:
+        return getattr(importlib.import_module(module), name)
+    except (ImportError, AttributeError):
+        raise HermesDrift(module + "." + name) from None
+
+
+def messages_lacks():
+    """The names of ``HERMES_MESSAGES_NAMES`` this Hermes does not have. Nothing is called."""
+    lacks = []
+    for _module, name in HERMES_MESSAGES_NAMES:
+        try:
+            messages_name(name)
+        except HermesDrift as exc:
+            lacks.append(str(exc))
+        except Exception as exc:        # the module is there and does not load
+            lacks.append(_module + "." + name + " (" + type(exc).__name__ + ")")
+    return lacks
+
+
 def hermes_facts(requested, block):
     """Hermes's own answers; ``{"unavailable": "missing"|"drift", "detail"}`` when Hermes could
     not be asked (not importable, or lacking a function doctor needs) — never a silent ``None``,
@@ -313,6 +355,7 @@ if mode == "describe":             # read-only: the profile's config, no credent
          base_url=str(block.get("base_url") or ""),
          api_mode=str(block.get("api_mode") or "").strip().lower(),
          openai_runtime=str(block.get("openai_runtime") or "").strip().lower(),
+         messages_lacks=messages_lacks(),
          nous_anthropic_wire=str(nous.get("anthropic_wire") or "").strip().lower())
 try:
     from hermes_cli.env_loader import load_hermes_dotenv
@@ -521,25 +564,25 @@ oauth = provider in oauth_providers or requested in oauth_providers
 scheme, headers, identity, wire_model = "bearer", {}, "", sent_model(provider)
 if api_mode == "anthropic_messages":
     try:
-        from agent import anthropic_adapter as aa
-        from agent.anthropic_credentials import anthropic_route_is_oauth
-        from agent.anthropic_endpoints import _is_nous_portal_endpoint
-        from agent.anthropic_message_convert import normalize_model_name
-        if anthropic_route_is_oauth(base_url, key, provider=provider):
+        betas = messages_name("_common_betas_for_base_url")(base_url)
+        if messages_name("anthropic_route_is_oauth")(base_url, key, provider=provider):
             # A Claude subscription token: Bearer plus the Claude Code identity Hermes sends.
             oauth, identity = True, "claude_code"
-            headers = {"anthropic-beta": ",".join(aa._common_betas_for_base_url(base_url) + list(aa._OAUTH_ONLY_BETAS)),
-                       "user-agent": "claude-code/" + aa._get_claude_code_version() + " (external, cli)",
+            headers = {"anthropic-beta": ",".join(betas + list(messages_name("_OAUTH_ONLY_BETAS"))),
+                       "user-agent": "claude-code/" + messages_name("_get_claude_code_version")() + " (external, cli)",
                        "x-app": "cli"}
         else:
             import re
-            style = aa._auth_style(key, base_url, re.sub(r"/v1/?$", "", base_url.rstrip("/")))
+            style = messages_name("_auth_style")(key, base_url, re.sub(r"/v1/?$", "", base_url.rstrip("/")))
             scheme = "x-api-key" if style == "api_key" else "bearer"
-            headers = {"anthropic-beta": ",".join(aa._common_betas_for_base_url(base_url))}
+            headers = {"anthropic-beta": ",".join(betas)}
             if style == "kimi":
-                headers.update(aa._attribution_headers())
-        if not _is_nous_portal_endpoint(base_url):
-            wire_model = normalize_model_name(wire_model)
+                headers.update(messages_name("_attribution_headers")())
+        if not messages_name("_is_nous_portal_endpoint")(base_url):
+            wire_model = messages_name("normalize_model_name")(wire_model)
+    except HermesDrift as exc:
+        done(kind="drift", model=model, requested=requested,
+             error="cannot derive the Anthropic wire headers from this Hermes: it lacks " + str(exc))
     except Exception as exc:
         done(kind="unsupported", model=model, requested=requested,
              error="cannot derive the Anthropic wire headers from this Hermes (" + text(exc) + ")")

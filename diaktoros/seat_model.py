@@ -868,11 +868,17 @@ def _expiry(raw: object) -> float | None:
     return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
 
 
+# Hermes moved or removed something a turn is built from: nothing in the profile is wrong (#3990).
+DRIFT_FIX = ("update Diaktoros to a version that knows this Hermes, or point source/venv in the "
+             "runtime file at the Hermes this one was tested with")
+
+
 def _refused(answer: dict, where: str, fixes: dict, key: str) -> SeatModelError:
     """The resolver's own refusal, with what to change."""
     kind = str(answer.get("kind") or "")
     error = ProviderSettingsError if kind == "settings" else SeatModelError
-    return error(f"{where}: {_redact(answer['error'], key)} — {fixes.get(kind, 'see above')}")
+    fix = DRIFT_FIX if kind == "drift" else fixes.get(kind, "see above")
+    return error(f"{where}: {_redact(answer['error'], key)} — {fix}")
 
 
 def resolve_profile(profile: str, seat: str, settings: dict | None, *,
@@ -1024,6 +1030,7 @@ def _profile_wire(answer: dict, requested: str, model: str, configured: str, ent
     wire = {"provider": requested, "api_mode": mode, "base_url": base,
             "model": model, "configured": configured, "entry": entry, "hermes": hermes,
             "entry_hint": bool(answer.get("entry_hint")), "not_asked": not_asked,
+            "lacks": [str(name) for name in answer.get("messages_lacks") or []],
             "facts": {"nous_anthropic_wire": str(answer.get("nous_anthropic_wire") or "")}}
     explain: dict = {}
     extras_for(requested, mode, base, model=model, configured=configured,
@@ -1049,6 +1056,15 @@ def _endpoint_problem(profile: str, wire: dict) -> str:
     return ""
 
 
+def _messages_drift(wire: dict, who: str) -> str:
+    """The Hermes names a turn on this seat's wire would miss, or "": only the Messages wire is
+    built from them, and one of them only for Kimi (``who`` is the provider and its URL)."""
+    if wire["api_mode"] != "anthropic_messages":
+        return ""
+    return ", ".join(name for name in wire["lacks"]
+                     if "._attribution_headers" not in name or "kimi" in who.lower())
+
+
 def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
                       legacy: dict | None) -> tuple[str, str, str, dict | None]:
     """``describe_seat_wire`` for a seat whose profile names a provider and model the proxy can
@@ -1064,6 +1080,11 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
         return _describe_fallback(legacy, seat, refused, fix_url)
     label = "API key" if entry else expected_wire(requested, wire["configured"])[1]
     shown = (entry or {}).get("url") or wire["base_url"]
+    lacks = _messages_drift(wire, f"{requested} {shown}")
+    if lacks:
+        return _describe_fallback(legacy, seat, f"profile {profile}: {requested} speaks the Anthropic "
+                                  f"Messages API, and this Hermes lacks {lacks}, which a turn on it "
+                                  "needs", DRIFT_FIX)
     detail = (f"profile {profile}: {requested} / {wire['model']}"
               + (f" via {urlsplit(shown).hostname}" if shown else "")
               + f" [{mode}, {label}]")

@@ -170,8 +170,28 @@ FAKE_HERMES = {
 }
 
 
+# What a turn on the Messages wire is built from (``HERMES_MESSAGES_NAMES``), where Hermes defines
+# each: doctor looks them up and calls none. A fixture with its own is left alone.
+FAKE_MESSAGES = {
+    "agent/__init__.py": "",
+    "agent/anthropic_credentials.py": "def anthropic_route_is_oauth(*a, **k): raise AssertionError\n",
+    "agent/anthropic_adapter.py": (
+        "_OAUTH_ONLY_BETAS = []\n"
+        "def _called(*a, **k): raise AssertionError('doctor must only look these up')\n"
+        "_common_betas_for_base_url = _get_claude_code_version = _called\n"
+        "_auth_style = _attribution_headers = _called\n"),
+    "agent/anthropic_endpoints.py": "def _is_nous_portal_endpoint(*a, **k): raise AssertionError\n",
+    "agent/anthropic_message_convert.py": "def normalize_model_name(*a, **k): raise AssertionError\n",
+}
+
+
 def add_wire_functions(source: pathlib.Path) -> None:
-    """Append the miniature wire functions to a fake Hermes's auth and runtime_provider."""
+    """Append the miniature wire functions to a fake Hermes's auth and runtime_provider, and give
+    it the Messages names it does not have."""
+    for name, body in FAKE_MESSAGES.items():
+        if not (source / name).exists():
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_text(body)
     for name, extra in (("hermes_cli/auth.py", FAKE_WIRE_AUTH),
                         ("hermes_cli/runtime_provider.py", FAKE_WIRE_RUNTIME)):
         path = source / name
