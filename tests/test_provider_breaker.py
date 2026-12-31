@@ -400,11 +400,11 @@ class ClearHold(tp.ProductionBase):
         refused = "has no profile"
         for loop, off in ((on, False), (self.loop, True)):
             with self.subTest(off=off):
-                self.loop, notices = loop, []
-                with mock.patch("diaktoros.observer.notify",
-                                side_effect=lambda *a, **k: notices.append(k["outcome"])):
+                self.loop = loop
+                with mock.patch("diaktoros.observer.notify", return_value=None) as notify:
                     row = self.run_production(lambda *a, **k: self.fail("launched"), loop=loop,
                                               seat="adjudicator")
+                notices = [call.kwargs["outcome"] for call in notify.call_args_list]
                 self.assertTrue(row["error"].startswith("held: adjudicator provider unavailable ("))
                 out = io.StringIO()
                 with mock.patch.object(operations, "_ledger_path", return_value=self.ledger), \
