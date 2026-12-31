@@ -25,25 +25,41 @@ def kind(path: pathlib.Path, error, follow: bool = False) -> int | None:
     """``path``'s own mode (a symlink's, not its target's, unless ``follow``); None when it is
     not there. Anything else that keeps it from being examined raises ``error``.
 
-    Followed, a symlink whose target is not there is not "not there": the link is, and what it
-    stands for cannot be read. It is what a state directory moved to another disk looks like
-    while that disk is not mounted, and it raises."""
+    A symlink whose target is not there is not "not there": the link is, and what it stands for
+    cannot be read. It is what a directory moved to another disk looks like while that disk is
+    not mounted, and it raises (``_dead_link``), wherever on the path the link is."""
     try:
         return (path.stat() if follow else path.lstat()).st_mode
     except FileNotFoundError:
-        if follow and stat.S_ISLNK(kind(path, error) or 0):
-            raise error(f"cannot read {path}: it is a symlink to {_target(path)}, which is not "
-                        "there (is its disk mounted?)") from None
+        _dead_link(path, error)
         return None
     except OSError as exc:
         raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
 
 
-def _target(link: pathlib.Path) -> str:
-    try:
-        return os.readlink(link)
-    except OSError:
-        return "a place that cannot be read"
+def _dead_link(path: pathlib.Path, error) -> None:
+    """Raise ``error`` when ``path`` is not there because a symlink on the way to it, or ``path``
+    itself, points to nothing. Each name is looked at from the top down: the first that is
+    really not there ends the search, and everything above it was there."""
+    for step in [*reversed(path.parents), path]:
+        try:
+            if not stat.S_ISLNK(os.lstat(step).st_mode):
+                continue
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise error(f"cannot read {step}: {exc.strerror or exc}") from exc
+        try:
+            os.stat(step)
+        except FileNotFoundError:
+            try:
+                target = os.readlink(step)
+            except OSError:
+                target = "a place that cannot be read"
+            raise error(f"cannot read {path}: {'it' if step == path else step} is a symlink to "
+                        f"{target}, which is not there (is its disk mounted?)") from None
+        except OSError as exc:
+            raise error(f"cannot read {step}: {exc.strerror or exc}") from exc
 
 
 def size(path: pathlib.Path, error) -> int | None:
@@ -52,6 +68,7 @@ def size(path: pathlib.Path, error) -> int | None:
     try:
         return path.stat().st_size
     except FileNotFoundError:
+        _dead_link(path, error)
         return None
     except OSError as exc:
         raise error(f"cannot read {path}: {exc.strerror or exc}") from exc

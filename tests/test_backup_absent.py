@@ -131,6 +131,24 @@ class LinkedStateDirectory(Fixture):
         self.assertIn(f"mv {self.state} {self.state}.link",
                       restore_checks._misplaced(self.queue, True))
 
+    def test_a_live_loops_state_directory_outside_the_home_gets_the_way_out(self):
+        """Review of #3988, round 2, F6: every link that got the advice was below the Hermes
+        home, so nothing failed without the other half of the rule."""
+        from diaktoros.state import restore_checks
+        custom = self.root / "data" / "one"
+        custom.parent.mkdir()
+        (self.root / "data-disk").mkdir()
+        custom.symlink_to(self.root / "data-disk", target_is_directory=True)
+        self.assertNotIn(config.home(), custom.parents)
+        self.assertNotIn("mv ", restore_checks._misplaced(custom / "queue.json", True),
+                         "no loop here uses it yet")
+        loop_file = config.config_dir() / "one.json"
+        loop_file.write_text(json.dumps({**json.loads(loop_file.read_text()),
+                                         "state_dir": str(custom)}))
+        said = restore_checks._misplaced(custom / "queue.json", True)
+        self.assertIn(f"{custom} is a symlink (to {self.root / 'data-disk'})", said)
+        self.assertIn(f"mv {custom} {custom}.link", said)
+
     def test_with_the_hermes_home_a_link_a_restore_does_not_say_to_move_it(self):
         """Following that advice gave a new home without the logins and profiles, which no
         archive holds."""
@@ -204,6 +222,45 @@ class LinkToNothing(Fixture):
                              "is not there (is its disk mounted?)", unmounted(disk))
                 item.unlink()                       # put it back for the next one
                 (disk / item.name).rename(item)
+
+    def test_a_dead_link_above_the_item_stops_the_backup_too(self):
+        """Review of #3988, round 2, F1: only the last name of the path was looked at. With the
+        whole state root, a custom state directory's parent, or ``cron/`` moved and linked back,
+        the item under it was still "not there" while the disk was gone."""
+        store = doctor.cron_store()
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({"jobs": self.jobs}))
+        data = self.root / "data"                   # a custom state_dir, outside the Hermes home
+        shutil.copytree(self.state, data / "one")
+        layouts = {"the state root of every loop": (self.state.parent, self.state, None),
+                   "the parent of a custom state directory": (data, data / "one", data / "one"),
+                   "the scheduler's directory": (store.parent, store, None)}
+        loop_file = config.config_dir() / "one.json"
+        usual = loop_file.read_text()
+        for name, (linked, item, state_dir) in layouts.items():
+            with self.subTest(moved=name), \
+                 mock.patch.object(cli_common, "_cron_jobs", REAL_CRON_JOBS):
+                if state_dir:
+                    loop_file.write_text(json.dumps({**json.loads(usual), "state_dir": str(state_dir)}))
+                disk = self.moved(linked)
+                out = self.root / f"{linked.name}.tar.gz"
+                backup.create(out)                  # with the disk there, backed up in full
+                if item != store:
+                    self.assertIn(str(item / "queue.json"), self.archived(out))
+                self.refused(f"cannot read {item}: {linked} is a symlink to {disk / linked.name}, "
+                             "which is not there (is its disk mounted?)", unmounted(disk))
+                linked.unlink()
+                (disk / linked.name).rename(linked)
+                loop_file.write_text(usual)
+
+    def test_a_path_that_is_really_not_there_is_still_absent(self):
+        """Nothing on the way is a dead link: a missing directory, and one below a live link."""
+        missing = self.root / "no" / "such" / "place"
+        self.assertIsNone(backup_walk.kind(missing, backup.BackupError, follow=True))
+        self.assertIsNone(backup_walk.kind(missing, backup.BackupError))
+        self.moved(self.state)
+        self.assertIsNone(backup_walk.kind(self.state / "absent.json", backup.BackupError))
+        self.assertEqual(backup_walk.named(missing, ".json", backup.BackupError), [])
 
     def test_with_the_disk_there_each_is_backed_up_through_its_link(self):
         for item in (self.state, config.config_dir(), routes.subs_path(), config.host_path("ledger")):
@@ -464,10 +521,6 @@ class OneListing(Fixture):
         self.refused(f"cannot read {marker}: Input/output error", failing("lstat", marker))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class UndoCoverage(Fixture):
     """Review of #3988, F5: what a restore's undo backup must hold. Both checks asked
     ``os.path.lexists``, which answers "not there" for a file it could not examine, and nothing
@@ -507,3 +560,7 @@ class UndoCoverage(Fixture):
                  self.assertRaises(backup.BackupError) as raised:
                 check()
             self.assertEqual(str(raised.exception), f"cannot read {stray}: Input/output error")
+
+
+if __name__ == "__main__":
+    unittest.main()
