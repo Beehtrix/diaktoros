@@ -11,6 +11,7 @@ import ast
 import contextlib
 import sys
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -110,6 +111,72 @@ class Sent(unittest.TestCase):
     def test_an_ordinary_name_is_sent_as_written(self):
         for name in ("main", "release-1.2", "feature/x_y", "v0.8.0"):
             self.assertEqual(gh.ref_path(name), name)
+
+
+class Selected(unittest.TestCase):
+    """Review of #3928, F3: the readers run against a repository that has the named branch and
+    the one a raw path would reach (``release`` for ``release#2``, ``a/b`` for ``a%2Fb``), each
+    with its own tip and its own required checks. The stand-in finds the branch in the path as a
+    server does: the URL's fragment is not sent, and the path is percent-decoded."""
+    PAIRS = (("release#2", "release"), ("a%2Fb", "a/b"))
+
+    def setUp(self):
+        self.asked: list[str] = []
+        self.tips = {name: f"{index + 1:x}" * 40
+                     for index, name in enumerate(n for pair in self.PAIRS for n in pair)}
+        for patch in (mock.patch.dict("os.environ", {"DIAKTOROS_GH_STUB": ""}),
+                      mock.patch.object(gh, "_request", side_effect=self.github)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def github(self, _loop, path, *_rest):
+        self.asked.append(path)
+        sent = urllib.parse.unquote(urllib.parse.urlsplit("https://api.github.invalid" + path).path)
+        for before, after, answer in (
+                ("/git/ref/heads/", "", lambda b: {"ref": f"refs/heads/{b}",
+                                                    "object": {"type": "commit", "sha": self.tips[b]}}),
+                ("/rules/branches/", "", lambda b: [
+                    {"type": "required_status_checks", "parameters": {
+                        "required_status_checks": [{"context": f"ruleset of {b}"}]}}]),
+                ("/branches/", "/protection/required_status_checks",
+                 lambda b: {"contexts": [f"classic of {b}"]})):
+            if before in sent and sent.endswith(after):
+                branch = sent.split(before, 1)[1].removesuffix(after)
+                if branch in self.tips:
+                    return gh.Response(answer(branch), "", 200, {})
+        return gh.Response(None, "HTTP 404", 404, {})
+
+    def test_each_base_tip_reader_gets_the_named_branchs_tip(self):
+        from diaktoros import observer, watch_conflicts
+        readers = {"observer.base_tip": observer.base_tip,
+                   "watch_conflicts.base_tip": watch_conflicts.base_tip,
+                   "fix_hold._base_tip": fix_hold._base_tip}
+        for name, other in self.PAIRS:
+            for reader, read in readers.items():
+                with self.subTest(reader=reader, base=name):
+                    self.asked.clear()
+                    self.assertEqual(read(loop(name)), self.tips[name],
+                                     f"not {other}'s tip, and not unknown")
+                    self.assertEqual(self.asked, [f"/repos/owner/one/git/ref/heads/{SENT[name]}"])
+
+    def test_doctor_reads_both_kinds_of_protection_for_the_named_branch(self):
+        """The ruleset read and the classic read are separate requests: each is checked, so one
+        right path cannot stand in for the other."""
+        for name, other in self.PAIRS:
+            with self.subTest(base=name):
+                self.asked.clear()
+                cfg = {**loop(name), "required_checks": [f"ruleset of {name}", f"classic of {name}"]}
+                self.assertIsNone(doctor.check_branch_protection(cfg, False),
+                                  "the loop's checks are the named branch's, from both reads")
+                rules = [path for path in self.asked if "/rules/branches/" in path]
+                classic = [path for path in self.asked if "/protection/" in path]
+                self.assertEqual(rules, [f"/repos/owner/one/rules/branches/{SENT[name]}"
+                                         "?per_page=100"])
+                self.assertEqual(classic, [f"/repos/owner/one/branches/{SENT[name]}"
+                                           "/protection/required_status_checks"])
+                wrong = {**cfg, "required_checks": [f"ruleset of {name}", f"classic of {other}"]}
+                found = doctor.check_branch_protection(wrong, False)
+                self.assertIn(f"classic of {name}", found.detail)
 
 
 class Source(unittest.TestCase):
