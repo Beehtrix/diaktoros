@@ -1098,6 +1098,7 @@ class Surface(unittest.TestCase):
             "empty claims: an unavailable ledger is unknown, never empty",
             "empty claims: a configured loop the read did not name is unknown, never empty",
             "empty claims: a last-good zero is not an all-clear (overviewFail)",
+            'empty claims: a waiting loop only the overview names is shown, never "no loops configured"',
             "palette only: a single-loop read names its loop, and one with no ledger is unavailable",
         ):
             self.assertRegex(done.stdout, rf"(?m)^ok \d+ - {re.escape(name)}$")
