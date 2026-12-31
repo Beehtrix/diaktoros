@@ -1305,7 +1305,8 @@ and the all-loops read are both current and every configured loop's ledger was r
 ledger, a failed read or no entry is named as not read, and the palette says "status unknown"
 instead of a zero. The two reads are separate, so a loop just added can be in the all-loops read and
 not yet in the loop list: it is counted and shown like any other, and "no loops configured" appears
-only when the loop list is current and neither read names a loop. (The **Right now** pane reads only the
+only when both reads are current and neither names a loop. When the all-loops read failed, expired
+or has not arrived, the chip and the page show that read's state instead. (The **Right now** pane reads only the
 loop list, so its "No loops configured" speaks for that list alone.) Runs already known to need you stay listed, marked stale when the read is old.
 Before the all-loops read arrives, the palette can show one loop's read; it then names that loop.
 

@@ -2385,6 +2385,54 @@ test('empty claims: "no loops configured" needs a current loop list and an overv
   for (const text of Object.values(stale)) assert.doesNotMatch(text, /verified-empty|no loops configured/i)
 })
 
+// An empty loop list says nothing about the all-loops read (PR #3927, F2): the empty installation
+// needs that read to be current too.
+const NO_LOOPS_CLAIM = /verified-empty|no loops configured/i
+test('empty claims: no loops with a failed last-good overview is stale, never "no loops configured"', async () => {
+  const said = await emptyClaims({ loops: NONE, read: overview(), overviewFail: true })
+  assert.match(said.palette, /^stale · all-loops read not current · Last good read/)
+  assert.match(said.chip, /^loop: stale · all-loops read not current Retry$/)
+  assert.match(said.page, /stale Across all loops: showing last good data, not current status/)
+  for (const text of Object.values(said)) assert.doesNotMatch(text, NO_LOOPS_CLAIM)
+})
+
+test('empty claims: no loops expires with the overview while the loop list is still current', async () => {
+  for (const id of ['page', 'status']) {
+    const h = await harness()
+    h.queries.loops = h.good(NONE)
+    h.queries.overview = h.good(overview())
+    h.loopsRead(NONE)
+    h.overviewRead(h.queries.overview.data)
+    assert.match(h.text(h.render(id)), /no loops configured/i)
+    assert.match(h.detail(), /^verified-empty · no loops configured/)
+    h.advance(60000)
+    assert.match(h.text(h.tree()), /stale/)
+    assert.doesNotMatch(h.text(h.tree()), NO_LOOPS_CLAIM)
+    assert.match(h.detail(), /^stale · all-loops read not current/)
+    // The next good overview brings the answer back.
+    h.queries.overview = h.good(overview())
+    h.overviewRead(h.queries.overview.data)
+    assert.match(h.text(h.render(id)), /no loops configured/i)
+    assert.match(h.detail(), /^verified-empty · no loops configured/)
+    h.unmount()
+  }
+})
+
+for (const [name, never] of [['loading', h => h.loading()], ['unavailable', h => h.fail(undefined)]]) {
+  test(`empty claims: no loops with an overview never read is ${name}, never "no loops configured"`, async () => {
+    const h = await harness()
+    h.queries.loops = h.good(NONE)
+    h.queries.overview = never(h)
+    h.loopsRead(NONE)
+    assert.equal(h.detail(), 'not read yet')
+    const chip = h.text(h.render('status'))
+    assert.ok(chip.startsWith('loop: ' + name), chip)
+    const page = h.text(h.render('page'))
+    assert.ok(page.includes(name + ' Across all loops'), page)
+    for (const text of [chip, page]) assert.doesNotMatch(text, NO_LOOPS_CLAIM)
+  })
+}
+
 test('chip: opening it hands over a waiting loop only the overview names', async () => {
   const h = await harness()
   h.queries.loops = h.good(NONE)

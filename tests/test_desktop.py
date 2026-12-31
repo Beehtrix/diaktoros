@@ -1098,6 +1098,10 @@ class Surface(unittest.TestCase):
             "empty claims: an unavailable ledger is unknown, never empty",
             "empty claims: a configured loop the read did not name is unknown, never empty",
             "empty claims: a last-good zero is not an all-clear (overviewFail)",
+            'empty claims: no loops with a failed last-good overview is stale, never "no loops configured"',
+            "empty claims: no loops expires with the overview while the loop list is still current",
+            'empty claims: no loops with an overview never read is loading, never "no loops configured"',
+            'empty claims: no loops with an overview never read is unavailable, never "no loops configured"',
             'empty claims: a waiting loop only the overview names is shown, never "no loops configured"',
             "palette only: a single-loop read names its loop, and one with no ledger is unavailable",
         ):
