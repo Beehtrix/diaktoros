@@ -1,7 +1,8 @@
 """#3956: a finding open when the adjudicator accepted the PR is closed for the reviews after it.
 
-Through the live broker (the enforcing entry point) and the prompt builder, with a real run ledger
-and findings record; GitHub is mocked. The ruling is made at ``OLD``; the review is at ``HEAD``."""
+Through the live broker (the enforcing entry point), the fixer's gate and the prompt builder, with a
+real run ledger and findings record; GitHub is mocked. The ruling is made at ``OLD``; the review is
+at ``HEAD``."""
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
@@ -16,7 +17,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_broker_ipc as tb  # noqa: E402
-from diaktoros import findings, history, stats, state as state_mod, util  # noqa: E402
+import test_escalate as te  # noqa: E402
+import test_fixer_gating as fg  # noqa: E402
+from diaktoros import (bounce, findings, history, repeat_findings, ruling_rescue, stats,  # noqa: E402
+                       state as state_mod, util)
 from diaktoros.run_supervisor import Supervisor, production_ledger, turn_prompts  # noqa: E402
 
 OLD, HEAD, REPO = "b" * 40, tb.HEAD, tb.REPO
@@ -24,6 +28,20 @@ CLAIM = ("[unchecked]: src/a.py:3: whether the CI fix weakened a test. Missing: 
          "Looked: /opt/review/pr.diff")
 DEFECT = "[correctness]: src/a.py:9: the last page is skipped"
 CLEAN = "No defect found.\nNot verified: nothing"
+
+
+def ruled(db, repo, verdict="ACCEPT", launched=300, landed=200):
+    """A ruling at ``OLD``: its turn launched, and its verdict recorded, that long ago."""
+    now = time.time()
+    with closing(sqlite3.connect(db)) as con, con:
+        n = con.execute("SELECT COUNT(*) FROM rulings").fetchone()[0] + 1
+        con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,turn_key,"
+                    "launch_intent,created,updated) VALUES(?,?,?,7,?,'adjudicator','succeeded',1,"
+                    "?,?,?,?)", (f"r{n}", f"r{n}", repo, OLD, f"breach:{n}", now - launched,
+                                 now - launched, now))
+        con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
+                    "updated) VALUES(?,?,7,?,?,?,'ruled',?,?)",
+                    (f"r{n}", repo, OLD, f"breach:{n}", verdict, now - landed, now))
 
 
 class Base(tb.BrokerIPCBase):
@@ -35,7 +53,7 @@ class Base(tb.BrokerIPCBase):
         (self.root / "home" / "state").mkdir(parents=True)
         self.db = production_ledger()
         Supervisor(self.db)
-        self.st, self.runs = state_mod.state_for(self.loop), 0
+        self.st = state_mod.state_for(self.loop)
         for name, value in (("changed_files", {"src/a.py"}), ("check_citations", "")):
             patch = mock.patch.object(findings, name, return_value=value)
             patch.start()
@@ -46,18 +64,8 @@ class Base(tb.BrokerIPCBase):
         body = "\n".join(f"F{n} {line}" for n, line in enumerate(lines, 1))
         self.st.findings_put(7, findings.apply({}, OLD, body, at=time.time() - ago, review=41))
 
-    def ruled(self, verdict="ACCEPT", launched=300, landed=200):
-        """A ruling at ``OLD``: its turn launched, and its verdict recorded, that long ago."""
-        self.runs += 1
-        run, now = f"r{self.runs}", time.time()
-        with closing(sqlite3.connect(self.db)) as con, con:
-            con.execute("INSERT INTO runs(id,delivery,repo,pr,head,seat,state,attempts,turn_key,"
-                        "launch_intent,created,updated) VALUES(?,?,?,7,?,'adjudicator','succeeded',1,"
-                        "?,?,?,?)", (run, run, REPO, OLD, f"breach:{self.runs}", now - launched,
-                                     now - launched, now))
-            con.execute("INSERT INTO rulings(run_id,repo,pr,head,turn_key,verdict,body,created,"
-                        "updated) VALUES(?,?,7,?,?,?,'ruled',?,?)",
-                        (run, REPO, OLD, f"breach:{self.runs}", verdict, now - landed, now))
+    def ruled(self, *args, **kw):
+        ruled(self.db, REPO, *args, **kw)
 
     def post(self, body, verdict="APPROVE"):
         return self.send(self.start(), {"operation": "review", "verdict": verdict, "body": body})
@@ -142,6 +150,83 @@ class Review(Base):
         self.ruled()
         self.assertTrue(findings.record_once(self.loop, 7, HEAD, CLEAN, 43))
         self.assertEqual(self.item()["state"], "accepted")
+
+
+class NextStep(te.Base):
+    """Who a review after the ruling goes to, whether or not the broker has recorded it yet: the
+    gate can run first, and a record can fail (review of #3960, F1)."""
+    CLAIM2 = CLAIM.replace("the CI fix", "the merge")
+
+    def setUp(self):
+        super().setUp()
+        self.db = production_ledger()
+        self.db.parent.mkdir(parents=True, exist_ok=True)
+        Supervisor(self.db)
+
+    def raised(self, *rounds):
+        """F1, stated at each of these ``(head, body)`` before the ruling, then the ruling."""
+        entry = {}
+        for n, (head, body) in enumerate(rounds, 1):
+            entry = findings.apply(entry, head, body, at=time.time() - 600 + n, review=n)
+        self.st.findings_put(7, entry)
+        ruled(self.db, fg.REPO)
+
+    def review(self, body, recorded, ago=30):
+        """A change request at the PR's head, this many seconds ago, recorded or not."""
+        if recorded:
+            findings.record(self.loop, 7, fg.HEAD, body, review=6)
+        return {**te.verdict(6), "submitted_at": util.iso_at(time.time() - ago), "body": body}
+
+    def test_only_unchecked_claims_left_go_to_a_ruling_in_either_order(self):
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded):
+                self.st.breach.unlink(missing_ok=True)
+                self.raised((OLD, f"F1 {CLAIM}"))
+                review = self.review(f"F2 {self.CLAIM2}\nNot verified: nothing", recorded)
+                _, enqueue, breach, _ = self.fixer_gate({**review, "state": "changes_requested"},
+                                                        [review], real_breach=True)
+                enqueue.assert_not_called()
+                breach.assert_called_once()
+                self.assertIn("could not check F2, and nothing else", self.st.breach_get(7)["reason"])
+
+    def test_a_defect_raised_again_starts_a_new_count_in_either_order(self):
+        old = [(f"{n:040x}", f"F1 {DEFECT}" if n == 1 else "F1: open — still skipped") for n in (1, 2)]
+        for recorded in (True, False):
+            with self.subTest(recorded=recorded):
+                self.raised(*old, (OLD, "F1: open — and still skipped"))
+                review = self.review("F1: open — the first page is skipped as well now", recorded)
+                loop = {**self.loop, "finding_fix_cap": 2}
+                self.assertIsNone(ruling_rescue.owed(loop, self.st, 7, fg.HEAD, review))
+                repeat_findings.mark(self.st, 7, fg.HEAD, {"F1": 2}, review)
+                self.assertEqual([r["head"] for r in self.st.findings_get(7)["findings"]["F1"]["rounds"]],
+                                 [fg.HEAD])
+
+    def test_the_verdict_the_ruling_answered_is_read_as_it_was(self):
+        """A base merge carries it to a new head. It is owed the ruling it had, so it stays quiet."""
+        old = [(f"{n:040x}", f"F1 {DEFECT}" if n == 1 else "F1: open — still skipped") for n in (1, 2)]
+        self.raised(*old, (OLD, "F1: open — and still skipped"))
+        review = {**self.review("F1: open — and still skipped", False, ago=599), "id": 3,
+                  "commit_id": OLD}
+        loop = {**self.loop, "finding_fix_cap": 2}
+        self.assertEqual(ruling_rescue.owed(loop, self.st, 7, fg.HEAD, review)[0], "repeat")
+        self.assertIsNotNone(ruling_rescue.settled(loop, 7, review))
+
+    def test_a_rulings_brief_leaves_out_what_an_earlier_one_accepted(self):
+        self.raised((OLD, f"F1 {CLAIM}"))
+        review = self.review(f"F2 {self.CLAIM2}\nNot verified: nothing", recorded=False)
+        row = {"pr": 7, "repo": fg.REPO, "head": fg.HEAD}
+        text = turn_prompts._ruled_on_sections(self.loop, row, {}, None, [review])
+        self.assertIn("> F2 [unchecked]", text)
+        self.assertNotIn("F1", text)
+
+    def test_it_does_not_send_the_next_head_back_to_the_fixer_3975(self):
+        self.raised((OLD, f"F1 {CLAIM}\nF2 {DEFECT}"))
+        with mock.patch.object(bounce.finding_status, "not_fixed", return_value=["F1"]):
+            self.assertEqual(bounce.reason(self.loop, 7, self.db, 1), "")
+            self.assertNotIn("**F1**", bounce.section(self.st, fg.REPO, 7, "why", self.db))
+            ruled(self.db, fg.REPO, "REJECT", launched=100, landed=50)
+            self.assertIn("F1", bounce.reason(self.loop, 7, self.db, 1))
+            self.assertIn("**F1**", bounce.section(self.st, fg.REPO, 7, "why", self.db))
 
 
 class Shown(Base):

@@ -6,8 +6,11 @@ again, could not approve, and escalated to a second ruling on the same claim (#3
 
 ``settle`` reads the record with those findings ``accepted``. It is the view a later review is
 prompted from and judged on (``findings.check``, a shadow's too), and what that review's record is
-built on, which is when the state is kept. The ruled head's own readers (the sweep, ``explain``,
-the approval on the ruling) read the stored record, where the finding is still ``open``.
+built on, which is when the state is kept. Until then the stored record still has the finding
+``open``, so whoever acts on a later review, or on the next head, settles it too: the gate, the
+sweep and ``unstick`` (``ruling_rescue.owed``), a ruling's brief, and ``bounce``. A review the ruling
+answered is read as it was judged, so ``settle`` is given the ``review``: the ruled head's own
+verdict, carried over a base merge or not, is not one more verdict after the ruling.
 
 Counted as accepted only when the ruling can have seen it: the PR's newest ruling is an ACCEPT,
 and the finding was last stated before that ruling's turn was launched. With no such ruling, a
@@ -25,21 +28,27 @@ TEXT_CHARS = 1000          # one finding's text in the prompt
 SECTION_CHARS = 8000
 
 
-def _ruling(loop: dict, number: int, db) -> tuple[str, float] | None:
-    """``(head, launched)`` of the PR's newest ruling when it is an ACCEPT, else None."""
+def _ruling(loop: dict, number: int, db, review: dict | None) -> tuple[str, float] | None:
+    """``(head, launched)`` of the PR's newest ruling when it is an ACCEPT made before the GitHub
+    review ``review`` (any, when None), else None. A review with no time is not shown to be later."""
     from .run_supervisor import production_ledger, views
     row = views.newest_ruling_launch(db or production_ledger(), loop["repo"], number)
     if row is None or row["verdict"] != "ACCEPT" or not isinstance(row["launched"], (int, float)):
         return None
+    if review is not None:
+        at = util.iso_epoch(review.get("submitted_at"))
+        if at is None or at <= row["created"]:       # ``ruling_rescue.ruled``'s rule
+            return None
     return str(row["head"]), float(row["launched"])
 
 
-def settle(loop: dict, number: int, entry: dict, db=None) -> dict:
+def settle(loop: dict, number: int, entry: dict, db=None, review: dict | None = None) -> dict:
     """``entry`` with each finding the PR's newest ruling accepted ``accepted``, as above; ``entry``
-    itself when there is none. Never raises: a review is judged on the record as it is."""
+    itself when there is none. ``review``: the verdict being acted on, when there is one. Never
+    raises: a review is judged on the record as it is."""
     try:
         ids = findings.open_ids(entry)
-        ruling = _ruling(loop, number, db) if ids else None
+        ruling = _ruling(loop, number, db, review) if ids else None
     except Exception as exc:  # noqa: BLE001
         util.log(f"#{number}: whether a ruling accepted its open findings is unread: "
                  f"{type(exc).__name__}: {exc}")

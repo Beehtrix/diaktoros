@@ -621,13 +621,13 @@ def ruling_row(db: str | Path, repo: str, pr: int) -> dict | None:
 
 
 def newest_ruling_launch(db: str | Path, repo: str, pr: int) -> dict | None:
-    """``{verdict, head, launched}`` of the newest ruling on this PR, at whatever head (#3956):
+    """``{verdict, head, launched, created}`` of the newest ruling on this PR, at any head (#3956):
     ``launched`` is when its turn started, so what it was shown is older. None when there is none, or
     the ledger is absent or unreadable."""
-    row = _one(db, "SELECT r.verdict, r.head, t.launch_intent FROM rulings r JOIN runs t "
+    row = _one(db, "SELECT r.verdict, r.head, t.launch_intent, r.created FROM rulings r JOIN runs t "
                    "ON t.id=r.run_id WHERE r.repo=? AND r.pr=? ORDER BY r.created DESC LIMIT 1",
                (repo, pr))
-    return dict(zip(("verdict", "head", "launched"), row, strict=True)) if row else None
+    return dict(zip(("verdict", "head", "launched", "created"), row, strict=True)) if row else None
 
 
 def ruling_saw(db: str | Path, run_id: str) -> frozenset[int] | None:
