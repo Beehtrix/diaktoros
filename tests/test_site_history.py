@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import contextlib
+import errno
 import fcntl
 import importlib.util
 import io
@@ -15,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -260,6 +262,47 @@ class Publish(Fixture):
         self.assertEqual(list(out.iterdir()), [])
         fcntl.flock(holder, fcntl.LOCK_UN)
         self.assertTrue(pub.publish(export, out).exists())
+
+    def failing_flock(self, code):
+        """Make ``flock`` fail with ``code`` on directories only; other files lock as usual."""
+        real = fcntl.flock
+
+        def flock(fd, operation):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(code, os.strerror(code))
+            return real(fd, operation)
+
+        return mock.patch.object(fcntl, "flock", flock)
+
+    def test_a_failed_lock_refuses_the_publish_with_nothing_written(self):
+        """#3738: a ``flock`` that fails is not one the filesystem lacks: never unserialized."""
+        export, source = self.exported(), self.out() / "cycle.json"
+        source.write_text(json.dumps({**export, "pr": 8}))
+        real = pub.publish
+        for code in (errno.EIO, errno.ENOLCK):
+            with self.subTest(errno.errorcode[code]):
+                out, err = self.out(), io.StringIO()
+                real({**export, "pr": 7}, out)
+                before = {p.name: p.read_bytes() for p in out.iterdir()}
+                with self.failing_flock(code), \
+                        mock.patch.object(pub, "ROOT", out), \
+                        mock.patch.object(pub, "publish", lambda raw: real(raw, out)), \
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(err):
+                    self.assertEqual(pub.main([str(source)]), 1)
+                self.assertIn("refused: ", err.getvalue())
+                self.assertIn("could not lock the directory", err.getvalue())
+                self.assertIn(os.strerror(code), err.getvalue())
+                self.assertEqual({p.name: p.read_bytes() for p in out.iterdir()}, before)
+
+    def test_a_filesystem_without_flock_still_publishes(self):
+        """#3738: the documented limit: one publish at a time works there, unserialized."""
+        export = self.exported()
+        for code in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            with self.subTest(errno.errorcode[code]), self.failing_flock(code):
+                out = self.out()
+                self.assertTrue(pub.publish(export, out).exists())
+                self.assertTrue((out / "index.json").exists())
 
 
 HARNESS = r"""

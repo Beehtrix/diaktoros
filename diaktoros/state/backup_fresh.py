@@ -141,8 +141,8 @@ def _future_record_locked():
     and the later writer drops the other's entries (#1905 review F1). The directory, not a lock
     file beside the record: that would be one more file in the directory every listing sees.
     Raises ``FileNotFoundError`` when the directory does not exist. On a filesystem without
-    ``flock`` the lock does not take (as with ``util.hold_temp``) and overlapping runs are not
-    serialized.
+    ``flock`` the lock does not take and overlapping runs are not serialized. Any other ``flock``
+    error raises ``util.DirectoryLockError``, an ``OSError`` too, and nothing is recorded.
 
     The wait is bounded, as ``ledger.claim_lock``'s is: past ``LOCK_WAIT_S`` it raises
     ``TimeoutError``, an ``OSError``, so ``hermes dk backup`` warns that nothing was recorded and

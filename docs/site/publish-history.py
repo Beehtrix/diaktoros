@@ -21,8 +21,9 @@ The Markdown export is the command's own renderer, run on the published data. A 
 wrong type (a ``merged`` that is not ``{at, by}``, a time that is not a number) is refused, never
 passed to the renderer (#2158), and both files are written whole or not at all, the cycle before
 the index that lists it (#2159). Two publishes at once take turns, so the index keeps both
-entries (#3738): one that waits past ``LOCK_WAIT_S`` is refused with nothing written. The turn is a
-``flock`` on the output directory; on a filesystem without ``flock``, run one publish at a time.
+entries (#3738): one that waits past ``LOCK_WAIT_S``, or whose lock fails, is refused with nothing
+written. The turn is a ``flock`` on the output directory; on a filesystem without ``flock`` it does
+not take, so run one publish at a time there.
 """
 import json
 import pathlib
@@ -205,10 +206,12 @@ def main(argv: list) -> int:
     if len(argv) != 1:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
+    sys.path.insert(0, str(ROOT))
+    from diaktoros import util
     source = sys.stdin.read() if argv[0] == "-" else pathlib.Path(argv[0]).read_text()
     try:
         path = publish(json.loads(source))
-    except (Refused, ValueError, TimeoutError) as exc:
+    except (Refused, ValueError, TimeoutError, util.DirectoryLockError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     print(f"published {path.relative_to(ROOT)}")
