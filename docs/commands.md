@@ -748,7 +748,8 @@ It reads the run ledger and the loop's breach markers. Reviews are split into ap
 changes requested, rounds are per PR, time to verdict is the median from request to verdict,
 turns and failures are per seat and per resolved model, trends are the change against the window
 just before (week over week for the default `7d`), and the stuck PR comes with its host-written
-reason (a hold, a wait or an uncertain run).
+reason (a hold, a wait or an uncertain run). A held or waiting run counts from when it was queued,
+so another CI poll does not restart its wait; an uncertain one counts from its last change.
 
 Escalations are counted apart from rulings. One escalation is one adjudicator turn, whether a
 spent cap or `escalate` started it, dated when it was committed; a redelivered breach is the same

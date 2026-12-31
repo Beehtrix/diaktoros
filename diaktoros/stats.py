@@ -334,6 +334,10 @@ def _why(state: str, error) -> str:
 
 
 NOW_PAGE = 100          # rows of ``runs`` that ``now`` returns; the counts are never capped
+# When a run's age starts, for ``now`` and ``stuck``. ``updated`` is only the row's last write, and
+# every CI poll and backoff rewrites a run that has not started (each poll passes it through
+# ``pending``), so its wait counts from when it was queued. Other states count from that last write.
+_SINCE_SQL = "CASE WHEN state IN ('waiting','pending') THEN created ELSE updated END"
 
 
 def _now_filter(at: float) -> tuple[str, tuple]:
@@ -369,7 +373,7 @@ def run_head(seat, value) -> str:
 def _now_run(row) -> dict:
     return {"pr": row["pr"], "seat": row["seat"], "head": run_head(row["seat"], row["head"]),
             "state": row["state"], "why": _why(row["state"], row["error"]),
-            "since": row["updated"]}
+            "since": row["since"]}
 
 
 def now(db: Path, repo: str, at: float | None = None, page: bool = True) -> dict | None:
@@ -388,8 +392,9 @@ def now(db: Path, repo: str, at: float | None = None, page: bool = True) -> dict
     con = read_only(db)
     try:
         con.row_factory = sqlite3.Row
-        rows = con.execute(f"SELECT id, pr, seat, head, state, error, updated FROM runs WHERE {where} "
-                           "ORDER BY updated DESC LIMIT ?", (repo, *args, NOW_PAGE)
+        rows = con.execute(f"SELECT id, pr, seat, head, state, error, {_SINCE_SQL} AS since "
+                           f"FROM runs WHERE {where} ORDER BY updated DESC LIMIT ?",
+                           (repo, *args, NOW_PAGE)
                            ).fetchall() if page else []
         # ``held`` is the test ``_why`` makes: a waiting run whose error starts "held:".
         tally = con.execute("SELECT state, (state='waiting' AND substr(COALESCE(error,''),1,5)"
@@ -1023,8 +1028,9 @@ def stuck(db: Path, repo: str, at: float) -> dict | None:
     con = read_only(db)
     try:
         con.row_factory = sqlite3.Row
-        row = con.execute(f"SELECT pr, seat, head, state, error, updated FROM runs WHERE {where} "
-                          "AND state IN ('waiting','uncertain') ORDER BY updated ASC LIMIT 1",
+        row = con.execute(f"SELECT pr, seat, head, state, error, {_SINCE_SQL} AS since "
+                          f"FROM runs WHERE {where} AND state IN ('waiting','uncertain') "
+                          "ORDER BY since ASC LIMIT 1",
                           (repo, *args)).fetchone()
     finally:
         con.close()
