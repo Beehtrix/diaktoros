@@ -68,9 +68,7 @@ def add(tar: tarfile.TarFile, source, member: str) -> None:
     file (a symlink there is an ``OSError``). ``tarfile`` stores a second name of a file it has
     already taken as a link to the first; verify and restore take regular members only, so each
     name is stored whole (#3539)."""
-    def opener(path, flags):
-        return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with open(source, "rb", opener=opener) as handle:
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
         info = tar.gettarinfo(arcname=member, fileobj=handle)
         if info.islnk():
             info.type, info.linkname = tarfile.REGTYPE, ""
