@@ -227,7 +227,8 @@ class ClaimReads:
     def _claim_read_escalated(self, row, read: _turns._ClaimRead) -> None:
         """The operator escalated this head (#459): it waits for a ruling, so a review or fix
         queued for it is retired (``read.superseded``), as a spent cap would have stopped it.
-        A local read (the breach marker). The full claim asks it, and so does the CI light
+        A local read (the breach marker), but for a conflict turn on an accepted head
+        (``_conflict_after_accept``). The full claim asks it, and so does the CI light
         poll (``_ci_poll``, #1708), which sends an escalated row to the full claim."""
         from .. import config, gate, state as state_mod
         try:
@@ -252,10 +253,29 @@ class ClaimReads:
                      and ruled_round.current_key(escalated_loop, row['pr'], row['head'],
                                                  db=self.db) == row['turn_key'])
             if (escalated_loop is not None and not rereview and not upheld and not ruled
-                    and gate.escalated(marker, row['head'])):
+                    and gate.escalated(marker, row['head'])
+                    and not self._conflict_after_accept(escalated_loop, marker, row)):
                 read.superseded = 'escalated to adjudication at this head'
         except Exception as exc:
             read.read_error = read.read_error or f'{type(exc).__name__}: {exc}'[:200]
+
+    def _conflict_after_accept(self, loop: dict, marker, row) -> bool:
+        """Whether ``row`` is a conflict turn at an escalated head that no longer waits for its
+        ruling (#3951, ``ruled_approval.awaits_ruling``): the PR was accepted and approved there,
+        and only this turn can give it a head that merges. Reads GitHub only once the ACCEPT is
+        found; reviews it can't read then raise, so the claim retries instead of retiring it."""
+        from .. import gh, ruled_approval
+        if row['seat'] != 'fixer' or not str(row['turn_key'] or '').startswith(
+                run_supervisor.CONFLICT_KEY):
+            return False
+
+        def reviews():
+            found = pr_facts.effective_reviews(loop, row, gh.reviews(loop, row['pr']), self.db)
+            if not isinstance(found, list):
+                raise run_supervisor.RetryableError(
+                    'reviews or receipts unreadable (GitHub read failed)')
+            return found
+        return not ruled_approval.awaits_ruling(loop, marker, row['pr'], row['head'], reviews)
 
     def _claim_read_adjudicator(self, row, read: _turns._ClaimRead) -> None:
         from .. import config

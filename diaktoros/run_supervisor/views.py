@@ -612,9 +612,10 @@ def ruling_comment(db: str | Path, repo: str, pr: int, head: str,
 
 def ruling_row(db: str | Path, repo: str, pr: int) -> dict | None:
     """The newest ruling on this PR, at whatever head, read-only, as ``{verdict, created,
-    comment, comment_id, head, run_id}``, or None. #905 acts on it only when its head is the PR's
-    current one: a later ruling on another head voids an older one, even if the branch returns."""
-    keys = ("verdict", "created", "comment", "comment_id", "head", "run_id")
+    comment, comment_id, head, run_id, turn_key}``, or None. #905 acts on it only when its head is
+    the PR's current one: a later ruling on another head voids an older one, even if the branch
+    returns."""
+    keys = ("verdict", "created", "comment", "comment_id", "head", "run_id", "turn_key")
     row = _one(db, f"SELECT {', '.join(keys)} FROM rulings WHERE repo=? AND pr=? "
                "ORDER BY created DESC LIMIT 1", (repo, pr))
     return dict(zip(keys, row, strict=True)) if row else None
