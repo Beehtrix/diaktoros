@@ -23,13 +23,27 @@ HOST_DIRS = ("gate_failures", "host_notice_state")
 
 def kind(path: pathlib.Path, error, follow: bool = False) -> int | None:
     """``path``'s own mode (a symlink's, not its target's, unless ``follow``); None when it is
-    not there. Anything else that keeps it from being examined raises ``error``."""
+    not there. Anything else that keeps it from being examined raises ``error``.
+
+    Followed, a symlink whose target is not there is not "not there": the link is, and what it
+    stands for cannot be read. It is what a state directory moved to another disk looks like
+    while that disk is not mounted, and it raises."""
     try:
         return (path.stat() if follow else path.lstat()).st_mode
     except FileNotFoundError:
+        if follow and stat.S_ISLNK(kind(path, error) or 0):
+            raise error(f"cannot read {path}: it is a symlink to {_target(path)}, which is not "
+                        "there (is its disk mounted?)") from None
         return None
     except OSError as exc:
         raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
+
+
+def _target(link: pathlib.Path) -> str:
+    try:
+        return os.readlink(link)
+    except OSError:
+        return "a place that cannot be read"
 
 
 def size(path: pathlib.Path, error) -> int | None:
@@ -45,13 +59,15 @@ def size(path: pathlib.Path, error) -> int | None:
 
 def named(folder: pathlib.Path, suffix: str, error) -> list[pathlib.Path]:
     """The entries of ``folder`` whose name ends with ``suffix``, sorted; none when ``folder`` is
-    not there or is no directory. A symlink to a directory is followed, as it always was.
+    not there. A symlink to a directory is followed, as it always was; one to nothing, or a
+    ``folder`` that is no directory, raises ``error`` (``kind``).
     ``Path.glob`` answers "nothing" for a directory that may not be listed: with the loop files'
     directory that was a backup with no loops in it, which verified and pruned (#3538)."""
     try:
         with os.scandir(folder) as listing:
             return sorted(folder / entry.name for entry in listing if entry.name.endswith(suffix))
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError:
+        kind(folder, error, follow=True)        # a link to nothing is there, and raises
         return []
     except OSError as exc:
         raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc

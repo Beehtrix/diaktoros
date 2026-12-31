@@ -46,24 +46,20 @@ def _text(path: pathlib.Path, what: str, error) -> str | None:
         raise error(f"cannot read {what} {path}: {getattr(exc, 'strerror', None) or exc}") from exc
 
 
-def _json(path: pathlib.Path, what: str, error):
-    """``path`` parsed as JSON, or None when the file is not there."""
-    text = _text(path, what, error)
-    if text is None:
-        return None
-    try:
-        return json.loads(text)
-    except ValueError as exc:
-        raise error(f"cannot read {what} {path}: it is not JSON ({exc})") from exc
-
-
 def all_routes(error) -> dict:
-    """The route registry as stored; ``{}`` when there is no registry file."""
+    """The route registry as stored; ``{}`` when there is no registry file. A file that holds
+    anything but a table of routes raises: ``null`` is not "no registry"."""
     path = routes.subs_path()
-    stored = _json(path, "the route registry", error)
-    if stored is not None and not isinstance(stored, dict):
+    text = _text(path, "the route registry", error)
+    if text is None:
+        return {}
+    try:
+        stored = json.loads(text)
+    except ValueError as exc:
+        raise error(f"cannot read the route registry {path}: it is not JSON ({exc})") from exc
+    if not isinstance(stored, dict):
         raise error(f"cannot read the route registry {path}: it holds no table of routes")
-    return stored or {}
+    return stored
 
 
 def watchdog_job(error) -> dict | None:
@@ -71,8 +67,8 @@ def watchdog_job(error) -> dict | None:
     None when there is no job store or no such job in it."""
     from .. import doctor
     from ..cli import common as cli_common  # noqa: PLC0415 - heavy modules
-    backup_walk.kind(doctor.cron_store(), error, follow=True)    # ``_cron_jobs`` asks ``exists()``
-    jobs, problem = cli_common._cron_jobs({"id": ""})
+    backup_walk.kind(doctor.cron_store(), error, follow=True)    # a link to nothing raises here
+    jobs, problem = cli_common._cron_jobs({"id": ""})           # one look; an error is ``problem``
     if jobs is None:
         raise error(f"cannot read the scheduler's job store: {problem}")
     for job in jobs:

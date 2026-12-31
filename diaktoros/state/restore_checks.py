@@ -162,19 +162,26 @@ def field_problems(entry: dict, live, claims: list) -> list[str]:
 
 
 def _misplaced(target: pathlib.Path, linked: bool) -> str:
-    """Why ``target`` is not written. The commonest reason by far is a state directory moved to
-    another disk and linked back (#3961), so a link on the path is named, with what to do."""
-    link = linked and next((step for step in [*reversed(target.parents), target]
-                            if os.path.islink(step)), None)
-    if not link:
-        return (f"{target}: outside this plugin's places (the Hermes home, the loop files' "
-                "directory and the archive's state directories) or behind a symlink")
-    aside = shlex.quote(f"{link}.link")
+    """Why ``target`` is not written. ``target`` comes from the archive, which is not trusted, so
+    what it says to do is decided by this install alone: a way out is offered only for the one
+    case it fits, a directory of the plugin's that was moved and linked back (#3961)."""
+    plain = (f"{target}: outside this plugin's places (the Hermes home, the loop files' "
+             "directory and the archive's state directories) or behind a symlink")
+    links = [step for step in [*reversed(target.parents), target] if os.path.islink(step)]
+    if not linked or not links:
+        return plain
+    link = links[0]
+    home = pathlib.Path(os.path.abspath(config.home()))
+    ours = home in link.parents or link in {pathlib.Path(os.path.abspath(config.state_dir(loop)))
+                                            for loop in config.readable_loops()[0]}
+    if not ours or not os.path.isdir(link):     # the outermost link: moving it clears the path
+        return f"{plain} ({link} is a symlink)"
     return (f"{link} is a symlink (to {os.path.realpath(link)}): a restore never writes to a "
             f"path behind a symlink, so nothing under it can be put back. Move the link aside "
-            f"(`mv {shlex.quote(str(link))} {aside}`) and restore again: what was under it is "
-            "written to an ordinary directory at that path. To keep it where the link pointed, "
-            "move that directory there afterwards and link it back")
+            f"(`mv {shlex.quote(str(link))} {shlex.quote(f'{link}.link')}`) and restore again: "
+            "the files this archive holds for that directory are written to an ordinary "
+            "directory at that path. To keep them where the link pointed, move that directory "
+            "there afterwards and link it back")
 
 
 def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:

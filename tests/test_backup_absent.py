@@ -7,8 +7,10 @@ said nothing, and verified.
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import contextlib
 import errno
 import io
+import json
 import os
 import shutil
 import sys
@@ -25,6 +27,7 @@ from diaktoros.cli import common as cli_common  # noqa: E402
 from diaktoros.state import backup, backup_reads, backup_walk  # noqa: E402
 
 EIO = OSError(errno.EIO, "Input/output error")
+REAL_CRON_JOBS = cli_common._cron_jobs      # the fixture replaces it; some tests need the real one
 
 
 def failing(method: str, at: Path, error: OSError = EIO):
@@ -99,14 +102,127 @@ class LinkedStateDirectory(Fixture):
                 self.assertEqual(self.queue.read_text(), '{"changed": "since"}', "nothing written")
         self.assertNotEqual(before, self.queue.read_text())
 
-    def test_a_link_to_nothing_is_a_state_directory_that_is_not_there(self):
-        self.state.unlink()
-        self.state.symlink_to(self.root / "gone")
+    def test_a_restore_offers_the_way_out_only_for_a_directory_of_this_installs(self):
+        """Review of #3988, F2. The path comes from the archive, which is not trusted: the advice
+        to move a link aside was printed for whichever link came first on it, a system directory
+        or the Hermes home included."""
+        from diaktoros.state import restore_checks
+        plain = "outside this plugin's places"
+        outside = self.root / "system"
+        (outside / "real").mkdir(parents=True)
+        (outside / "sbin").symlink_to(outside / "real", target_is_directory=True)
+        said = restore_checks._misplaced(outside / "sbin" / "evil", True)
+        self.assertIn(plain, said)
+        self.assertIn(f"({outside / 'sbin'} is a symlink)", said)
+        self.assertNotIn("mv ", said)
+        # A single file of the plugin's that is a link: no "ordinary directory" is promised.
+        home = config.home()
+        (home / "diaktoros-runtime.json").rename(self.root / "runtime.json")
+        (home / "diaktoros-runtime.json").symlink_to(self.root / "runtime.json")
+        said = restore_checks._misplaced(home / "diaktoros-runtime.json", True)
+        self.assertTrue(plain in said and "mv " not in said and "ordinary directory" not in said)
+        # A link above the Hermes home (a host whose /home is one): the first link on the path
+        # is not this install's to move, whatever lies below it.
+        with mock.patch.object(config, "home", return_value=outside / "sbin" / "home"):
+            said = restore_checks._misplaced(outside / "sbin" / "home" / "state" / "x", True)
+        self.assertTrue(plain in said and "mv " not in said)
+        self.assertIn(f"({outside / 'sbin'} is a symlink)", said)
+        # The loop's own state directory, the one case it fits.
+        self.assertIn(f"mv {self.state} {self.state}.link",
+                      restore_checks._misplaced(self.queue, True))
+
+    def test_with_the_hermes_home_a_link_a_restore_does_not_say_to_move_it(self):
+        """Following that advice gave a new home without the logins and profiles, which no
+        archive holds."""
         backup.create(self.out)
-        self.assertNotIn(str(self.queue), self.archived(self.out))
+        home = config.home()
+        home.rename(self.root / "home-real")
+        home.symlink_to(self.root / "home-real", target_is_directory=True)
+        code, out = self.run_cmd(cli.cmd_restore, file=str(self.out), dry_run=True, force=True)
+        self.assertEqual(code, 2, out)
+        self.assertIn("outside this plugin's places", out)
+        self.assertIn(f"({home} is a symlink)", out)
+        self.assertNotIn("mv ", out)
+
+    def test_an_archive_naming_a_path_behind_another_link_gets_no_advice(self):
+        backup.create(self.out)
+        outside = self.root / "system"
+        (outside / "real").mkdir(parents=True)
+        (outside / "sbin").symlink_to(outside / "real", target_is_directory=True)
+        bad = self.root / "bad.tar.gz"
+
+        def aim(manifest):
+            manifest["files"][0]["path"] = str(outside / "sbin" / "evil")
+        tb.rewrite_manifest(self.out, bad, aim)
+        code, out = self.run_cmd(cli.cmd_restore, file=str(bad), dry_run=True, force=True)
+        self.assertEqual(code, 2, out)
+        self.assertIn(f"{outside / 'sbin' / 'evil'}: outside this plugin's places", out)
+        self.assertNotIn(f"mv {outside}", out)
 
     def test_a_link_that_cannot_be_followed_stops_the_backup(self):
         self.refused(f"cannot read {self.state}: Input/output error", failing("stat", self.state))
+
+
+@contextlib.contextmanager
+def unmounted(disk: Path):
+    """``disk`` is not there for the block: what a link into it looks like with it unmounted."""
+    away = disk.with_name(disk.name + ".unmounted")
+    disk.rename(away)
+    try:
+        yield
+    finally:
+        away.rename(disk)
+
+
+class LinkToNothing(Fixture):
+    """Review of #3988, F1: a symlink whose target is not there is not "not there". The link is,
+    and what it stands for cannot be read: a disk that is not mounted emptied the archive, and a
+    default backup pruned the good ones."""
+
+    def moved(self, item: Path) -> Path:
+        """``item`` moved to another disk and linked back; the disk."""
+        disk = self.root / "disk"
+        disk.mkdir(exist_ok=True)
+        item.rename(disk / item.name)
+        item.symlink_to(disk / item.name)
+        return disk
+
+    def test_each_thing_a_backup_must_hold_stops_it_when_its_disk_is_gone(self):
+        store = doctor.cron_store()
+        store.parent.mkdir(parents=True, exist_ok=True)
+        store.write_text(json.dumps({"jobs": self.jobs}))
+        things = {"a loop's state directory": self.state,
+                  "the loop files' directory": config.config_dir(),
+                  "the route registry": routes.subs_path(),
+                  "the scheduler's job store": store,
+                  "the ledger": config.host_path("ledger")}
+        for name, item in things.items():
+            with self.subTest(moved=name), \
+                 mock.patch.object(cli_common, "_cron_jobs", REAL_CRON_JOBS):
+                disk = self.moved(item)
+                self.refused(f"cannot read {item}: it is a symlink to {disk / item.name}, which "
+                             "is not there (is its disk mounted?)", unmounted(disk))
+                item.unlink()                       # put it back for the next one
+                (disk / item.name).rename(item)
+
+    def test_with_the_disk_there_each_is_backed_up_through_its_link(self):
+        for item in (self.state, config.config_dir(), routes.subs_path(), config.host_path("ledger")):
+            self.moved(item)
+        out = self.root / "b.tar.gz"
+        backup.create(out)
+        manifest = backup.read_manifest(out)
+        self.assertEqual(manifest["loops"], ["one"])
+        self.assertIn("one-review", manifest["routes"])
+        self.assertLessEqual({str(self.state / "queue.json"), str(config.host_path("ledger"))},
+                             self.archived(out))
+
+    def test_a_loop_file_directory_that_is_no_directory_stops_the_backup(self):
+        cfg = config.config_dir()
+        shutil.rmtree(cfg)
+        cfg.write_text("not a directory")
+        with self.assertRaises(backup.BackupError) as raised:
+            backup.create(self.root / "b.tar.gz")
+        self.assertIn(f"cannot read {cfg}: Not a directory", str(raised.exception))
 
 
 class NestedRoots(unittest.TestCase):
@@ -198,6 +314,7 @@ class RoutesAndJob(Fixture):
         registry, good = routes.subs_path(), routes.subs_path().read_text()
         for text, saying in ((good[: len(good) // 2], "it is not JSON"),
                              ("[]", "it holds no table of routes"),
+                             ("null", "it holds no table of routes"),   # not "no registry"
                              ("\xff\xfe".encode("latin-1"), "cannot read the route registry")):
             with self.subTest(saying=saying):
                 kept = [backup.create(keep=0) for _ in range(2)]
@@ -239,6 +356,37 @@ class RoutesAndJob(Fixture):
         store.parent.mkdir(parents=True, exist_ok=True)
         store.write_text("{}")
         self.refused(f"cannot read {store}: Input/output error", failing("stat", store))
+
+    def test_the_real_job_reader_looks_once_and_an_error_is_never_no_job(self):
+        """Review of #3988, F4: the store was examined strictly and then asked again with
+        ``exists()``, which on Python 3.14 answers "no" for an error. The fixture stands in for
+        ``_cron_jobs``; here it is the real one."""
+        store = doctor.cron_store()
+        store.parent.mkdir(parents=True, exist_ok=True)
+        good = json.dumps({"jobs": self.jobs})
+        with mock.patch.object(cli_common, "_cron_jobs", REAL_CRON_JOBS):
+            store.write_text(good)
+            out = self.root / "with-job.tar.gz"
+            backup.create(out)
+            self.assertEqual(backup.read_manifest(out)["cron"]["name"], "diaktoros watchdog")
+            @contextlib.contextmanager
+            def cut_short():
+                store.write_text(good[: len(good) // 2])
+                try:
+                    yield
+                finally:
+                    store.write_text(good)
+            for name, broken in (("cut short", cut_short()),
+                                 ("an error at the read", failing("read_text", store)),
+                                 ("an error at any stat", failing("stat", store))):
+                with self.subTest(store=name):
+                    self.refused("cannot read", broken)
+            store.unlink()
+            out = self.root / "no-store.tar.gz"
+            backup.create(out)
+            self.assertIsNone(backup.read_manifest(out)["cron"])
+            with mock.patch.object(Path, "exists", side_effect=AssertionError("a second look")):
+                self.assertEqual(REAL_CRON_JOBS({"id": ""}), ([], ""))
 
     def test_no_job_is_no_job(self):
         self.jobs = []
@@ -299,6 +447,17 @@ class OneListing(Fixture):
         with self.assertRaises(config.ConfigError):
             backup_reads.loops(backup_reads.loop_files(backup.BackupError))
 
+    def test_the_dry_run_of_a_restore_lists_them_once_too(self):
+        """Review of #3988, F5: nothing failed with the second listing put back."""
+        from diaktoros.state import restore_checks
+        out = self.root / "b.tar.gz"
+        backup.create(out)
+        self.fail_first = False
+        patch, seen = self.listings()
+        with patch, mock.patch.object(config, "all_loops", side_effect=AssertionError("a second listing")):
+            restore_checks.preview_covered(backup.read_manifest(out))
+        self.assertEqual(len(seen), 1)
+
     def test_a_marker_that_cannot_be_examined_stops_the_backup(self):
         from diaktoros.config import install_marker
         marker = install_marker.path("one")
@@ -307,3 +466,44 @@ class OneListing(Fixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UndoCoverage(Fixture):
+    """Review of #3988, F5: what a restore's undo backup must hold. Both checks asked
+    ``os.path.lexists``, which answers "not there" for a file it could not examine, and nothing
+    failed with that put back."""
+
+    def unexaminable(self, target: Path):
+        """``os.lstat`` and ``os.stat`` raise for ``target``: every way of asking about it."""
+        real_lstat, real_stat = os.lstat, os.stat
+
+        def lstat(path, *args, **kwargs):
+            if os.fspath(path) == str(target):
+                raise OSError(errno.EIO, "Input/output error")
+            return real_lstat(path, *args, **kwargs)
+
+        def stat(path, *args, **kwargs):
+            if not isinstance(path, int) and os.fspath(path) == str(target):
+                raise OSError(errno.EIO, "Input/output error")
+            return real_stat(path, *args, **kwargs)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(os, "lstat", side_effect=lstat))
+        stack.enter_context(mock.patch.object(os, "stat", side_effect=stat))
+        return stack
+
+    def test_a_file_a_restore_overwrites_that_cannot_be_examined_stops_the_check(self):
+        from diaktoros.state import restore_checks
+        stray = self.state.parent / "kept-loop" / "notes.json"     # state no loop names any more
+        stray.parent.mkdir()
+        stray.write_text("{}")
+        self.assertEqual(restore_checks.unlisted_state([str(stray)], [], config.all_loops()), [stray])
+        with self.assertRaises(backup.BackupError) as raised:
+            restore_checks.require_covered([str(stray)], {"files": []})
+        self.assertIn("it would not hold 1 file(s)", str(raised.exception))
+        for name, check in (
+                ("unlisted_state", lambda: restore_checks.unlisted_state([str(stray)], [], [])),
+                ("require_covered", lambda: restore_checks.require_covered([str(stray)], {"files": []}))):
+            with self.subTest(check=name), self.unexaminable(stray), \
+                 self.assertRaises(backup.BackupError) as raised:
+                check()
+            self.assertEqual(str(raised.exception), f"cannot read {stray}: Input/output error")

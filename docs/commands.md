@@ -2052,7 +2052,8 @@ cannot be read (no permission, an I/O error) fails the backup before anything is
 pruned. That covers the loop files, the ledger, the route registry and the scheduler's job store
 as well: only one that is not there counts as missing, and a registry or job store that is not
 valid JSON fails the backup too. A loop's state directory that is a symlink (moved to another
-disk and linked back) is backed up under its usual path. Two names of one file (a hard link) are each stored with their own copy of the bytes. The manifest lists each temp and vanished
+disk and linked back) is backed up under its usual path. A symlink whose target is not there (the
+disk is not mounted) is not "not there": it fails the backup, naming the link. Two names of one file (a hard link) are each stored with their own copy of the bytes. The manifest lists each temp and vanished
 file it skipped, and both `backup` and `migrate`'s automatic backup print a `left out` line with
 their count and the first five names; the manifest has the rest. The empty lock files are
 not listed. None of these are restored.
@@ -2165,10 +2166,13 @@ the pre-restore archive.
 
 An archive is treated as outside input. `restore` refuses it (exit `2`, nothing written) when:
 - a file would land outside this plugin's places (the Hermes home, the loop files'
-  directory and the state directories the archive declares) or behind a symlink. For a symlink
-  it names the link and where it points once, and says what to do: move the link aside and
-  restore again, which writes an ordinary directory there. On a machine without the link a
-  restore makes that ordinary directory by itself;
+  directory and the state directories the archive declares) or behind a symlink, and it names
+  the first symlink on the path. When that link is a directory of this install's (a loop's state
+  directory, or a directory below the Hermes home) it says so once, with where the link points
+  and what to do: move the link aside and restore again, which writes the archive's files for
+  that directory to an ordinary directory there. No such advice is given for any other link,
+  the Hermes home itself included: an archive does not hold what else is behind it. On a machine
+  without the link a restore makes the ordinary directory by itself;
 - a loop's state directory lies outside the Hermes home (a custom `state_dir`) and you did not
   name it with `--allow-state-dir DIR`. **The directory comes from the archive**, not from this
   machine, so check it in the dry run before you allow it. Only the exact directory you name is
