@@ -393,5 +393,26 @@ class TheList(unittest.TestCase):
                      "--reviewed plugin/catalog/scan-reviewed.json")])
 
 
+
+class InlineShellText(unittest.TestCase):
+    """Hermes main's rule for a skill's inline shell command (an exclamation mark, then text in
+    backticks) also reads Python: a lookbehind for a backtick is one to it, rated high (#3915).
+    Its CI leg does not hold a merge, so this required test does."""
+
+    RULE = re.compile("!" + r"`[^`\s][^`\n]*`")              # tools/skills_guard.py, inline_shell_exec
+
+    def test_nothing_outside_the_tests_reads_as_an_inline_shell_command(self):
+        self.assertTrue(self.RULE.search("(?<!" + "`)x(?!" + "`)"))
+        skip = {".git", "tests", "node_modules", "__pycache__", ".venv", ".ruff_cache"}
+        files = [path.relative_to(ROOT).as_posix() for top in sorted(ROOT.iterdir()) if top.name not in skip
+                 for path in ([top] if top.is_file() else sorted(top.rglob("*")))
+                 if path.is_file() and not skip & set(path.relative_to(ROOT).parts)]
+        self.assertIn("diaktoros/md_fences.py", files)
+        found = [f"{name}:{number}: {line.strip()[:120]}" for name in files
+                 for number, line in enumerate((ROOT / name).read_text(errors="replace").splitlines(), 1)
+                 if self.RULE.search(line)]
+        self.assertEqual(found, [], "write the backtick as a class, [`], or reword the text")
+
+
 if __name__ == "__main__":
     unittest.main()
