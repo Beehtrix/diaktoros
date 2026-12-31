@@ -312,7 +312,7 @@ def _spans(text: str, tokens=_SPAN) -> str:
         if mark == "<!--" and last_end >= start + 2:             # ``<!-->`` closes at once
             end = text.index("-->", start + 2) + 3
         elif mark[0] == "`" and last.get(mark, -1) > start:      # none: an escape cut the run
-            end = re.compile(rf"(?<!`){mark}(?!`)").search(text, stop).end()
+            end = re.compile(rf"(?<![`]){mark}(?![`])").search(text, stop).end()
         out += [text[at:start], RAW if end > stop else mark]
         at = end
     return "".join(out) + text[at:]
