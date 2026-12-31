@@ -523,14 +523,34 @@ def seat_override(settings: dict, seat: str) -> dict | None:
 def check_upstream(upstream: str, where: str, api_mode: str = "chat_completions") -> str:
     from .inference_proxy import _NoRedirectConnection, contract_for
     suffix = contract_for(api_mode).upstream_suffix
-    if urlsplit(upstream).scheme != "https":
-        raise SeatModelError(f"{where}: inference must use HTTPS, got {upstream.split(':', 1)[0]!r}")
     try:
-        _NoRedirectConnection(upstream, suffix)
-    except ValueError:
-        raise SeatModelError(f"{where}: upstream must be https://host[:port]/…{suffix} "
-                             "with no credentials, query or fragment") from None
+        scheme = urlsplit(upstream).scheme
+        if scheme == "https":
+            _NoRedirectConnection(upstream, suffix)
+    except ValueError:      # its text can quote the URL, credentials included: never repeated
+        raise SeatModelError(f"{where}: upstream must be https://host[:port]/…{suffix} with a "
+                             "valid host, a port from 1 to 65535 if any, and no credentials, "
+                             "query or fragment") from None
+    if scheme != "https":
+        raise SeatModelError(f"{where}: inference must use HTTPS, got {scheme or '(none)'!r}")
     return upstream
+
+
+def check_model(model: str, where: str) -> str:
+    """An override's model name, refused when it is only whitespace."""
+    if not model.strip():
+        raise SeatModelError(f"{where}: model is blank")
+    return model
+
+
+def check_override(block: dict, where: str) -> None:
+    """Refuse a runtime override (a seat's, or the legacy trio) no turn could use.
+
+    Everything but the key file, which is never opened here: the turn applies this before it
+    reads the key, and doctor's description applies it alone (#3669).
+    """
+    check_model(block["model"], where)
+    check_upstream(block["upstream"], where)
 
 
 def upstream_for(base_url: str, where: str, api_mode: str = "chat_completions") -> str:
@@ -581,10 +601,17 @@ def _read_key_file(raw: str, where: str) -> str:
     return key
 
 
+LEGACY_WHERE = "runtime model/upstream/key_file"
+
+
+def _override_where(seat: str) -> str:
+    return f"runtime seats.{seat}"
+
+
 def _from_override(block: dict, seat: str, profile: str, origin: str, where: str,
                    warning: str = "") -> SeatInference:
-    upstream = check_upstream(block["upstream"], where)
-    return SeatInference(seat, profile, origin, "runtime", block["model"], upstream,
+    check_override(block, where)
+    return SeatInference(seat, profile, origin, "runtime", block["model"], block["upstream"],
                          _read_key_file(block["key_file"], where), warning)
 
 
@@ -924,7 +951,7 @@ def resolve_seat(loop: dict, seat: str, settings: dict, *, resolver=None) -> Sea
     profile = config.seat_profile(loop, seat)
     override = seat_override(settings, seat)
     if override is not None:
-        return _from_override(override, seat, profile, "override", f"runtime seats.{seat}")
+        return _from_override(override, seat, profile, "override", _override_where(seat))
     try:
         return resolver(profile, seat, settings)
     except ProviderSettingsError:
@@ -933,7 +960,7 @@ def resolve_seat(loop: dict, seat: str, settings: dict, *, resolver=None) -> Sea
         legacy = legacy_override(settings)
         if legacy is None:
             raise
-        return _from_override(legacy, seat, profile, "legacy", "runtime model/upstream/key_file",
+        return _from_override(legacy, seat, profile, "legacy", LEGACY_WHERE,
                               warning=f"{exc}; using the legacy runtime model instead")
 
 
@@ -953,6 +980,114 @@ def describe_seat(loop: dict, seat: str, settings: dict | None) -> tuple[str, st
     return describe_seat_wire(loop, seat, settings)[:3]
 
 
+def _describe_override(override: dict, seat: str,
+                       profile: str) -> tuple[str, str, str, dict | None]:
+    """``describe_seat_wire`` for a seat with a runtime override: ``fail`` when the turn would
+    refuse it. The key file is not opened."""
+    try:
+        check_override(override, _override_where(seat))
+    except SeatModelError as exc:
+        return ("fail", f"{exc}; the {seat} turn will be held",
+                f"correct seats.{seat} in {config.host_path('runtime')}, or remove it to use the "
+                "seat's profile", None)
+    return ("ok", f"runtime override seats.{seat}: {override['model']} via "
+                  f"{urlsplit(override['upstream']).hostname} [chat_completions, API key] "
+                  f"(profile {profile or '-'} unused)", "",
+            {"provider": "override", "api_mode": "chat_completions",
+             "base_url": override["upstream"]})
+
+
+def _describe_fallback(legacy: dict | None, seat: str, reason: str,
+                       fix: str) -> tuple[str, str, str, dict | None]:
+    """``describe_seat_wire`` for a seat whose profile cannot resolve (``reason``): the legacy
+    runtime model when there is one the turn can use, else ``fail``."""
+    if legacy is None:
+        return ("fail", f"{reason}; the {seat} turn will be held", fix, None)
+    try:
+        check_override(legacy, LEGACY_WHERE)
+    except SeatModelError as exc:
+        return ("fail", f"{reason}; the LEGACY fallback cannot be used either ({exc}); the {seat} "
+                        "turn will be held",
+                f"{fix}; or correct the top-level model/upstream in {config.host_path('runtime')}",
+                None)
+    return ("warn", f"{reason}; falls back to the LEGACY runtime model {legacy['model']} "
+                    "(every such seat shares it)", fix,
+            {"provider": "legacy", "api_mode": "chat_completions",
+             "base_url": legacy["upstream"]})
+
+
+def _profile_wire(answer: dict, requested: str, model: str, configured: str, entry: dict | None,
+                  hermes: dict | None, not_asked: str) -> dict:
+    """The wire a readable profile's seat is expected to use, from the describe step's ``answer``."""
+    base = str(answer.get("base_url") or "")
+    mode = expected_wire(requested, configured)[0]
+    wire = {"provider": requested, "api_mode": mode, "base_url": base,
+            "model": model, "configured": configured, "entry": entry, "hermes": hermes,
+            "entry_hint": bool(answer.get("entry_hint")), "not_asked": not_asked,
+            "facts": {"nous_anthropic_wire": str(answer.get("nous_anthropic_wire") or "")}}
+    explain: dict = {}
+    extras_for(requested, mode, base, model=model, configured=configured,
+               facts=wire["facts"], entry=entry, hermes=hermes,
+               entry_hint=wire["entry_hint"], explain=explain)
+    # The wire Hermes will use, when decided — not the profile's own spelling.
+    wire["api_mode"] = explain.get("wire") or mode
+    return wire
+
+
+def _endpoint_problem(profile: str, wire: dict) -> str:
+    """Why the turn would refuse the endpoint this profile sets (``upstream_for``, the turn's own
+    rule), or "". Judged when Hermes said the turn uses that URL, or could not say
+    (``endpoint_unknown``, which the caller weighs), and never for one holding a ``${VAR}``, whose
+    value is not read here."""
+    url = str((wire["entry"] or {}).get("url") or (wire["hermes"] or {}).get("endpoint") or "")
+    if not url or "${" in url:
+        return ""
+    try:
+        upstream_for(url, f"profile {profile}", wire["api_mode"])
+    except SeatModelError as exc:
+        return str(exc)
+    return ""
+
+
+def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
+                      legacy: dict | None) -> tuple[str, str, str, dict | None]:
+    """``describe_seat_wire`` for a seat whose profile names a provider and model the proxy can
+    carry: its endpoint, its reasoning effort, and whether Hermes itself was asked."""
+    config_file = config.profile_dir(profile) / "config.yaml"
+    hermes, entry, not_asked = wire["hermes"] or {}, wire["entry"], wire["not_asked"]
+    requested, mode = wire["provider"], wire["api_mode"]
+    refused = _endpoint_problem(profile, wire)
+    fix_url = f"correct the provider's base_url in {config_file}"
+    # Hermes lacks a name doctor needs to tell whether the turn uses model.base_url.
+    undecided = "" if entry else _redact(str(hermes.get("endpoint_unknown") or ""))
+    if refused and not undecided:
+        return _describe_fallback(legacy, seat, refused, fix_url)
+    label = "API key" if entry else expected_wire(requested, wire["configured"])[1]
+    shown = (entry or {}).get("url") or wire["base_url"]
+    detail = (f"profile {profile}: {requested} / {wire['model']}"
+              + (f" via {urlsplit(shown).hostname}" if shown else "")
+              + f" [{mode}, {label}]")
+    # The turn thinks at the profile's agent.reasoning_effort (the sandbox's config).
+    effort = str(answer.get("effort") or "")
+    if effort and effort not in REASONING_EFFORTS:
+        return ("fail", f"{detail}: agent.reasoning_effort {effort!r} is not one Hermes "
+                        f"accepts; the {seat} turn will be held",
+                f"set it to one of {', '.join(REASONING_EFFORTS)} in {config_file}", wire)
+    detail += f" · reasoning {effort or 'Hermes default (unset)'}"
+    if not_asked:
+        return ("warn", f"{detail} by doctor's own table, NOT by Hermes: {not_asked}",
+                "point source/venv in the runtime file at the Hermes install the turn runs "
+                "(then re-run doctor)", wire)
+    if refused:
+        outcome = _describe_fallback(legacy, seat, refused, "")[1]
+        return ("warn", f"{detail}: doctor could not tell whether this Hermes sends the turn to "
+                        f"model.base_url ({undecided}). If it does: {outcome}",
+                f"{fix_url}, or run `hermes dk selftest`, which resolves the seat", wire)
+    return ("ok", detail + " (the configured model, not necessarily the one a turn "
+                           "resolves; credential and resolved model checked by selftest)",
+            "", wire)
+
+
 def describe_seat_wire(loop: dict, seat: str,
                        settings: dict | None) -> tuple[str, str, str, dict | None]:
     """``describe_seat`` plus the wire the seat is expected to use — ``{"provider", "api_mode",
@@ -962,11 +1097,7 @@ def describe_seat_wire(loop: dict, seat: str,
     profile = config.seat_profile(loop, seat)
     override = seat_override(settings or {}, seat)
     if override is not None:
-        return ("ok", f"runtime override seats.{seat}: {override['model']} via "
-                      f"{urlsplit(override['upstream']).hostname} [chat_completions, API key] "
-                      f"(profile {profile or '-'} unused)", "",
-                {"provider": "override", "api_mode": "chat_completions",
-                 "base_url": override["upstream"]})
+        return _describe_override(override, seat, profile)
     legacy = legacy_override(settings or {})
     problem = profile_problem(profile, seat)
     reason, fix = problem, ""
@@ -976,7 +1107,7 @@ def describe_seat_wire(loop: dict, seat: str,
         except SeatModelError as exc:
             return ("warn", f"profile {profile}: {exc}", "run `hermes dk selftest`", None)
         requested = str(answer.get("requested") or "auto")
-        model = str(answer.get("model") or "")
+        model = str(answer.get("model") or "").strip()
         hermes = answer.get("hermes") if isinstance(answer.get("hermes"), dict) else None
         # Hermes could not be asked: say so. "missing" means the turn itself cannot run (it
         # resolves through the same import); "drift" means this Hermes lacks what doctor asks, so
@@ -1030,44 +1161,8 @@ def describe_seat_wire(loop: dict, seat: str,
         elif not model:
             reason = f"profile {profile} has no model.default"
         else:
-            base = answer.get("base_url") or ""
-            mode, label = expected_wire(requested, configured)
-            wire = {"provider": requested, "api_mode": mode, "base_url": str(base),
-                    "model": model, "configured": configured, "entry": entry, "hermes": hermes,
-                    "entry_hint": bool(answer.get("entry_hint")), "not_asked": not_asked,
-                    "facts": {"nous_anthropic_wire": str(answer.get("nous_anthropic_wire") or "")}}
-            explain: dict = {}
-            extras_for(requested, mode, str(base), model=model, configured=configured,
-                       facts=wire["facts"], entry=entry, hermes=hermes,
-                       entry_hint=wire["entry_hint"], explain=explain)
-            # The wire Hermes will use, when decided — not the profile's own spelling.
-            wire["api_mode"] = mode = explain.get("wire") or mode
-            if entry:
-                label = "API key"
-            shown = (entry or {}).get("url") or base
-            detail = (f"profile {profile}: {requested} / {model}"
-                      + (f" via {urlsplit(shown).hostname}" if shown else "")
-                      + f" [{mode}, {label}]")
-            # The turn thinks at the profile's agent.reasoning_effort (the sandbox's config).
-            effort = str(answer.get("effort") or "")
-            if effort and effort not in REASONING_EFFORTS:
-                return ("fail", f"{detail}: agent.reasoning_effort {effort!r} is not one Hermes "
-                                f"accepts; the {seat} turn will be held",
-                        f"set it to one of {', '.join(REASONING_EFFORTS)} in "
-                        f"{config.profile_dir(profile) / 'config.yaml'}", wire)
-            detail += f" · reasoning {effort or 'Hermes default (unset)'}"
-            if not_asked:
-                return ("warn", f"{detail} by doctor's own table, NOT by Hermes: {not_asked}",
-                        "point source/venv in the runtime file at the Hermes install the turn runs "
-                        "(then re-run doctor)", wire)
-            return ("ok", detail + " (the configured model, not necessarily the one a turn "
-                                   "resolves; credential and resolved model checked by selftest)",
-                    "", wire)
+            wire = _profile_wire(answer, requested, model, configured, entry, hermes, not_asked)
+            return _describe_profile(answer, wire, profile, seat, legacy)
     fix = fix or (f"set a supported provider in profile {profile or '<name>'} (see "
                   f"`docs/configuration.md`), or add seats.{seat} to the runtime file")
-    if legacy is not None:
-        return ("warn", f"{reason}; falls back to the LEGACY runtime model {legacy['model']} "
-                        "(every such seat shares it)", fix,
-                {"provider": "legacy", "api_mode": "chat_completions",
-                 "base_url": str(legacy.get("upstream") or "")})
-    return ("fail", f"{reason}; the {seat} turn will be held", fix, None)
+    return _describe_fallback(legacy, seat, reason, fix)
