@@ -426,7 +426,7 @@ def _rearm(loop: dict, sup, found: dict, out: dict, reveal_errors: bool) -> tupl
 
 def _profile_seats(loop: dict, profile: str) -> list[str]:
     """The ledger seats whose turns run as ``profile`` (an issue fix runs as the fixer, #214)."""
-    return [seat for seat in SEATS if config.seat_profile(loop, seat) == profile]
+    return [seat for seat in SEATS if pacing.account_profile(loop, seat) == profile]
 
 
 def clear_hold(loop: dict, seat: str, *, ledger=None) -> dict:
@@ -441,8 +441,8 @@ def clear_hold(loop: dict, seat: str, *, ledger=None) -> dict:
     """
     if seat not in SEATS:
         raise ValueError(f"seat must be one of {', '.join(SEATS)}")
-    profile = config.seat_profile(loop, seat)
-    if not profile:                     # triage on a loop without it: no account to reopen
+    profile = pacing.account_profile(loop, seat)
+    if not profile:      # triage or the adjudicator on a loop without it: no account to reopen
         return {"profile": "", "cleared": [], "reset": [], "rearmed": 0, "worker": ""}
     held, reset = pacing.clear_holds({profile})
     out = {"profile": profile, "cleared": held, "reset": reset, "rearmed": 0, "worker": ""}

@@ -30,7 +30,7 @@ import math
 import re
 import time
 
-from . import config, hostdirs, util
+from . import config, hostdirs, seat_model, util
 
 # No provider's window is longer than a week; a reset beyond that is not believed.
 MAX_WAIT_S = 7 * 24 * 3600
@@ -367,6 +367,18 @@ def reset_provider_failures(key: str) -> bool:
     return True
 
 
+def account_profile(loop: dict, seat: str) -> str:
+    """The profile whose accounts ``seat`` draws on in this loop, or ``""`` for a seat the loop
+    does not have (#3670): what ``retry --clear-hold`` reopens and what ``seats`` lists holds for.
+
+    ``config.seat_profile`` alone answers ``default`` for an adjudicator with no profile named,
+    whether or not the loop has one. A loop with no adjudicator route draws on no account there:
+    ``default``'s holds are those of whoever does run as it.
+    """
+    ledger_seat = "fixer" if seat == "issue_fixer" else seat    # an issue fix is the fixer's (#214)
+    return config.seat_profile(loop, seat) if ledger_seat in seat_model.seats_for(loop) else ""
+
+
 def clear_holds(profiles: set[str], now: float | None = None) -> tuple[list[str], list[str]]:
     """``retry --clear-hold`` (#1155): drop every hold on an account of these seat profiles, a
     provider's own 429 window too (a turn that meets it again holds it again), with the outage
@@ -549,8 +561,8 @@ def seats(loop: dict, now: float | None = None) -> dict:
     # The triage seat is paced on the same path (the supervisor holds its account on a 429), so
     # its profile belongs here too (#806); a loop without triage has none (""). A shadow review
     # turn (#218) is paced the same way under its own seat, so the shadow profile does too (#963).
-    profiles = ({config.seat_profile(loop, seat) for seat in ("reviewer", "fixer", "triage", "shadow")}
-                | {str((loop.get("adjudicator") or {}).get("profile") or "")}) - {""}
+    # The adjudicator's is ``default`` when its route is set and no profile is named (#3670).
+    profiles = {account_profile(loop, seat) for seat in seat_model.SEATS} - {""}
     holds = []
     for key, entry in sorted((data.get("holds") or {}).items()):
         until = entry.get("until") if isinstance(entry, dict) else None

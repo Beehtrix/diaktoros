@@ -23,6 +23,7 @@ class LedgerExplanations(unittest.TestCase):
         self.db = pathlib.Path(self.temp.name) / 'runs.sqlite'
         self.sup = run_supervisor.Supervisor(self.db)
         self.loop = {'id': 'widgets', 'repo': 'owner/widgets', 'cap': 3,
+                     'seats': {'reviewer': {'profile': 'rev'}},
                      'state_dir': str(pathlib.Path(self.temp.name) / 'state')}
         with mock.patch.object(self.sup, '_spawn'), \
                 mock.patch.object(uuid, 'uuid4', return_value=uuid.UUID(int=1)):

@@ -742,6 +742,26 @@ class SeatView(unittest.TestCase):
         # A loop with no triage configured does not claim that profile's window.
         self.assertEqual(pacing.seats(self.loop, now=now)["holds"], [])
 
+    def test_an_adjudicators_closed_window_is_shown_when_it_has_a_route(self):
+        """#3670: a routed adjudicator with no profile named runs as ``default``."""
+        now = time.time()
+        pacing.hold("openai-codex|chatgpt.com|default", now + 600, "openai answered 429")
+        pacing.hold("openai-codex|chatgpt.com|arbiter", now + 600, "openai answered 429")
+        for block, shown in (({"route": "w-breach"}, ["default"]),
+                             ({"route": "w-breach", "profile": "arbiter"}, ["arbiter"]),
+                             ({"profile": "default"}, []),       # no route: no adjudicator
+                             ({}, [])):
+            with self.subTest(adjudicator=block):
+                view = pacing.seats({**self.loop, "adjudicator": block}, now=now)
+                self.assertEqual([hold["profile"] for hold in view["holds"]], shown)
+        # The profile is another seat's too: its window is this loop's with or without the route.
+        shared = {**self.loop, "adjudicator": {},
+                  "seats": {**self.loop["seats"], "reviewer": {"profile": "default"}}}
+        for block in ({}, {"route": "w-breach"}):
+            with self.subTest(shared=block):
+                view = pacing.seats({**shared, "adjudicator": block}, now=now)
+                self.assertEqual([hold["profile"] for hold in view["holds"]], ["default"])
+
     def test_a_shadow_seats_closed_window_is_shown(self):
         now = time.time()
         pacing.hold("openai-codex|chatgpt.com|shade", now + 600, "openai answered 429")
