@@ -25,6 +25,18 @@ def _clip(value, limit: int = LIMIT) -> str:
     return " ".join(str(value if value is not None else "").split())[:limit]
 
 
+def event_of(payload: dict) -> str:
+    """The GitHub event a payload was, from its own shape: a gate is handed the payload only, not
+    the event's name. ``trace`` names a payload file's event with this too (#3578)."""
+    has_issue = isinstance(payload.get("issue"), dict)
+    return ("pull_request_review" if isinstance(payload.get("review"), dict)
+            else "issue_comment" if "comment" in payload and has_issue
+            else "issues" if has_issue
+            else "branch_protection_rule" if isinstance(payload.get("rule"), dict)
+            else "repository_ruleset" if isinstance(payload.get("repository_ruleset"), dict)
+            else "check_suite" if isinstance(payload.get("check_suite"), dict) else "pull_request")
+
+
 def _entry(gate: str, payload: dict, decision: str, reason: str) -> dict:
     payload = payload if isinstance(payload, dict) else {}
     obj = next((payload[k] for k in ("pull_request", "issue") if isinstance(payload.get(k), dict)), {})
@@ -34,13 +46,7 @@ def _entry(gate: str, payload: dict, decision: str, reason: str) -> dict:
     if isinstance(suite, dict):          # #681: a suite names its commit, not one PR
         head = suite.get("head_sha") or ""
     sender = (payload.get("sender") or {}).get("login") if isinstance(payload.get("sender"), dict) else ""
-    event = ("pull_request_review" if isinstance(payload.get("review"), dict)
-             else "issue_comment" if "comment" in payload and isinstance(payload.get("issue"), dict)
-             else "issues" if isinstance(payload.get("issue"), dict)
-             else "branch_protection_rule" if isinstance(payload.get("rule"), dict)
-             else "repository_ruleset" if isinstance(payload.get("repository_ruleset"), dict)
-             else "check_suite" if isinstance(suite, dict) else "pull_request")
-    return {"time": util.now_iso(), "gate": _clip(gate, 40), "event": event,
+    return {"time": util.now_iso(), "gate": _clip(gate, 40), "event": event_of(payload),
             "action": _clip(payload.get("action"), 40),
             "number": number if type(number) is int else None,
             "head": _clip(head, 7), "sender": _clip(sender, 60),

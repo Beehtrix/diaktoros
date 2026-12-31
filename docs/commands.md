@@ -3060,6 +3060,13 @@ hermes dk trace --loop "<loop-id>" --payload "<payload-json-file>" --event pull_
   there are no repo hooks: the delivery comes from the App's own log (the App's settings →
   Advanced → Recent Deliveries), read with the App's key, and runs through the App's dispatcher
   (`gate_app.py`).
+- For `--payload`, the event is read from the payload's shape unless `--event` names it, and
+  picks the gate: `pull_request`, `branch_protection_rule` and `repository_ruleset` the
+  reviewer's; `pull_request_review` and `check_suite` the fixer's; `issues` and `issue_comment`
+  the triage gate (refused when the loop has no triage route). An optional event whose setting
+  (`ci_webhook`, `comment_webhook`, `protection_webhook`) is off is declined by its gate, which
+  names the setting. With `ingress: app-webhook` and no `--route`, the App's dispatcher picks the
+  gate from the payload itself, whatever `--event` says.
 
 The last line is the outcome: `would start a reviewer run` (or `would queue a … run`),
 `held — <why>` or `declined — <why>`. Anything the gate would send out (GitHub writes, a run
@@ -3074,7 +3081,7 @@ When a triage still looks wrong, see
 | `--loop` | `LOOP` | **required** | loop id (its config file name; `list` shows them) |
 | `--delivery` | `DELIVERY` |  | a recorded delivery to this loop's hooks: GitHub's numeric id or the X-GitHub-Delivery GUID (one of `--delivery`, `--payload`) |
 | `--payload` | `PAYLOAD` |  | a webhook payload JSON file instead (one of `--delivery`, `--payload`) |
-| `--event` | `pull_request` \| `pull_request_review` \| `issues` |  | with --payload: the event it was (default: read from the payload) |
+| `--event` | `pull_request` \| `pull_request_review` \| `issues` \| `check_suite` \| `issue_comment` \| `branch_protection_rule` \| `repository_ruleset` |  | with --payload: the event it was (default: read from the payload) |
 | `--route` | `ROUTE` |  | the route it was sent to (default: from the delivery's hook, or the event) |
 | `--admin-token` | `ADMIN_TOKEN` |  | login whose credential can read hook deliveries: a token with admin:repo_hook or repo, or a GitHub App with Webhooks: Read |
 <!-- /flags -->
