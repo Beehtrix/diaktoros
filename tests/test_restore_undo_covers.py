@@ -299,7 +299,8 @@ class UndoCovers(Fixture):
         for place, live in ((self.state, self.state),              # a loop configured now
                             (custom, custom),                      # with a directory of its own
                             (state / "diaktoros" / "removed", self.state),
-                            (state / "diaktoros-gate-failures", self.state)):
+                            (state / "diaktoros-gate-failures", self.state),
+                            (config.host_path("host_notice_state"), self.state)):   # #3540
             with self.subTest(place.name):
                 self.config.write_text(json.dumps({**raw, "state_dir": str(live)}))
                 lock = place / "state.lock"
