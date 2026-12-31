@@ -516,6 +516,43 @@ class Counted(unittest.TestCase):
                 self.limits(a=older, b={**bad, "remaining": "9"})
                 self.assertIsNone(gh_calls.limited_until("reader", 0))
 
+    def test_a_login_known_only_from_an_invalid_record_is_not_listed(self):
+        # Review of #3924, F2: with no counts and no valid record there is nothing to say of it.
+        gh_calls.directory().mkdir(parents=True)
+        file = gh_calls.directory() / "a.json"
+        for bad in ("no record", *(self.spent(at=value) for value in self.BAD_TIMES)):
+            with self.subTest(at=str(bad["at"] if isinstance(bad, dict) else bad)[:20]):
+                file.write_text(json.dumps({"counts": [], "limits": {"reader": bad}}))
+                self.assertEqual(gh_calls.summary(0), {})
+                self.assertNotIn("reader:", self.calls_text())
+        # A valid record alone still lists its login.
+        file.write_text(json.dumps({"counts": [], "limits": {"reader": self.spent()}}))
+        self.assertEqual(gh_calls.summary(0)["reader"]["limit"]["used"], "5000")
+        self.assertIn("reader: nothing", self.calls_text())
+
+    def test_a_malformed_reset_header_is_counted_and_never_waited_for(self):
+        # Review of #3924, F1: the live path, a refused answer through the real ``gh.request``.
+        # ``float`` reads the first two as a time still ahead; GitHub sends plain digits.
+        valid = self.reset
+        for calls, bad in enumerate((f"{valid:_}", f"{valid:.9e}", "bad", "nan", "9" * 400), 1):
+            with self.subTest(reset=bad[:20]):
+                self.reset = bad
+                self.get("/repos/owner/one/pulls/7/limited")
+                self.assertEqual(self.counted()["reader"]["limited"], calls)
+                self.assertIsNone(gh_calls.limited_until("reader", 0))
+        self.reset = valid
+        self.get("/repos/owner/one/pulls/7/limited")
+        self.assertEqual(gh_calls.limited_until("reader", 0), float(valid))
+
+    def test_an_oversized_numeric_reset_never_drops_the_call_from_the_count(self):
+        # Review of #3924, F1: ``record`` swallowed the OverflowError, and the count with it.
+        for calls, bad in enumerate((10 ** 400, -10 ** 400), 1):
+            with self.subTest(sign="+" if bad > 0 else "-"):
+                gh_calls.record("reader", "GET", "/repos/owner/one/pulls/7", "limited",
+                                {"x-ratelimit-remaining": "0", "x-ratelimit-reset": bad})
+                self.assertEqual(self.counted().get("reader", {}).get("limited"), calls)
+                self.assertIsNone(gh_calls.limited_until("reader", 0))
+
     def test_valid_resets_are_read_as_header_strings_or_numbers(self):
         for good in (str(self.reset), f"{self.reset}.0", self.reset, float(self.reset)):
             with self.subTest(reset=good):
