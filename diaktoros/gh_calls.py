@@ -142,7 +142,7 @@ def _note_spent(login: str, seen: dict, result: str) -> None:
     """Keep what ``limited_until`` reads, even where nothing is counted (a worker): each limited
     answer, never erased by a later one, and the newest rate-limit headers, per login."""
     now = time.time()
-    reset = _reset(seen.get("reset"))
+    reset = _epoch(seen.get("reset"))
     if result == "limited" and reset is not None:
         _limited.append((now, login, reset))
         del _limited[:-LIMITED_KEPT]
@@ -172,34 +172,52 @@ def limited_until(login: str, since: float, now: float | None = None) -> float |
 RESET_HORIZON_S = 86400         # GitHub's reset is within the hour: one past a day isn't real
 
 
-def _reset(value) -> float | None:
-    """A recorded reset as epoch seconds, or None when it is not one GitHub could send: missing,
-    not a number, or more than ``RESET_HORIZON_S`` ahead (which includes the infinite and the
-    unrepresentable; one in the past is never waited for). Headers are recorded raw, and a malformed one is no
-    evidence of a limit, nor a time to format (#2613 review, F12)."""
+def _epoch(value) -> float | None:
+    """A recorded time (a reset, or when an answer was seen) as epoch seconds, or None when it is
+    not one: missing, neither a finite number (``finite_time``) nor a header's decimal string,
+    before the epoch, or more than ``RESET_HORIZON_S`` ahead (one in the past is never waited
+    for). Headers are recorded raw, and a malformed one is no evidence of a limit, nor a time to
+    format (#2613 review, F12)."""
+    from .util import finite_time
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+        value = float(value)          # too many digits read as infinite: finite_time refuses it
+    when = finite_time(value)
+    return when if when is not None and 0 <= when <= time.time() + RESET_HORIZON_S else None
+
+
+def _observation(seen) -> dict | None:
+    """One login's record from a count file's ``limits``, its ``at`` and ``reset`` as epoch
+    seconds: the one reading of it, for ``limited_until`` and ``summary`` alike (#3221). None when
+    it is no record or its ``at`` is not a time, as it can't be ordered against the others. A
+    missing or malformed ``reset`` is None: the record's other figures still stand."""
+    at = _epoch(seen.get("at")) if isinstance(seen, dict) else None
+    return None if at is None else {**seen, "at": at, "reset": _epoch(seen.get("reset"))}
+
+
+def _files() -> list[pathlib.Path]:
+    """The count files there are now, by name; any may be gone by the time it is read."""
     try:
-        reset = float(value)
-    except (TypeError, ValueError):
-        return None
-    return reset if reset <= time.time() + RESET_HORIZON_S else None
+        return sorted(directory().glob("*.json"))
+    except OSError:
+        return []
 
 
 def _newest_seen(login: str, now: float) -> dict | None:
     """The newest headers recorded for ``login``: this process's, or any count file's that was
-    written within the hour. Unreadable files are skipped."""
+    written within the hour. Each unreadable file or invalid record is skipped by itself, and so
+    is one with no calls left and no usable reset: it can't say until when, so it never hides one
+    that can (#3221)."""
     found = [dict(_seen[login])] if login in _seen else []
-    try:
-        files = [f for f in directory().glob("*.json") if f.stat().st_mtime >= now - 3600]
-    except OSError:
-        files = []
-    for file in files:
+    for file in _files():
         try:
-            seen = (json.loads(file.read_text()).get("limits") or {}).get(login)
-            if isinstance(seen, dict) and seen.get("remaining") is not None:
-                found.append({"remaining": str(seen["remaining"]), "reset": _reset(seen.get("reset")),
-                              "at": float(seen.get("at") or 0)})
+            if file.stat().st_mtime < now - 3600:
+                continue
+            seen = _observation((json.loads(file.read_text()).get("limits") or {}).get(login))
         except (OSError, ValueError, TypeError, AttributeError):
             continue
+        if seen and seen.get("remaining") is not None:
+            found.append({**seen, "remaining": str(seen["remaining"])})
+    found = [seen for seen in found if seen["remaining"] != "0" or seen["reset"] is not None]
     return max(found, key=lambda seen: seen["at"]) if found else None
 
 
@@ -278,13 +296,14 @@ def _empty() -> dict:
 def summary(since: float) -> dict:
     """Every process's counts from the hour holding ``since`` on, by login: ``{login: {"spent",
     "free", "limited", "unsent", "error", "paths": [[method, shape, outcome, calls], ...] (most first),
-    "limit": the newest rate-limit headers seen, or None, "callers": {program: {"processes",
-    "calls", "spent"}} (#2609; a file from before callers were recorded is ``unknown``)}}``.
-    Read-only; unreadable files are skipped."""
+    "limit": the newest valid rate-limit record (``_observation``), or None,
+    "callers": {program: {"processes", "calls", "spent"}} (#2609; a file from before
+    callers were recorded is ``unknown``)}}``.
+    Read-only; unreadable files, and invalid rows and records, are skipped one by one."""
     start = int(since // 3600 * 3600)
     logins: dict = {}
     paths: dict = {}
-    for file in sorted(directory().glob("*.json")) if directory().is_dir() else []:
+    for file in _files():
         try:
             data = json.loads(file.read_text())
             rows, limits = data["counts"], data.get("limits") or {}
@@ -308,13 +327,14 @@ def summary(since: float) -> dict:
                 if str(login) not in counted:
                     counted.add(str(login))
                     by["processes"] += 1
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
-        for login, seen in limits.items() if isinstance(limits, dict) else []:
+        for login, raw in limits.items() if isinstance(limits, dict) else []:
+            seen = _observation(raw)
+            if seen is None:
+                continue
             entry = logins.setdefault(str(login), _empty())
-            if isinstance(seen, dict) and (entry["limit"] is None
-                                           or float(seen.get("at") or 0)
-                                           > float(entry["limit"].get("at") or 0)):
+            if entry["limit"] is None or seen["at"] > entry["limit"]["at"]:
                 entry["limit"] = seen
     for login, entry in logins.items():
         entry["paths"] = sorted(([m, p, r, n] for (who, m, p, r), n in paths.items()

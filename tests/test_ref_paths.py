@@ -74,7 +74,7 @@ class Sent(unittest.TestCase):
             "pr_facts.unlisted_changes":
                 lambda cfg: pr_facts.unlisted_changes(cfg, cfg["repo"], cfg["base"], SHA, set()),
             "doctor.compare_plugin": lambda cfg: doctor.compare_plugin(cfg, SHA, cfg["base"]),
-            "update._target_sha": lambda cfg: update._target_sha(cfg, cfg["base"], None),
+            "update._target_sha": lambda cfg: update._target_sha(cfg, cfg["base"]),
             "ci_event.act": lambda cfg: ci_event.act(cfg, mock.MagicMock(), SHA, []),
             "main_check.sweep": lambda cfg: main_check.sweep(cfg, mock.MagicMock()),
         }

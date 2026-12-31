@@ -274,6 +274,7 @@ def _request(loop: dict, path: str, method: str, body, login: str | None,
         # The login travels to the stub (as GH_LOGIN, never a token): a test plays a refused read token.
         return _stub(path, method, body, login or loop.get("read_token") or "", timeout)
     from . import gh_cache, gh_calls, gh_text
+    from . import gh_body
     who = str(login or loop.get("read_token") or "")
     try:
         tok = token(loop, login)
@@ -296,22 +297,19 @@ def _request(loop: dict, path: str, method: str, body, login: str | None,
                  **({"If-None-Match": cached["etag"]} if cached else {})})
     from .config.host_guards import guard_network
     guard_network(req.full_url)         # under the test guard: loopback fakes only
-    answered = False
+    answered, deadline = False, time.monotonic() + timeout     # of the whole call, body included
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             headers = {k.lower(): v for k, v in resp.headers.items()}
             # Counted on the answer itself: a body that fails to read or parse was still spent.
             answered = True
             gh_calls.record(who, method, path, gh_calls.outcome(path, resp.status), headers)
-            parsed = json.loads(resp.read().decode() or "null")
+            parsed = json.loads(gh_body.read(resp, headers, deadline).decode() or "null")
             if method == "GET":
                 gh_cache.store(who, path, parsed, headers)
             return Response(parsed, "", resp.status, headers)
     except urllib.error.HTTPError as exc:
-        try:   # an HTTPError holds the response open: close it, not the collector
-            detail = gh_text.error_body(exc.read().decode(errors="replace"))
-        finally:
-            exc.close()
+        detail = gh_text.error_body(gh_body.error(exc, deadline))   # closes exc; never raises
         # Safe after close(): HTTPError.headers is a property over .hdrs, which close() leaves.
         headers = {k.lower(): v for k, v in (exc.headers or {}).items()}
         gh_calls.record(who, method, path,

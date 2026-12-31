@@ -26,7 +26,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
-from diaktoros import cli, one_shot_action  # noqa: E402
+from diaktoros import cli, one_shot_action, operator_commands  # noqa: E402
 from diaktoros.gate import failures as gate_failures  # noqa: E402
 from diaktoros.run_supervisor import ledger_schema  # noqa: E402
 from diaktoros.state import backup, backup_pause, migrate, restore_settle  # noqa: E402
@@ -523,8 +523,7 @@ class Settle(tb.Base):
         for run, pr in (("r-run", 7), ("r-launch", 8), ("r-push", 9), ("r-claim", 10)):
             self.assertIn(f"restore: run {run} for owner/one#{pr} (fixer) was in flight when the "
                           "backup was taken: now uncertain and holding its seat. Check what it "
-                          "wrote on GitHub, then: python -m diaktoros.run_supervisor reconcile "
-                          f"{self.db} {run} --reason REASON --acknowledge-no-live-worker", text)
+                          "wrote on GitHub, then: " + operator_commands.reconcile(self.db, run), text)
         self.assertEqual(code, 1, "action needed")
         self.assertTrue(text.rstrip().endswith(
             "restore: ACTION NEEDED — 4 uncertain run(s) hold their seats (owner/one fixer): "
@@ -563,8 +562,7 @@ class Settle(tb.Base):
                       "was taken: now uncertain and holding its seat. The watchdog tries to read "
                       "its review back on GitHub, but only once it can prove the run's worker "
                       "gone, which a restored run may never show. Check what it wrote on GitHub, "
-                      "then: python -m diaktoros.run_supervisor reconcile "
-                      f"{self.db} r-rev --reason REASON --acknowledge-no-live-worker", text)
+                      "then: " + operator_commands.reconcile(self.db, "r-rev"), text)
         self.assertIn("ACTION NEEDED — 2 uncertain run(s) hold their seats (owner/one fixer, "
                       "owner/one reviewer)", text)
         self.assertEqual(code, 1)
@@ -576,13 +574,14 @@ class Settle(tb.Base):
         out = self.root / "b.tar.gz"
         backup.create(out)
         self.wipe()
-        with mock.patch.object(restore_settle, "sys", mock.Mock(platform=platform)):
+        with mock.patch.object(operator_commands, "sys",
+                               mock.Mock(platform=platform, executable=sys.executable)):
             _code, text = self.run_cmd(cli.cmd_restore, file=str(out), dry_run=False, force=False)
         commands = {}
         for line in text.splitlines():
-            if line.startswith("restore: run ") and ", then: python -m " in line:
-                command = line.split(", then: python ", 1)[1].replace("REASON", "checked")
-                commands[line.split()[2]] = shlex.split(command)
+            if line.startswith("restore: run ") and ", then: HERMES_HOME=" in line:
+                command = line.split(", then: ", 1)[1].replace("REASON", "checked")
+                commands[line.split()[2]] = command
         return text, commands
 
     def test_the_printed_command_settles_a_restored_run_with_no_launch_intent(self):
@@ -592,11 +591,12 @@ class Settle(tb.Base):
         text, commands = self.restored_with_commands(
             [("r-claim", "claimed", None, None), ("r-run", "running", None, None)])
         self.assertEqual(sorted(commands), ["r-claim", "r-run"], text)
-        root = Path(__file__).resolve().parents[1]
+        bare = {k: v for k, v in os.environ.items()
+                if k not in ("PYTHONPATH", "HERMES_HOME", "DIAKTOROS_CONFIG_DIR")}
         for run, command in sorted(commands.items()):
-            done = subprocess.run([sys.executable, *command], cwd=root, capture_output=True,
+            done = subprocess.run(["bash", "-c", command], cwd=self.root, capture_output=True,
                                   text=True, timeout=60,
-                                  env={**os.environ, "PYTHONPATH": str(root)})
+                                  env=bare)
             self.assertEqual((done.returncode, done.stdout.strip()), (0, "reconciled"),
                              done.stderr[-800:])
             self.assertEqual(states(self.db)[run][0], "failed")
@@ -610,12 +610,12 @@ class Settle(tb.Base):
         self.restored_with_commands([("r-claim", "claimed", None, None)])
         odd = self.root / "my ledgers; $(touch pwned) 'q'"
         odd.symlink_to(self.db.parent, target_is_directory=True)
-        printed = restore_settle.command(odd / self.db.name, "r-claim").replace("REASON", "checked")
-        self.assertTrue(printed.startswith("python -m "), printed)
-        root = Path(__file__).resolve().parents[1]
-        done = subprocess.run(["bash", "-c", shlex.quote(sys.executable) + printed[len("python"):]],
+        printed = operator_commands.reconcile(odd / self.db.name, "r-claim").replace("REASON", "checked")
+        bare = {k: v for k, v in os.environ.items()
+                if k not in ("PYTHONPATH", "HERMES_HOME", "DIAKTOROS_CONFIG_DIR")}
+        done = subprocess.run(["bash", "-c", printed],
                               cwd=self.root, capture_output=True, text=True, timeout=60,
-                              env={**os.environ, "PYTHONPATH": str(root)})
+                              env=bare)
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "reconciled"),
                          done.stderr[-800:])
         self.assertEqual(states(self.db)["r-claim"][0], "failed")
@@ -628,7 +628,7 @@ class Settle(tb.Base):
                                                      platform="darwin")
         self.assertIn("on macOS, also stop its native processes (or reboot), which the command "
                       "attests, then: ", text)
-        command = commands["r-run"]
+        command = shlex.split(commands["r-run"])[5:]     # after the three settings, python, -P
         self.assertEqual(command[-1], "--acknowledge-native-descendants-stopped")
         with mock.patch.object(recovery, "sys", mock.Mock(platform="darwin")):
             with mock.patch.object(sys, "argv", ["x", *command[2:-1]]), \

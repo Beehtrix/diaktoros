@@ -108,6 +108,46 @@ def flock_held(path) -> bool | None:
     return False
 
 
+# What ``flock`` answers on a filesystem that has none. ``ENOLCK`` is not here: it also means the
+# kernel ran out of locks, so it is a failure, as it is for ``onboarding_record`` and ``backup``.
+_NO_FLOCK = (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP)
+
+
+class DirectoryLockError(OSError):
+    """``directory_locked`` could not take its lock: ``flock`` failed, and not for want of support
+    on the filesystem. Raised before the caller's block runs, so nothing in it has happened."""
+
+
+@contextlib.contextmanager
+def directory_locked(path, wait_s: float, holder: str):
+    """Hold an exclusive ``flock`` on the directory ``path`` itself while the caller reads and
+    rewrites a file in it, so two overlapping writers never both start from the old file. It adds
+    no lock file to the directory, and serializes only writers that take it too. The wait is
+    bounded: past ``wait_s`` it raises ``TimeoutError`` naming ``holder``. A holder that dies frees
+    it. Raises ``FileNotFoundError`` when the directory does not exist. On a filesystem without
+    ``flock`` (``_NO_FLOCK``) the lock does not take and writers are not serialized; any other
+    ``flock`` error raises ``DirectoryLockError``, so no caller writes unserialized by accident."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        until = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise TimeoutError(f"{holder} held {path} past {wait_s:g}s") from None
+                time.sleep(0.02)
+            except OSError as exc:
+                if exc.errno not in _NO_FLOCK:
+                    raise DirectoryLockError(exc.errno, f"could not lock the directory "
+                                             f"({exc.strerror})", str(path)) from exc
+                break           # no flock on this filesystem: not serialized (above)
+        yield
+    finally:
+        os.close(fd)            # closing the descriptor releases the flock
+
+
 def write_all(fd: int, data: bytes | memoryview, failure: str = "short write") -> None:
     """Write all of ``data`` to ``fd``: ``os.write`` may take less than it is given, so loop on the
     rest. A write that makes no progress raises ``OSError(failure)`` rather than spin."""

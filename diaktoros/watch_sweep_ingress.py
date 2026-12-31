@@ -315,6 +315,7 @@ def deliver_verdict(sweep, pr: dict, number: int, head: str, reviews: list,
         log(f"#{number}: verdict not delivered to the fixer's gate, its record could not be "
             f"written: {type(exc).__name__}: {exc}")
         return UNRECORDED
+    sweep.verdicts_handed.append([number, rid, head])   # before the send: owed if refused too
     payload = {"repository": {"full_name": loop["repo"]}, "action": "submitted",
                "review": latest, "pull_request": pr, "sender": latest.get("user") or {},
                verdict_delivery.FIELD: token}

@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 import test_seat_models as sm
-from diaktoros import config, gh, observer, run_supervisor
+from diaktoros import config, gh, observer, run_supervisor, stats
 from diaktoros.state import ledger
 from diaktoros.run_supervisor import CI_HOLD, Supervisor
 
@@ -111,6 +111,36 @@ class LightPoll(sm.Base):
                 self.assertGreaterEqual(retry_at, before + run_supervisor.CI_POLL_S)
                 self.assertTrue(self.sup.held_for_ci)    # its worker lingers to re-queue it
                 self.hold()
+
+    def test_a_poll_does_not_restart_how_long_a_run_has_waited(self):
+        """#3557: a poll rewrites ``updated``. ``stuck`` and ``now`` count from the queueing, in
+        ``waiting`` and in the ``pending`` a held row passes through on every poll."""
+        at = time.time()
+        queued = {7: at - 50 * 60, 8: at - 8 * 60}
+        with mock.patch.object(self.sup, "_spawn"):
+            self.sup.enqueue("d-3557", "acme/widgets", 8, HEAD, "reviewer")
+        with ledger.connect(self.sup.db) as con:
+            for pr, created in queued.items():
+                con.execute("UPDATE runs SET state='waiting', created=?, updated=?, retry_at=?, "
+                            "error=? WHERE pr=?", (created, created, at + 3600, CI_HOLD, pr))
+
+        def ages():
+            oldest = stats.stuck(self.sup.db, "acme/widgets", at)
+            runs = stats.now(self.sup.db, "acme/widgets", at=at)["runs"]
+            return (oldest["pr"], oldest["since"]), {run["pr"]: run["since"] for run in runs}
+
+        self.assertEqual(ages(), ((7, queued[7]), queued))
+        with ledger.connect(self.sup.db) as con:        # PR 7 is due: recover() re-queues it
+            con.execute("UPDATE runs SET state='pending', retry_at=NULL, updated=? WHERE pr=7",
+                        (at,))
+        pending = ages()[1]
+        self.assertIsNone(self.claim())
+        with ledger.connect(self.sup.db) as con:
+            state, updated = con.execute("SELECT state, updated FROM runs WHERE pr=7").fetchone()
+        self.assertEqual(state, "waiting")
+        self.assertGreaterEqual(updated, at)            # the poll did write the row
+        self.assertEqual(ages(), ((7, queued[7]), queued))
+        self.assertEqual(pending, queued)
 
     def test_when_ci_turns_green_the_full_claim_runs_once(self):
         self.hold()

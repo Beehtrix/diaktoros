@@ -8,9 +8,11 @@ backup now warns that nothing was recorded and exits 0, the archive whole and th
 Uses ``test_doctor_backup_fresh``'s fixture: a real temporary home and the real ``backup`` command.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import errno
 import fcntl
 import os
 import pathlib
+import stat
 import sys
 import threading
 import time
@@ -82,6 +84,25 @@ class BoundedWait(fresh.Base):
         with mock.patch.object(backup_fresh, "LOCK_WAIT_S", 5.0, create=True):
             self.assertEqual(backup_fresh.record_future_dated(), [future])
         self.assertTrue((self.dir / backup_fresh.FUTURE_RECORD).is_file())
+
+    def test_a_failed_lock_warns_and_records_nothing(self):
+        """#3738: a ``flock`` that fails is not one the filesystem lacks: the backup still exits 0,
+        warns, and leaves the record alone instead of rewriting it unserialized."""
+        self.archive("future.tar.gz", age_days=-3650)
+        real = fcntl.flock
+
+        def flock(fd, operation):
+            info = os.fstat(fd)
+            if stat.S_ISDIR(info.st_mode) and os.path.samestat(info, os.stat(self.dir)):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return real(fd, operation)
+
+        with mock.patch.object(fcntl, "flock", flock):
+            text = self.run_backup()                         # asserts exit 0
+        self.assertIn("backup written: ", text)
+        self.assertIn("warning: could not record future-dated archives", text)
+        self.assertIn("could not lock the directory", text)
+        self.assertFalse((self.dir / backup_fresh.FUTURE_RECORD).exists())
 
 
 if __name__ == "__main__":

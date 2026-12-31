@@ -392,7 +392,8 @@ class LedgerExplanations(unittest.TestCase):
                 elif state == 'cancelled':
                     self.assertIn('re-admit it:', stuck['next'])
                 else:
-                    self.assertIn('reconcile DB', stuck['next'])
+                    self.assertIn('the reconcile command `hermes dk status` prints', stuck['next'])
+                    self.assertNotIn('PYTHONPATH', stuck['next'])
                     self.assertNotIn('hermes dk retry', stuck['next'])
 
     def test_waiting_backoff_and_policy_hold_only_offer_a_recorded_recheck(self):
