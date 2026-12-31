@@ -620,6 +620,16 @@ def ruling_row(db: str | Path, repo: str, pr: int) -> dict | None:
     return dict(zip(keys, row, strict=True)) if row else None
 
 
+def newest_ruling_launch(db: str | Path, repo: str, pr: int) -> dict | None:
+    """``{verdict, head, launched}`` of the newest ruling on this PR, at whatever head (#3956):
+    ``launched`` is when its turn started, so what it was shown is older. None when there is none, or
+    the ledger is absent or unreadable."""
+    row = _one(db, "SELECT r.verdict, r.head, t.launch_intent FROM rulings r JOIN runs t "
+                   "ON t.id=r.run_id WHERE r.repo=? AND r.pr=? ORDER BY r.created DESC LIMIT 1",
+               (repo, pr))
+    return dict(zip(("verdict", "head", "launched"), row, strict=True)) if row else None
+
+
 def ruling_saw(db: str | Path, run_id: str) -> frozenset[int] | None:
     """The ids of the reviewer reviews ruling ``run_id``'s prompt showed (#2402), read-only, or
     None when not recorded or unreadable: then the ruling saw nothing it can be shown to have."""

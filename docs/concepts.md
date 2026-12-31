@@ -99,7 +99,8 @@ verdict, once per head (`by: unchecked`). No fix turn starts, and the PR isn't r
 author. This includes a `review_only` author's PR, whose other rulings are only on request. If GitHub
 never delivers the verdict, the sweep or `unstick` sends it there. The ruling's brief lists each
 claim with its tag, so a defect tagged that way is ruled on as a defect. It is not an approval:
-only the ruling or a later APPROVE clears it. After the ruling the decision is a person's, on a
+only the ruling or a later APPROVE clears it. A claim an ACCEPT covered isn't asked again: see
+[Findings across rounds](#findings-across-rounds). After the ruling the decision is a person's, on a
 head that a base merge carries the verdict to as well. With no adjudicator the head is held for a
 person, and `explain` gives the reason, at the verdict cap too. One defect among them, and the verdict goes to the author
 or the fixer as usual; a later round moves a finding to or from the kind by tagging
@@ -275,6 +276,13 @@ The broker enforces these rules before it spends the review write (#475):
   say `missed earlier`).
 - An `APPROVE` is refused while any finding is open (not `fixed`/`withdrawn`/`deferred`) and while the
   review raises a new one. Mark them fixed or withdrawn, or request changes.
+- A finding that was open when the adjudicator **accepted** the PR is closed for every later review
+  (#3956): it may be left out, and it doesn't stop an `APPROVE`. The prompt lists these findings with
+  their text. The reviewer can raise one again only with something the ruling did not have
+  (`F1: open — <what is new>`), and one that was `[unchecked]` only as a defect
+  (`F1 [correctness]: open — <the defect>`). This holds while the ACCEPT is the PR's newest ruling,
+  for findings last stated before that ruling's turn started. The report still counts them as
+  `overruled`.
 - A finding that was **answered** since the review that last stated it cannot be restated as a
   bare `F1: open` (#703). An answer is a fixer-answers comment on the PR that names the finding
   (`F<n>`), or any comment by a loop maintainer (`maintainers`) on the PR or on an issue
