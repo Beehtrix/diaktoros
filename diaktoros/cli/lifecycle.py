@@ -679,8 +679,7 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
         if manifest.get("migrating"):
             lines.append("restore: the archive was taken while a migration was unfinished (its "
                          "records may be half moved): the install stays paused after the restore")
-        lines += [f"restore: writes a loop state directory outside the Hermes home: {path}"
-                  for path in restore_checks.outside_state_dirs(manifest)]
+        lines += restore_checks.notes(manifest)
         problems = restore_checks.unsafe(manifest,
                                          allowed_state_dirs=getattr(args, "allow_state_dir", None) or (),
                                          archive=archive)

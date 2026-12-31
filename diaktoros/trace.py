@@ -27,7 +27,7 @@ import textwrap
 
 from .state.ledger import LOCK_WAIT_S, read_only
 from . import config, gh, route_intent, routes, util
-from . import envnames
+from . import envnames, hostdirs
 from .gate import decisions as gate_decisions
 from .util import logged
 
@@ -40,7 +40,7 @@ EVENT_ROLE = {**{event: role for role, event in config.HOOK_EVENT.items()},
               **dict.fromkeys(config.PROTECTION_EVENTS, "reviewer")}
 # Not copied: the crate cache and isolated run trees are large and no gate reads them; the ledger
 # is copied by sqlite's backup API rather than byte for byte.
-_SKIP_NAMES = shutil.ignore_patterns("deps", "isolated-runs", "*.sqlite", "*.sqlite-wal",
+_SKIP_NAMES = shutil.ignore_patterns(*sorted(hostdirs.CACHE_DIRS), "*.sqlite", "*.sqlite-wal",
                                      "*.sqlite-shm", "*.sqlite-journal")
 
 

@@ -66,7 +66,7 @@ from . import backup_reads, backup_walk
 from .ledger import read_only
 from ..config import credentials
 from ..config import install_marker
-from .. import config, route_intent, run_supervisor, token_store, util
+from .. import config, hostdirs, route_intent, run_supervisor, token_store, util
 
 VERSION = 1
 MANIFEST = "manifest.json"
@@ -241,7 +241,7 @@ def _transient(path: pathlib.Path, root: pathlib.Path) -> bool:
 
 
 def _regular_files(root: pathlib.Path, skipped: list[str] | None = None,
-                   keep: frozenset[str] = frozenset()) -> list[pathlib.Path]:
+                   keep: frozenset[str] = frozenset(), prune=()) -> list[pathlib.Path]:
     """The regular files to archive under ``root``. Each temp-shaped name left out is appended to
     ``skipped`` when given, so the archive says what it did not take. Scaffolding whose
     ``_path_key`` is in ``keep`` is taken too: a restore overwrites it (#3535). A file or
@@ -256,7 +256,7 @@ def _regular_files(root: pathlib.Path, skipped: list[str] | None = None,
     from .. import app_tokens
     shared, real = app_tokens.directory().resolve(), root.resolve()
     found = []
-    for path in backup_walk.entries(root, BackupError):     # regular files, told through handles
+    for path in backup_walk.entries(root, BackupError, prune):
         if (real / path.relative_to(root)).is_relative_to(shared):  # no symlink is below ``root``
             continue        # live App tokens (#1780), even under a state_dir set to state/ itself
         if _transient(path, root) and _path_key(path) not in keep:
@@ -370,7 +370,7 @@ def _listed_files(loops: list[dict], lock: bool = True, listed=None) -> tuple[
         for path in _regular_files(config.host_path(key), skipped):
             files.append((path, path, "file"))
     for loop in loops:
-        for path in _regular_files(config.state_dir(loop), skipped):
+        for path in _regular_files(config.state_dir(loop), skipped, prune=hostdirs.CACHE_DIRS):
             files.append((path, path, "file"))
     return files, skipped
 

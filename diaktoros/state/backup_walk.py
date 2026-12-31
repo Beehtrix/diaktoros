@@ -98,7 +98,7 @@ _ROOT = os.O_RDONLY | os.O_DIRECTORY                 # a walked root: its own na
 _roots: dict[pathlib.Path, tuple[int, int]] = {}
 
 
-def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
+def entries(root: pathlib.Path, error, prune=()) -> list[pathlib.Path]:
     """Every regular file under directory ``root``, sorted. A directory that cannot be listed,
     or an entry that cannot be examined, raises ``error``; one gone by its turn was cleaned up,
     and is passed over. A symlink is neither entered nor taken.
@@ -113,7 +113,10 @@ def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
     ``lstat``; ``os.walk`` asks ``DirEntry.is_dir()`` and takes an error there for "a file".
 
     ``root`` itself is opened by name, and a symlink to a directory is followed: a state
-    directory moved to another disk and linked back is backed up under its usual path (#3961)."""
+    directory moved to another disk and linked back is backed up under its usual path (#3961).
+
+    A directory directly in ``root`` whose name is in ``prune`` is not entered (a loop's caches,
+    ``hostdirs.CACHE_DIRS``, #3612). A file of such a name, and the name any deeper, are taken."""
     found: list[pathlib.Path] = []
 
     def enter(name, folder: pathlib.Path, parent: int | None) -> None:
@@ -139,7 +142,8 @@ def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
                 except OSError as exc:
                     raise error(f"cannot read {folder / name}: {exc.strerror or exc}") from exc
                 if stat.S_ISDIR(mode):
-                    enter(name, folder / name, handle)
+                    if parent is not None or name not in prune:
+                        enter(name, folder / name, handle)
                 elif stat.S_ISREG(mode):
                     found.append(folder / name)
         finally:

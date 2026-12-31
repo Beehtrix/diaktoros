@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 import stat
 
-from . import config
+from . import config, hostdirs
 
 MAX_ENTRIES = 4096
 MAX_CONFIG_BYTES = 1024 * 1024
@@ -30,7 +30,7 @@ MAX_CONFIG_BYTES = 1024 * 1024
 # a state dir) is descended like any other, and a scanned root is always descended whatever
 # its name. Watching them only made every scan overflow, and an overflowing scan used to
 # invalidate every second. The page's own polling still covers anything left unwatched.
-PRUNED_DIRS = frozenset({"isolated-runs", "deps", "ci-cache"})
+PRUNED_DIRS = hostdirs.CACHE_DIRS
 # At most one invalidation per MIN_GAP seconds: a burst of ledger writes during a turn is
 # delivered once, on the leading edge, and anything after it on the trailing edge.
 MIN_GAP = 5.0

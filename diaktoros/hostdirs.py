@@ -13,6 +13,12 @@ import pathlib
 from . import envnames
 
 WORKER_ENV = envnames.name("WORKER")
+# What a loop keeps directly in its state directory that the host builds again: the dependency
+# cache, the work directories of runs and the CI cache. Large, and nothing reads them back: the
+# Desktop watcher does not descend them, ``trace`` does not copy them, a backup leaves them out
+# and a restore does not write them (#3612). Only there: the same name anywhere else, or deeper
+# in a state directory, is state like any other.
+CACHE_DIRS = frozenset({"deps", "isolated-runs", "ci-cache"})
 
 
 class HostStateGone(FileNotFoundError):

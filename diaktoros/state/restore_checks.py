@@ -14,6 +14,7 @@ import shlex
 import tarfile
 
 from .. import config, route_intent, routes, run_supervisor
+from .. import hostdirs
 from ..gate import shims as gate_shims
 
 
@@ -269,7 +270,8 @@ def unlisted_state(writes, listed, loops: list[dict]) -> list[pathlib.Path]:
     places |= {pathlib.Path(backup._path_key(place)) for place in
                [*map(config.host_path, backup_walk.HOST_DIRS),
                 *(config.state_dir(loop) for loop in loops)]}
-    return sorted({path for place in places for path in backup._regular_files(place, keep=keys)
+    return sorted({path for place in places
+                   for path in backup._regular_files(place, keep=keys, prune=hostdirs.CACHE_DIRS)
                    if path in wanted})
 
 
@@ -302,6 +304,33 @@ def preview_covered(manifest: dict) -> None:
                                        [*held, run_supervisor.production_ledger()]]})
 
 
+def _cache(path: str, manifest: dict) -> bool:
+    """Is ``path`` in a cache directory (``hostdirs.CACHE_DIRS``) that sits directly in a loop's
+    state directory, as the archive's ``state_dirs`` name them? By place, not by name alone: the
+    deepest state directory above ``path`` decides, so a directory of such a name anywhere else,
+    another loop's state directory inside one included, is state and is written."""
+    target = pathlib.PurePath(path)
+    above = [root for root in map(pathlib.PurePath, manifest.get("state_dirs") or [])
+             if root in target.parents]
+    if not above:
+        return False
+    inside = target.relative_to(max(above, key=lambda root: len(root.parts))).parts
+    return len(inside) > 1 and inside[0] in hostdirs.CACHE_DIRS
+
+
+def notes(manifest: dict) -> list[str]:
+    """Lines for the restore's report, the dry run's and the real one's alike: the state
+    directories outside the Hermes home it writes, and the cache files it leaves out."""
+    lines = [f"restore: writes a loop state directory outside the Hermes home: {path}"
+             for path in outside_state_dirs(manifest)]
+    if manifest.get("caches"):
+        lines.append(f"restore: left out {manifest['caches']} cache file(s) the archive holds "
+                     f"(under {', '.join(f'{name}/' for name in sorted(hostdirs.CACHE_DIRS))} of "
+                     "a loop's state directory): the host builds them again, and the caches "
+                     "here are left as they are")
+    return lines
+
+
 def one_each(manifest: dict) -> list[dict]:
     """The entries of ``manifest`` a restore puts back, one for each file. A backup lists a file
     once for every loop whose ``state_dir`` holds it, and the ledger with its sidecars again where
@@ -309,9 +338,15 @@ def one_each(manifest: dict) -> list[dict]:
     turn, and a ledger's snapshot has what its sidecars held. The files of the pause this
     restore holds are not among them: a new lock file would let a second restore in, and the marker
     of the pause a backup was taken under would outlast this one (#3834). A migration that was
-    unfinished then is in ``migrating``."""
+    unfinished then is in ``migrating``.
+
+    Nor are a loop's caches, which an archive made before #3612 holds: the host builds them
+    again, and the ones on this host are neither overwritten nor removed. How many were left out
+    is kept in ``manifest["caches"]``, for the report (``notes``)."""
     from . import backup, migrate
-    last = {backup._path_key(entry["path"]): entry for entry in manifest["files"]}
+    kept = [entry for entry in manifest["files"] if not _cache(entry["path"], manifest)]
+    manifest["caches"] = len(manifest["files"]) - len(kept)
+    last = {backup._path_key(entry["path"]): entry for entry in kept}
     for key in [key for key, entry in last.items() if entry.get("kind") == "ledger"]:
         for suffix in ("-wal", "-shm", "-journal"):
             last.pop(key + suffix, None)
