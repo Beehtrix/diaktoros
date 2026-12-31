@@ -145,6 +145,14 @@ class Claim(fg.Base):
         self.submit()
         self.assertEqual(self.claim(approved)[0], "claimed")
 
+    def test_it_is_retired_when_the_escalation_has_not_reached_adjudication(self):
+        # Same round as the ACCEPT, and approved: only the marker's status can hold it.
+        rule(fg.REPO, fg.HEAD)
+        for status in ("delivery-pending", "awaiting-adjudication"):
+            with self.subTest(status=status):
+                escalate(self.st, fg.REPO, fg.HEAD, status=status)
+                self.assert_retired()
+
     def test_it_is_retired_when_a_later_ruling_at_another_head_voids_the_accept(self):
         rule(fg.REPO, fg.HEAD)
         rule(fg.REPO, "c" * 40, run="r2", at=time.time() + 1)
@@ -177,9 +185,13 @@ class Claim(fg.Base):
         self.assert_retired([review(5, "reviewer", "CHANGES_REQUESTED")], key="")
         self.submit(key="")                       # approved: its verdict is superseded as well
         self.assertEqual(self.claim(key="")[0], "cancelled")
-        # No approval yet, or the reviewer's own check ("already reviewed") would retire it first.
+        # The adjudicator's approval ends the wait for a conflict turn, so only the turn's kind
+        # retires these. (The reviewer's own approval would retire a review as "already reviewed".)
         with mock.patch("diaktoros.review_receipt.generation_for", return_value="g"):
-            self.assert_retired([], key="", seat="reviewer")
+            for seat, key in (("fixer", "bounce:x"), ("reviewer", ""),
+                              ("reviewer", "reconsider:1"), ("reviewer", "retarget:1")):
+                with self.subTest(seat=seat, key=key):
+                    self.assert_retired(APPROVED, key=key, seat=seat)
 
 
 class Behind(tbm.Base):
