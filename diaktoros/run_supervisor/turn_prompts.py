@@ -220,7 +220,7 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
             # #577: the registries this fix round's diff touches.
             text += prompts.registry_section(change.diff if change is not None else None)
             text += fixer_notes.section(row)     # #2789: a previous fix turn's note at this head
-        text += ci_sections(loop, row, seat, ci_seen)
+        text += ci_sections(loop, row, seat, ci_seen, shown.diff if shown is not None else '')
         if seat == 'reviewer':
             text += reviewer_sections(loop, row)
         text += ruled_scope_section(loop, row, reviews)      # #2793
@@ -234,11 +234,12 @@ def isolated_prompt(loop: dict, row, reviews, marker=None, change=None, shadow=_
         + pr_facts.pr_record(loop, row, reviews, comments, seen=seen) + note, round_at)
 
 
-def ci_sections(loop: dict, row, seat: str, seen: list | None = None) -> str:
+def ci_sections(loop: dict, row, seat: str, seen: list | None = None, diff: str = '') -> str:
     """The head's CI, read now (the broker re-reads it before an APPROVE): the reviewer must
     not approve a red head, and the fixer learns which checks to make pass. Then what each seat
     needs from it. ``seen``, when a list, gets the state that was read appended: a caller that
-    tells a person what the seat was told (``try_turn``) must use this read, not another."""
+    tells a person what the seat was told (``try_turn``) must use this read, not another.
+    ``diff``: the PR's, which says which per-test results to name (#3661)."""
     from .. import ci, ci_fix, config as config_mod
     from ..config import lists
     state = ci.read(loop, row['head'])
@@ -249,7 +250,7 @@ def ci_sections(loop: dict, row, seat: str, seen: list | None = None) -> str:
     if seat == 'reviewer':
         # #687: what the required checks ran at this head, for a test this sandbox cannot run.
         from .. import ci_tests
-        text += ci_tests.section(ci_tests.read(loop, state, required, row['head']))
+        text += ci_tests.section(ci_tests.read(loop, state, required, row['head']), diff)
         # #756: what the green checks at this head cover, from the operator's map.
         text += ci.coverage_section(state, required, lists.ci_coverage(loop))
         # #1110 holds a red head for green or a new head while CI fixes are on for the PR,

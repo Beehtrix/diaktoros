@@ -486,7 +486,9 @@ The broker checks the body before spending the review write:
   if the defect truly cannot be tested in the repository, the fixer's answers must say why.
 - **Tests CI already ran.** A test the reviewer cannot run locally is looked up in the head's
   per-test results. `ok` there counts as executed, and the reviewer cites the check; `skipped` or
-  absent goes under `Not verified:` and is not a block unless the requirement is that it runs. A
+  absent goes under `Not verified:` and is not a block unless the requirement is that it runs. Past
+  300 passed or 60 skipped tests, the prompt names only those of the modules the PR changes and
+  counts the rest (#3661), the skipped ones by module; the refusal below still reads every result. A
   block that rests only on "could not run" is refused when CI ran that test `ok` at the head.
 
 ### Automatic repair for failed required checks

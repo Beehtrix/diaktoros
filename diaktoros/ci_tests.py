@@ -13,6 +13,8 @@ and whose workflow run came from this repository (never a fork's). Only ``unitte
 from __future__ import annotations
 
 import re
+from collections import Counter
+from pathlib import PurePosixPath
 
 from . import ci, ci_cache, findings, gh, gh_text, pr_refs, unittest_log
 
@@ -108,8 +110,41 @@ def read(loop: dict, state: ci.CIState | None, required, head: str) -> dict[str,
     return results
 
 
-def section(results: dict[str, str]) -> str:
-    """The reviewer's excerpt: data, not instructions."""
+_ADDED = re.compile(r"^\+\+\+ b/(.+)$", re.MULTILINE)
+
+
+def _module(test: str) -> str:
+    """The test module in an id that ends ``module.Class.test``; "" for a shorter one."""
+    return "".join(test.split(".")[-3:-2])
+
+
+def _about(diff: str):
+    """Whether a test module is one ``diff`` changes, or is named after a module it changes
+    (``test_pager`` and ``test_pager_limits`` for ``src/pager.py``; a package's ``__init__`` goes by
+    the package). A test of the change under an unrelated name is not told apart from the rest."""
+    paths = [PurePosixPath(path) for path in _ADDED.findall(diff)]
+    stems = {path.parent.name if path.stem == "__init__" else path.stem for path in paths} - {""}
+    named = re.compile("(?:" + "|".join(map(re.escape, sorted(stems))) + r")(?:_|\Z)") if stems else None
+    return lambda module: bool(named and (module in stems or named.match(module.removeprefix("test_"))))
+
+
+def _listed(tests: list[str], limit: int, about, by_module: bool = False) -> str:
+    """``tests`` on one line (#3661): all of them up to ``limit``; past it those of the change's
+    modules, never the alphabet's first, and how many more there are (``by_module``: where)."""
+    named = tests if len(tests) <= limit else [t for t in tests if about(_module(t))][:limit]
+    left = Counter(_module(t) or t for t in tests)
+    left.subtract(_module(t) or t for t in named)
+    more = len(tests) - len(named)
+    if not more:
+        return ", ".join(named)
+    where = (": " + ", ".join(f"{name} ({n})" for name, n in sorted(left.items()) if n > 0)
+             if by_module else "")
+    return ", ".join([*named, f"{'and ' if named else ''}{more} more, not named{where}"])
+
+
+def section(results: dict[str, str], diff: str = "") -> str:
+    """The reviewer's excerpt: data, not instructions. ``diff`` is the PR's: with too many tests to
+    name, those of the modules it changes are (``_about``)."""
     if not results:
         return ""
     ok = sorted(t for t, r in results.items() if r == "ok")
@@ -124,11 +159,15 @@ def section(results: dict[str, str]) -> str:
             "rests on it for a test listed `ok`. These results are read from the log's text, "
             "which the tests themselves write to: a test can print a line that reads as a pass "
             "(#2865), so a surprising `ok` is worth a look at the log.\n")
-    text += f"- ok ({len(ok)}): " + ", ".join(ok[:OK_SHOWN]) + (
-        f", and {len(ok) - OK_SHOWN} more" if len(ok) > OK_SHOWN else "") + "\n"
+    about = _about(diff)
+    if len(ok) > OK_SHOWN or len(skipped) > SKIPPED_SHOWN:
+        text += ("There are too many to name them all: past a limit, only tests of the modules this PR "
+                 "changes are named. The broker checks a finding against all of them, so name the "
+                 "test you mean in it.\n")
+    text += f"- ok ({len(ok)}): {_listed(ok, OK_SHOWN, about)}\n"
     if skipped:
-        text += f"- skipped in CI ({len(skipped)}): " + ", ".join(skipped[:SKIPPED_SHOWN]) + (
-            f", and {len(skipped) - SKIPPED_SHOWN} more" if len(skipped) > SKIPPED_SHOWN else "") + "\n"
+        text += (f"- skipped in CI ({len(skipped)}): "
+                 f"{_listed(skipped, SKIPPED_SHOWN, about, by_module=True)}\n")
     if bad:
         text += f"- failed in CI: {', '.join(bad[:SKIPPED_SHOWN])}\n"
     return text

@@ -909,6 +909,70 @@ class CITestsUnit(unittest.TestCase):
         self.assertIn("skipped in CI (1): test_desktop.Surface.test_needs_gpu", text)
         self.assertEqual(ci_tests.section({}), "")
 
+    DIFF = ("diff --git a/src/pager.py b/src/pager.py\n--- a/src/pager.py\n+++ b/src/pager.py\n"
+            "+from . import aaa\n"
+            "diff --git a/pkg/config/__init__.py b/pkg/config/__init__.py\n"
+            "--- a/pkg/config/__init__.py\n+++ b/pkg/config/__init__.py\n"
+            "diff --git a/tests/test_odd_name.py b/tests/test_odd_name.py\n"
+            "--- a/tests/test_odd_name.py\n+++ b/tests/test_odd_name.py\n")
+
+    def suite(self, outcome, *modules, each=1, fill=0):
+        """``each`` results for every module, after ``fill`` of ``test_aaa``, first by the alphabet."""
+        return {**{f"test_aaa.C.test_{i:04}": outcome for i in range(fill)},
+                **{f"{m}.C.test_{i}": outcome for m in modules for i in range(each)}}
+
+    def test_a_large_suite_names_the_changes_tests_not_the_alphabets_first_3661(self):
+        mine = ("test_pager", "test_pager_limits", "test_config", "test_odd_name")
+        other = ("test_pagers", "test_my_pager", "test_configure")
+        for limit, outcome in ((ci_tests.OK_SHOWN, "ok"), (ci_tests.SKIPPED_SHOWN, "skipped")):
+            with self.subTest(outcome):
+                text = ci_tests.section(self.suite(outcome, *mine, *other, fill=limit), self.DIFF)
+                for module in mine:
+                    self.assertIn(f"{module}.C.test_0", text)
+                for module in (*other, "test_aaa"):
+                    self.assertNotIn(f"{module}.C.", text)
+                self.assertIn(f"and {limit + 3} more, not named", text)
+                self.assertIn("name the test you mean", text)
+
+    def test_the_skipped_tests_left_out_are_counted_by_module_3661(self):
+        """A test CI skipped must not pass for one it ran."""
+        text = ci_tests.section(self.suite("skipped", "test_pager", "test_native", each=2, fill=60),
+                                self.DIFF)
+        self.assertIn("skipped in CI (64): test_pager.C.test_0, test_pager.C.test_1, "
+                      "and 62 more, not named: test_aaa (60), test_native (2)\n", text)
+
+    def test_a_suite_within_the_limits_is_named_in_full_3661(self):
+        text = ci_tests.section(self.suite("ok", "test_pager", fill=ci_tests.OK_SHOWN - 1), "")
+        self.assertIn("test_aaa.C.test_0000", text)
+        self.assertNotIn("not named", text)
+        self.assertNotIn("too many", text)
+
+    def test_the_changes_own_tests_are_still_capped_3661(self):
+        text = ci_tests.section(self.suite("ok", "test_pager", each=ci_tests.OK_SHOWN + 5), self.DIFF)
+        self.assertEqual(text.count("test_pager.C."), ci_tests.OK_SHOWN)
+        self.assertIn("and 5 more, not named", text)
+
+    def test_with_no_diff_a_large_suite_is_only_counted_3661(self):
+        text = ci_tests.section(self.suite("ok", "test_pager", fill=ci_tests.OK_SHOWN), "")
+        self.assertIn(f"- ok ({ci_tests.OK_SHOWN + 1}): {ci_tests.OK_SHOWN + 1} more, not named\n", text)
+
+    def test_the_reviewers_prompt_picks_them_by_the_prs_diff_3661(self):
+        from diaktoros import config, issue_facts
+        from diaktoros.run_supervisor import pr_facts, turn_prompts
+        loop = {**config.DEFAULTS, "repo": "acme/w", "id": "w", "read_token": "r", "seats": {}, "reviewers": ["rev"], "reviewer_seat": "rev",
+                "required_checks": ["t"]}
+        row = {"seat": "reviewer", "repo": "acme/w", "pr": 7, "head": HEAD}
+        with mock.patch.object(ci, "read", return_value=ci.CIState(passed=["t"])), \
+                mock.patch.object(ci_tests, "read", return_value=self.suite(
+                    "ok", "test_pager", fill=ci_tests.OK_SHOWN)), \
+                mock.patch.object(issue_facts, "section", return_value=""), \
+                mock.patch("diaktoros.gh.issue_comments_read", return_value=([], "")), \
+                mock.patch("diaktoros.ci_fix.fix_history", return_value=""), \
+                mock.patch("diaktoros.gate.verdicts", return_value=[]):
+            text = turn_prompts.isolated_prompt(loop, row, [], change=pr_facts.PRChange("R", self.DIFF))
+        self.assertIn("test_pager.C.test_0, and 300 more, not named", text)
+        self.assertNotIn("test_aaa.C.", text)
+
     def test_refusal_needs_a_verification_only_claim(self):
         r = {"test_x": "ok"}
         for text in ("test_x could not run it here", "test_x was not run in this sandbox",
