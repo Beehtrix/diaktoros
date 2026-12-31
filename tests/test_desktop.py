@@ -1092,6 +1092,15 @@ class Surface(unittest.TestCase):
             "drawer: unknown or no issue context, an unread, unavailable or cut list are said, never guessed",
         ):
             self.assertRegex(done.stdout, rf"(?m)^ok \d+ - {re.escape(name)}$")
+        # #3574: only a complete, current zero may be called empty, in palette, chip and page.
+        for name in (
+            "empty claims: a complete current zero is the only all-clear, in palette, chip and page",
+            "empty claims: an unavailable ledger is unknown, never empty",
+            "empty claims: a configured loop the read did not name is unknown, never empty",
+            "empty claims: a last-good zero is not an all-clear (overviewFail)",
+            "palette only: a single-loop read names its loop, and one with no ledger is unavailable",
+        ):
+            self.assertRegex(done.stdout, rf"(?m)^ok \d+ - {re.escape(name)}$")
         # #2149: the stale-409 wording for escalate and both dependency actions, by name.
         for name in (
             "escalate: a stale confirmation says nothing was escalated; any other failure may have written",

@@ -972,30 +972,51 @@ function needsYouTotal(entries) {
   return entries.reduce((n, entry) => n + (entry.available && !entry.error ? entry.needs_you || 0 : 0), 0)
 }
 
-function StatusChip() {
-  const loops = useLoops()
-  const overview = useOverview()
-  const list = (loops.data && loops.data.loops) || []
-  const entries = (overview.data && overview.data.loops) || []
-  const noLoops = loops.data && !loops.data.loops?.length
-  const loopsState = useViewState(loops, !!noLoops)
-  // The overview is empty only when every loop was read and every one is idle: a loop whose
-  // ledger could not be read is unknown, not empty.
-  const overviewEmpty = entries.length > 0 &&
-    entries.every(entry => entry.available && !entry.error && !Object.values(entry.counts).some(n => n > 0))
-  const overviewState = useViewState(overview, overviewEmpty, 60000)
+/** What one /overview read covers of the configured loops: the one rule the chip, the page and the
+ *  palette share for when "empty" or "nothing is waiting" may be said. ``live`` has a row for each
+ *  configured loop. ``unread`` is every loop whose runs are unknown: a configured loop the read did
+ *  not name, one that failed, or one with no ledger. ``complete`` needs the loop list, at least
+ *  one loop, and no unread one; ``idle`` also needs every count to be zero. Freshness is separate:
+ *  the caller's view state says whether the reads are current. */
+function overviewCoverage(loopsData, overviewData) {
+  const entries = overviewData?.loops || []
   const byId = {}
   entries.forEach(entry => { byId[entry.id] = entry })
   // A configured loop the read did not name is unknown, not idle: it keeps its own line rather
-  // than disappearing from the chip.
+  // than disappearing.
   // An unreadable loop is named by /loops itself, whatever this overview read says about it.
   // A refusal is named by /loops too (#3085): the overview's counts can't say it.
-  const live = list.map(loop => loop.unreadable
+  const live = (loopsData?.loops || []).map(loop => loop.unreadable
     ? { id: loop.id, repo: '', available: false, error: true, unreadable: true, reason: loop.reason || '', counts: {}, needs_you: 0 }
     : { ...(byId[loop.id] ||
       { id: loop.id, repo: loop.repo, available: false, error: true, missing: true, counts: {}, needs_you: 0 }),
       refused: loop.refused || '' })
-  const total = needsYouTotal(entries)
+  // A loop only the overview names (added since the loop list was read) counts too.
+  const rows = live.concat(entries.filter(entry => !live.some(row => row.id === entry.id)))
+  const unread = rows.filter(entry => entry.error || !entry.available)
+  const complete = !!loopsData && rows.length > 0 && !unread.length
+  return { live, unread, complete, total: needsYouTotal(entries),
+    idle: complete && !rows.some(entry => Object.values(entry.counts).some(n => n > 0)) }
+}
+
+/** Names the loops whose runs are unknown, each with why. */
+function unreadLine(unread) {
+  return 'Could not read: ' + unread.map(entry => entry.id + ' (' + loopLine(entry) + ')').join(', ')
+}
+
+/** The chip's and the palette's line when the loop list names no loop. */
+function noLoopsLine(state) {
+  return state + (state === 'verified-empty' ? ' · no loops configured' : ' · loop discovery not current')
+}
+
+function StatusChip() {
+  const loops = useLoops()
+  const overview = useOverview()
+  const list = (loops.data && loops.data.loops) || []
+  const noLoops = loops.data && !loops.data.loops?.length
+  const loopsState = useViewState(loops, !!noLoops)
+  const { live, total, idle } = overviewCoverage(loops.data, overview.data)
+  const overviewState = useViewState(overview, idle, 60000)
   // Announce a rise in any loop's uncertain count, once, naming the loop. The first read of a
   // session only records each loop's baseline, so a reload is never news; a loop whose ledger
   // could not be read keeps its previous baseline and is left out rather than compared to zero.
@@ -1017,7 +1038,7 @@ function StatusChip() {
     : overviewState
   const named = list.length > 1
   const text = state === 'loading' || state === 'unavailable' ? state
-    : noLoops ? state + (state === 'verified-empty' ? ' · no loops configured' : ' · loop discovery not current')
+    : noLoops ? noLoopsLine(state)
     : named ? state + ' · ' + live.map(entry => entry.id + ' ' + loopLine(entry)).join(' · ')
     : live.length ? state + ' · ' + loopLine(live[0])
     : state
@@ -1054,14 +1075,15 @@ function StatusChip() {
 
 /** The cross-loop answer to "what is waiting on me": one entry per loop that needs the operator,
  *  each opening that loop on this page. Only shown when more than one loop is configured. */
-function NeedsYou({ overview, state, onPick }) {
+function NeedsYou({ loops, loopsState, overview, state, onPick }) {
   const entries = (overview.data && overview.data.loops) || []
   const waiting = entries.filter(entry => entry.available && !entry.error && entry.needs_you > 0)
-  const broken = entries.filter(entry => entry.error || !entry.available)
+  const { unread: broken, complete } = overviewCoverage(loops.data, overview.data)
   // Without a verified read there is nothing to claim: no "nothing is waiting" line, no entries.
-  // "Nothing is waiting" is only honest when every loop was read — a broken loop is not idle.
+  // "Nothing is waiting" is only honest when every configured loop was read and both reads are
+  // current: a broken or missing loop is not idle, and a last-good zero is not today's.
   const unread = !overview.data || state === 'unavailable'
-  const readable = entries.length > 0 && !broken.length
+  const current = loopsState === 'verified' && state === 'verified'
   return jsx(Section, {
     title: 'Needs you',
     children: jsxs('div', {
@@ -1082,9 +1104,11 @@ function NeedsYou({ overview, state, onPick }) {
                 ]
               }, entry.id))
             })
-          : readable ? jsx(Muted, { text: 'No run in any loop is waiting on you.' }) : null,
+          : complete && current ? jsx(Muted, { text: 'No run in any loop is waiting on you.' })
+          : current ? null
+          : jsx(Muted, { text: 'Whether a run is waiting on you is unknown until these reads are current.' }),
         unread || !broken.length ? null
-          : jsx(Muted, { text: 'Could not read: ' + broken.map(entry => entry.id + ' (' + loopLine(entry) + ')').join(', ') })
+          : jsx(Muted, { text: unreadLine(broken) })
       ]
     })
   })
@@ -2590,7 +2614,7 @@ function Page() {
       loopsState === 'stale' ? jsx(QueryStatus, { query: loops, state: loopsState, label: 'Configured loops' }) : null,
       unreadableBlock,
       configured.length > 1
-        ? jsx(NeedsYou, { overview, state: overviewState, onPick: setChosen })
+        ? jsx(NeedsYou, { loops, loopsState, overview, state: overviewState, onPick: setChosen })
         : null,
       jsx(Section, {
         title: 'Right now',
@@ -2647,26 +2671,48 @@ function Page() {
   })
 }
 
+/** The first cached read of one kind that carries usable data, in the shape the view-state helpers
+ *  take, with its key; null when there is none. */
+function cachedRead(kind, usable) {
+  const query = queryClient.getQueryCache().findAll({ queryKey: [ID, kind] })
+    .find(item => item.state.data && usable(item.state.data))
+  return query ? { ...query.state, queryKey: query.queryKey, isError: query.state.status === 'error' } : null
+}
+
+/** The palette's line from the all-loops read. It says "verified-empty" exactly when the chip does,
+ *  and a zero over loops that were not all read is "status unknown", never "0 need you". */
+function overviewDetail(overview, loops) {
+  const noLoops = !!loops && !loops.data.loops.length
+  const loopsState = loops && trackedViewState(loops, noLoops)
+  if (noLoops && !overview.data.loops.length) return noLoopsLine(loopsState) + ' · Last good loop read: ' + lastGood(loops)
+  const { unread, total, idle } = overviewCoverage(loops?.data, overview.data)
+  const state = loopsState === 'stale' ? 'stale' : trackedViewState(overview, idle, 60000)
+  const unknown = !total && (!loops || unread.length > 0)
+  return [
+    unknown && state === 'verified' ? null : state,
+    unknown ? 'status unknown' : total + ' need you',
+    loops ? null : 'Loop list not read',
+    unread.length ? unreadLine(unread) : null,
+    'Last good read: ' + lastGood(overview)
+  ].filter(Boolean).join(' · ')
+}
+
 /** The palette rows read the same cache the page paints from, through the app's one query
  *  client — no second poll of the backend. */
 function liveDetail() {
   // The chip answers for the whole install from its own read; the palette shares it first, then
-  // falls back to a page's single-loop read. Still clock-safe: freshness goes through the same
-  // tracked read, never a wall-clock comparison here.
-  for (const query of queryClient.getQueryCache().findAll({ queryKey: [ID, 'overview'] })) {
-    if (query.state.data && Array.isArray(query.state.data.loops)) {
-      const q = { ...query.state, isError: query.state.status === 'error' }
-      const total = needsYouTotal(q.data.loops)
-      return trackedViewState(q, total === 0, 60000) + ' · ' + total + ' need you · Last good read: ' + lastGood(q)
-    }
-  }
-  for (const query of queryClient.getQueryCache().findAll({ queryKey: [ID, 'now'] })) {
-    if (query.state.data && query.state.data.counts) {
-      const q = { ...query.state, isError: query.state.status === 'error' }
-      return trackedViewState(q, !Object.values(q.data.counts).some(n => n > 0), 60000) + ' · ' + summary(q.data.counts) + ' · Last good read: ' + lastGood(q)
-    }
-  }
-  return 'not read yet'
+  // falls back to a page's single-loop read, named as that loop's alone. Still clock-safe:
+  // freshness goes through the same tracked read, never a wall-clock comparison here.
+  const hasLoops = data => Array.isArray(data.loops)
+  const overview = cachedRead('overview', hasLoops)
+  if (overview) return overviewDetail(overview, cachedRead('loops', hasLoops))
+  const now = cachedRead('now', data => data.counts)
+  if (!now) return 'not read yet'
+  const scope = ' · ' + now.queryKey[2] + ' only · Last good read: ' + lastGood(now)
+  // A missing ledger's empty counts are placeholders, never "idle".
+  if (now.data.available === false) return 'unavailable · no ledger' + scope
+  return trackedViewState(now, !Object.values(now.data.counts).some(n => n > 0), 60000) + ' · ' +
+    summary(now.data.counts) + scope
 }
 
 export default {

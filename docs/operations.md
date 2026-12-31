@@ -1299,6 +1299,13 @@ The status chip raises a toast when the number of runs waiting on you **rises**.
 news, so the first read of a session only records the baseline. Three palette rows (⌘K) open the
 page, refresh its data, and re-run the health checks.
 
+The chip, the first two palette rows and the page's **Needs you** block share one rule for an empty
+answer. "verified-empty" and "No run in any loop is waiting on you" appear only when the loop list
+and the all-loops read are both current and every configured loop's ledger was read. A loop with no
+ledger, a failed read or no entry is named as not read, and the palette says "status unknown"
+instead of a zero. Runs already known to need you stay listed, marked stale when the read is old.
+Before the all-loops read arrives, the palette can show one loop's read; it then names that loop.
+
 It refreshes every 30–60 seconds. Both halves ship **off**:
 1. **The Python half**, which serves the page's data: add `diaktoros` to
    `plugins.enabled` in `config.yaml` and restart the gateway.
