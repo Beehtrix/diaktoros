@@ -39,9 +39,13 @@ _roots: set[pathlib.Path] = set()
 
 
 def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
-    """Every entry under directory ``root`` that is not a directory, sorted. A directory that
-    cannot be listed, or an entry that cannot be examined, raises ``error``; one gone by its turn
-    was cleaned up, and is passed over. A symlinked directory is not entered.
+    """Every regular file under directory ``root``, sorted. A directory that cannot be listed,
+    or an entry that cannot be examined, raises ``error``; one gone by its turn was cleaned up,
+    and is passed over. A symlink is neither entered nor taken.
+
+    What a caller gets was a regular file when the walk held its directory open. Nothing here is
+    for asking again by name: a name is resolved through directories that may have changed, and
+    "not there" by name once dropped a file the walk had found.
 
     The walk holds each directory open and examines, lists and enters its entries through that
     handle, never following a symlink: a directory replaced by a symlink after it was examined is
@@ -71,7 +75,7 @@ def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
                     raise error(f"cannot read {folder / name}: {exc.strerror or exc}") from exc
                 if stat.S_ISDIR(mode):
                     enter(name, folder / name, handle)
-                else:
+                elif stat.S_ISREG(mode):
                     found.append(folder / name)
         finally:
             os.close(handle)

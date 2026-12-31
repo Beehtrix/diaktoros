@@ -255,12 +255,10 @@ def _regular_files(root: pathlib.Path, skipped: list[str] | None = None,
     if not stat.S_ISDIR(mode):
         return []           # not there, a symlink, or no file of ours
     from .. import app_tokens
-    shared = app_tokens.directory().resolve()
+    shared, real = app_tokens.directory().resolve(), root.resolve()
     found = []
-    for path in backup_walk.entries(root, BackupError):
-        if not stat.S_ISREG(backup_walk.kind(path, BackupError) or 0):
-            continue
-        if path.resolve().is_relative_to(shared):
+    for path in backup_walk.entries(root, BackupError):     # regular files, told through handles
+        if (real / path.relative_to(root)).is_relative_to(shared):  # no symlink is below ``root``
             continue        # live App tokens (#1780), even under a state_dir set to state/ itself
         if _transient(path, root) and _path_key(path) not in keep:
             if skipped is not None and util.is_temp_name(path.name):

@@ -97,22 +97,18 @@ class Unreadable(tb.Base):
         self.assertIn(str(self.state / "queue.json"), archived)
         self.assertNotIn(str(target), archived)
 
-    def test_a_file_that_cannot_be_examined_fails_and_one_that_is_gone_does_not(self):
-        target, real = self.inner / "detail.json", Path.lstat
+    def test_a_file_that_cannot_be_examined_fails_the_backup(self):
+        target, real = self.inner / "detail.json", os.lstat
 
-        def lstat(error):
-            def answer(path):
-                if path == target:
-                    raise error
-                return real(path)
-            return mock.patch.object(Path, "lstat", autospec=True, side_effect=answer)
-        with lstat(PermissionError(errno.EACCES, "Permission denied")), \
+        def lstat(path, *, dir_fd=None):
+            if path == target.name and dir_fd is not None:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real(path, dir_fd=dir_fd)
+        with mock.patch.object(os, "lstat", side_effect=lstat), \
              self.assertRaises(backup.BackupError) as raised:
             backup.create(self.out)
         self.assertEqual(str(raised.exception), f"cannot read {target}: Permission denied")
-        with lstat(FileNotFoundError(errno.ENOENT, "No such file or directory")):
-            backup.create(self.out)
-        self.assertEqual(backup.verify(self.out)[1], [])
+        self.assertFalse(self.out.exists())
 
     def test_a_directory_is_told_by_its_own_stat_not_by_the_listing(self):
         """Review of #3931, F2: ``os.walk`` took an error from ``DirEntry.is_dir()`` for "a file",
@@ -208,6 +204,41 @@ class Unreadable(tb.Base):
     def test_a_file_is_read_below_the_directory_that_was_walked(self):
         self.assertIn(str(self.inner / "detail.json"),
                       self.swapped_for_a_symlink("between the listing and the read"))
+
+    def test_a_directory_replaced_after_the_walk_does_not_drop_what_the_walk_found(self):
+        """Review of #3931, F4 again: after the walk, each file was asked about by name once
+        more. With ``artifacts`` now a symlink to an empty directory the answer was "not there",
+        and the file left the listing with nothing said: the backup verified, and could prune.
+        Pointed at the shared App-token directory instead, the file "was a live token"."""
+        from diaktoros import app_tokens
+        empty = self.root / "empty"
+        empty.mkdir()
+        tokens = app_tokens.directory()
+        (tokens / "7").mkdir(parents=True)
+        (tokens / "7" / "detail.json").write_text("{}")
+        artifacts, real = self.state / "artifacts", backup_walk.entries
+        kept = [backup.create(keep=0) for _ in range(2)]
+        for name, elsewhere in (("an empty directory", empty), ("the App tokens", tokens)):
+            with self.subTest(replaced_by=name):
+                def entries(root, error, elsewhere=elsewhere):
+                    found = real(root, error)
+                    if root == self.state:
+                        artifacts.rename(self.root / f"moved-{elsewhere.name}")
+                        artifacts.symlink_to(elsewhere, target_is_directory=True)
+                    return found
+                with mock.patch.object(backup_walk, "entries", entries), \
+                     self.assertRaises(backup.BackupError) as raised:
+                    backup.create(keep=1)
+                self.assertIn(str(self.inner / "detail.json"), str(raised.exception))
+                self.assertTrue(all(path.exists() for path in kept), "nothing was pruned")
+                artifacts.unlink()
+                (self.root / f"moved-{elsewhere.name}").rename(artifacts)
+
+    def test_only_regular_files_are_listed(self):
+        os.mkfifo(self.inner / "pipe")
+        (self.inner / "link").symlink_to(self.inner / "detail.json")
+        self.assertEqual(backup_walk.entries(self.inner, backup.BackupError),
+                         [self.inner / "detail.json"])
 
     def test_a_host_file_that_cannot_be_examined_fails_the_backup_and_prunes_nothing(self):
         """Review of #3931, F5: the host files were asked ``is_file()``, which answers no for
