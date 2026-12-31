@@ -14,6 +14,7 @@ it is now. The copy is deleted afterwards.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import pathlib
@@ -40,12 +41,28 @@ EVENT_ROLE = {**{event: role for role, event in config.HOOK_EVENT.items()},
               **dict.fromkeys(config.PROTECTION_EVENTS, "reviewer")}
 # Not copied: the crate cache and isolated run trees are large and no gate reads them; the ledger
 # is copied by sqlite's backup API rather than byte for byte.
-_SKIP_NAMES = shutil.ignore_patterns(*sorted(hostdirs.CACHE_DIRS), "*.sqlite", "*.sqlite-wal",
-                                     "*.sqlite-shm", "*.sqlite-journal")
+_SKIP_NAMES = shutil.ignore_patterns("*.sqlite", "*.sqlite-wal", "*.sqlite-shm", "*.sqlite-journal")
 
 
-def _skip(src: str, names: list[str]) -> set[str]:
-    """``_SKIP_NAMES``, plus every entry that is not a file, a directory or a symlink, or that is
+def _loop_dirs() -> tuple[str, frozenset[str]]:
+    """Where the loops keep their state, as real paths: the state root (each directory in it is
+    one loop's) and every ``state_dir`` a loop file names."""
+    named = set()
+    for path in sorted(config.config_dir().glob("*.json")):
+        try:
+            state_dir = str(json.loads(path.read_text()).get("state_dir") or "")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if state_dir:
+            named.add(os.path.realpath(os.path.expanduser(state_dir)))
+    return os.path.realpath(config.host_path("state_root")), frozenset(named)
+
+
+def _skip(src: str, names: list[str], loop_dirs=None) -> set[str]:
+    """``_SKIP_NAMES``, plus a loop's caches (``hostdirs.CACHE_DIRS``) when ``src`` is a loop's
+    state directory (``loop_dirs``, from ``_loop_dirs``): by place, as the backup and the Desktop
+    watcher go, so a directory that merely has such a name is copied (#4020). Plus every entry
+    that is not a file, a directory or a symlink, or that is
     gone by the time it is looked at. A socket or FIFO a live process keeps in the state
     directory (the gateway's ``gateway.loop-tick.<pid>.sock``) cannot be copied, and no gate
     reads one, so it failed the whole trace.
@@ -54,6 +71,9 @@ def _skip(src: str, names: list[str]) -> set[str]:
     failure (a permission error on an entry the gate may read) raises, as ``copytree`` would
     have, so the trace fails rather than judging a copy silently missing a file (#2338)."""
     skip = set(_SKIP_NAMES(src, names))
+    here = os.path.realpath(src)
+    if loop_dirs and (os.path.dirname(here) == loop_dirs[0] or here in loop_dirs[1]):
+        skip |= hostdirs.CACHE_DIRS & set(names)
     for name in names:
         try:
             mode = os.lstat(os.path.join(src, name)).st_mode
@@ -141,8 +161,9 @@ def _copy_home(loop: dict, dst: pathlib.Path) -> tuple[pathlib.Path, dict[str, s
         shutil.copy2(runtime, dst / runtime.relative_to(root))
     if routes.subs_path().is_file():      # the route registry, wherever this host keeps it
         shutil.copy2(routes.subs_path(), dst / "webhook_subscriptions.json")
+    skip = functools.partial(_skip, loop_dirs=_loop_dirs())
     if (root / "state").is_dir():
-        shutil.copytree(root / "state", dst / "state", ignore=_skip, symlinks=True)
+        shutil.copytree(root / "state", dst / "state", ignore=skip, symlinks=True)
     source = config.host_path("ledger", root)
     ledger = dst / source.relative_to(root)
     if source.is_file():
@@ -164,7 +185,7 @@ def _copy_home(loop: dict, dst: pathlib.Path) -> tuple[pathlib.Path, dict[str, s
             except ValueError:      # a custom state_dir outside the home: copy it beside the rest
                 copy = dst / "external" / path.stem
                 if state_dir.is_dir():
-                    shutil.copytree(state_dir, copy, ignore=_skip, symlinks=True)
+                    shutil.copytree(state_dir, copy, ignore=skip, symlinks=True)
                 raw["state_dir"] = str(copy)
                 real[str(copy)] = str(state_dir)
         (configs / path.name).write_text(json.dumps(raw))

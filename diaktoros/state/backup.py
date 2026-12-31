@@ -66,7 +66,7 @@ from . import backup_reads, backup_walk
 from .ledger import read_only
 from ..config import credentials
 from ..config import install_marker
-from .. import config, hostdirs, route_intent, run_supervisor, token_store, util
+from .. import config, route_intent, run_supervisor, token_store, util
 
 VERSION = 1
 MANIFEST = "manifest.json"
@@ -355,10 +355,10 @@ def _loops_at_rest():
 
 def _listed_files(loops: list[dict], lock: bool = True, listed=None) -> tuple[
         list[tuple[pathlib.Path, pathlib.Path | None, str]], list[str]]:
-    """The files ``create`` archives, as ``(target, source, kind)``, and the temp-shaped names it
-    leaves out (``skipped``; the manifest lists them, with any listed file that is gone by the
-    time ``create`` reads it): the loop files, the host's own files and
-    directories (``backup_walk``), and each loop's state directory. The ledger is added later."""
+    """The files ``create`` archives, as ``(target, source, kind)``, and what it leaves out
+    (``skipped``: temp-shaped names and the loops' cache directories; the manifest lists them):
+    the loop files, the host's own files and directories (``backup_walk``), and each loop's
+    state directory. The ledger is added later."""
     files: list[tuple[pathlib.Path, pathlib.Path | bytes | None, str]] = []
     files += _loop_files(lock, listed)
     for key in backup_walk.HOST_FILES:
@@ -369,8 +369,9 @@ def _listed_files(loops: list[dict], lock: bool = True, listed=None) -> tuple[
     for key in backup_walk.HOST_DIRS:
         for path in _regular_files(config.host_path(key), skipped):
             files.append((path, path, "file"))
+    prune = backup_walk.caches(map(config.state_dir, loops), BackupError)
     for loop in loops:
-        for path in _regular_files(config.state_dir(loop), skipped, prune=hostdirs.CACHE_DIRS):
+        for path in _regular_files(config.state_dir(loop), skipped, prune=prune):
             files.append((path, path, "file"))
     return files, skipped
 

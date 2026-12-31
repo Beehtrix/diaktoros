@@ -14,6 +14,8 @@ import pathlib
 import stat
 import tarfile
 
+from .. import hostdirs
+
 # The host's own files and directories (keys of ``config.HOST_FILES``) an archive holds, beside
 # the loop files, each loop's state directory and the ledger. The host notice destination and its
 # state were left out, so a restore came back with "not set" (#3540).
@@ -98,6 +100,27 @@ _ROOT = os.O_RDONLY | os.O_DIRECTORY                 # a walked root: its own na
 _roots: dict[pathlib.Path, tuple[int, int]] = {}
 
 
+def caches(state_dirs, error) -> set[tuple[int, int]]:
+    """What the cache directories of these loop state directories are, each as its device and
+    inode: ``hostdirs.CACHE_DIRS`` directly in one. By what it is, not by how it is spelled or
+    where a walk meets it: one loop's state directory inside another's, or two loops sharing one,
+    still name each cache once, and no walk takes what another left out (#4019). A regular file
+    of such a name is not a cache."""
+    found = set()
+    for root in state_dirs:
+        for name in sorted(hostdirs.CACHE_DIRS):
+            path = pathlib.Path(root) / name
+            try:
+                seen = os.lstat(path)
+            except FileNotFoundError:      # no such cache, or no state directory: the walk of
+                continue                   # that directory says which, and stops on a dead link
+            except OSError as exc:
+                raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
+            if not stat.S_ISREG(seen.st_mode):
+                found.add((seen.st_dev, seen.st_ino))
+    return found
+
+
 def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Path]:
     """Every regular file under directory ``root``, sorted. A directory that cannot be listed,
     or an entry that cannot be examined, raises ``error``; one gone by its turn was cleaned up,
@@ -115,11 +138,11 @@ def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Pa
     ``root`` itself is opened by name, and a symlink to a directory is followed: a state
     directory moved to another disk and linked back is backed up under its usual path (#3961).
 
-    An entry directly in ``root`` whose name is in ``prune`` is passed over unless it is a
-    regular file (a loop's caches, ``hostdirs.CACHE_DIRS``, #3612): a directory is not entered,
-    and a symlink to one, which is never followed, is not taken either. Each is added to
-    ``pruned`` when given, with a trailing ``/``, so the archive says what it did not take. The
-    same name any deeper is like any other."""
+    An entry that is one of ``prune`` (device and inode: the loops' caches, ``caches``, #3612)
+    is passed over wherever the walk meets it: a directory is not entered, and a symlink to one,
+    which is never followed, is not taken either. Each is added to ``pruned`` when given, once,
+    with a trailing ``/``, so the archive says what it did not take. A directory that merely has
+    such a name, anywhere, is like any other."""
     found: list[pathlib.Path] = []
 
     def enter(name, folder: pathlib.Path, parent: int | None) -> None:
@@ -139,13 +162,14 @@ def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Pa
                 raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
             for name in names:
                 try:
-                    mode = os.lstat(name, dir_fd=handle).st_mode
+                    seen = os.lstat(name, dir_fd=handle)
                 except FileNotFoundError:
                     continue
                 except OSError as exc:
                     raise error(f"cannot read {folder / name}: {exc.strerror or exc}") from exc
-                if parent is None and name in prune and not stat.S_ISREG(mode):
-                    if pruned is not None:
+                mode = seen.st_mode
+                if (seen.st_dev, seen.st_ino) in prune:
+                    if pruned is not None and f"{folder / name}/" not in pruned:
                         pruned.append(f"{folder / name}/")
                 elif stat.S_ISDIR(mode):
                     enter(name, folder / name, handle)

@@ -6,6 +6,7 @@ nothing reads them back. By place, not by name alone: the same name anywhere els
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
 import os
 import shutil
 import stat
@@ -18,7 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_backup as tb  # noqa: E402
 from diaktoros import ci_cache, cli, config, desktop_events, gate, hostdirs, trace  # noqa: E402
-from diaktoros.state import backup, restore_checks  # noqa: E402
+from diaktoros.state import backup, backup_walk, restore_checks  # noqa: E402
 
 CACHED = ("deps/registry/a.crate", "deps/b.lock", "isolated-runs/41/work/main.rs", "ci-cache/3f9a")
 
@@ -178,9 +179,98 @@ class Links(Fixture):
     def test_one_list_serves_the_watcher_and_trace_too(self):
         self.assertEqual(hostdirs.CACHE_DIRS, {"deps", "isolated-runs", "ci-cache"})
         self.assertIs(desktop_events.PRUNED_DIRS, hostdirs.CACHE_DIRS)
-        self.assertEqual(set(trace._SKIP_NAMES(str(self.state), ["deps", "isolated-runs", "ci-cache",
-                                                                 "queue.json", "runs.sqlite"])),
+        names = ["deps", "isolated-runs", "ci-cache", "queue.json", "runs.sqlite"]
+        places = trace._loop_dirs()
+        self.assertEqual(trace._skip(str(self.state), names, places),
                          {"deps", "isolated-runs", "ci-cache", "runs.sqlite"})
+        self.assertEqual(trace._skip(str(self.deeper.parent.parent), ["deps", "turn.log"], places),
+                         set(), "the same name deeper is copied")
+
+
+class Shared(Fixture):
+    """#4019: a cache is told by what it is (device and inode), so two loops that share a state
+    directory, or one loop's inside another's, each name it once and no walk takes it."""
+
+    def add_loop(self, name: str, state: Path):
+        one = json.loads((config.config_dir() / "one.json").read_text())
+        state.mkdir(parents=True, exist_ok=True)
+        (config.config_dir() / f"{name}.json").write_text(json.dumps(
+            {**one, "id": name, "repo": f"owner/{name}", "state_dir": str(state)}))
+
+    def test_two_loops_with_one_state_directory_name_each_cache_once(self):
+        old = self.old_archive()
+        self.add_loop("two", self.state)
+        code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
+        self.assertEqual(code, 0, text)
+        wanted = [f"{self.state / name}/" for name in sorted(hostdirs.CACHE_DIRS)]
+        self.assertEqual(backup.read_manifest(self.out)["skipped"], wanted)
+        self.assertIn("left out (3 cache directories", text)
+        twice = self.root / "twice.tar.gz"
+        with mock.patch.object(hostdirs, "CACHE_DIRS", frozenset()):
+            backup.create(twice)
+        for archive in (old, twice):
+            for dry_run in (True, False):
+                code, text = self.restore(archive, dry_run)
+                self.assertEqual(code, 0, text)
+                self.assertIn(f"left out {len(CACHED)} cache file(s)", text)
+
+    def test_a_state_directory_inside_anothers_keeps_its_caches_out_of_both_walks(self):
+        inner = self.state / "nested"
+        self.add_loop("two", inner)
+        self.put({inner / "deps" / "c.crate": "cache", inner / "queue.json": "{}",
+                  inner / "artifacts" / "deps" / "kept": "state"})
+        backup.create(self.out)
+        archived = self.archived(self.out)
+        self.assertNotIn(str(inner / "deps" / "c.crate"), archived)
+        self.assertLessEqual({str(inner / "queue.json"), str(inner / "artifacts" / "deps" / "kept")},
+                             archived)
+        skipped = backup.read_manifest(self.out)["skipped"]
+        self.assertEqual(skipped.count(f"{inner / 'deps'}/"), 1, skipped)
+        self.assertEqual(len(skipped), len(set(skipped)))
+
+    def test_a_cache_name_inside_a_cache_is_not_looked_for(self):
+        """Only the three directories themselves: nothing below one is asked about."""
+        self.assertEqual(len(backup_walk.caches([self.state], backup.BackupError)), 3)
+        self.assertEqual(backup_walk.caches([self.state / "artifacts" / "7"], backup.BackupError),
+                         {(os.lstat(self.deeper.parent).st_dev, os.lstat(self.deeper.parent).st_ino)},
+                         "what is asked about decides: a loop's state directory, nothing else")
+
+    def test_a_cache_that_cannot_be_examined_stops_the_backup(self):
+        real = os.lstat
+
+        def denied(path, *args, **kwargs):
+            if Path(path) == self.state / "deps" and not kwargs:
+                raise PermissionError(13, "Permission denied")
+            return real(path, *args, **kwargs)
+        with mock.patch.object(os, "lstat", denied), self.assertRaises(backup.BackupError) as raised:
+            backup.create(self.out)
+        self.assertIn(f"cannot read {self.state / 'deps'}: Permission denied", str(raised.exception))
+        self.assertFalse(self.out.exists())
+
+
+class Trace(Fixture):
+    """#4020: ``trace`` leaves the caches out of its copy by place too."""
+
+    def test_the_copy_leaves_out_the_caches_and_keeps_the_same_names_elsewhere(self):
+        outside = self.root / "data" / "two"
+        Shared.add_loop(self, "two", outside)
+        beside = config.home() / "state" / "deps" / "not-a-loops.txt"
+        self.put({outside / "ci-cache" / "k": "cache", outside / "runs" / "ci-cache" / "kept": "state",
+                  outside / "queue.json": "{}", beside: "state"})
+        kept = config.host_path("state_root") / "kept"      # state ``uninstall`` kept: no loop file
+        self.put({kept / "deps" / "c": "cache", kept / "queue.json": "{}"})
+        dst = self.root / "copy"
+        trace._copy_home(config.all_loops()[0], dst)
+        home = config.home()
+        self.assertFalse((dst / kept.relative_to(home) / "deps").exists())
+        self.assertTrue((dst / kept.relative_to(home) / "queue.json").is_file())
+        for path in self.caches:
+            self.assertFalse((dst / path.relative_to(home)).exists(), path)
+        for path in (self.deeper, self.elsewhere, self.log, beside, self.state / "queue.json"):
+            self.assertTrue((dst / path.relative_to(home)).is_file(), path)
+        self.assertFalse((dst / "external" / "two" / "ci-cache").exists())
+        self.assertTrue((dst / "external" / "two" / "runs" / "ci-cache" / "kept").is_file())
+        self.assertTrue((dst / "external" / "two" / "queue.json").is_file())
 
 
 class Restore(Fixture):
@@ -238,25 +328,57 @@ class Restore(Fixture):
         stray = self.state / "state.lock"
         stray.touch()
         with mock.patch.object(backup_walk, "entries", wraps=backup_walk.entries) as walked:
-            found = restore_checks.unlisted_state([str(stray)], [], config.all_loops())
-        self.assertEqual(found, [stray])
+            found = restore_checks.unlisted_state([str(stray), str(self.elsewhere)], [],
+                                              config.all_loops())
+        self.assertEqual(found, sorted([stray, self.elsewhere]),
+                         "ci-cache/ in the gate-failure ledger is no loop's cache")
         asked = {Path(call.args[0]): call.args[2] for call in walked.call_args_list}
-        self.assertEqual(asked[self.state], hostdirs.CACHE_DIRS)
+        self.assertEqual(asked[self.state], {(seen.st_dev, seen.st_ino) for seen in (
+            os.lstat(self.state / name) for name in hostdirs.CACHE_DIRS)})
+
+    def test_an_undo_archive_of_kept_state_restores(self):
+        """Review of #4017, F1. ``uninstall`` keeps a loop's state, so the undo archive of a
+        restore over it holds that state, caches included, with no ``state_dirs``. Those are
+        caches by where they are, the state root, or the restore asks to write what its own
+        undo backup leaves out and refuses."""
+        archive = self.old_archive()
+        (config.config_dir() / "one.json").unlink()            # what ``uninstall`` does
+        with mock.patch.object(hostdirs, "CACHE_DIRS", frozenset()):      # as 0.8 restores
+            code, text = self.restore(archive)
+        self.assertEqual(code, 0, text)
+        undo = max(self.root.rglob("diaktoros-pre-restore-*.tar.gz"), key=lambda p: p.stat().st_mtime)
+        manifest = backup.read_manifest(undo)
+        self.assertEqual(manifest["state_dirs"], [])
+        held = {entry["path"] for entry in manifest["files"]}
+        self.assertLessEqual({str(path) for path in self.caches}, held, "the undo holds the caches")
+        self.put({path: "built since" for path in self.caches})
+        for dry_run in (True, False):
+            code, text = self.restore(undo, dry_run)
+            self.assertEqual(code, 0, text)
+            self.assertIn(f"left out {len(CACHED)} cache file(s)", text)
+        for path in self.caches:
+            self.assertEqual(path.read_text(), "built since")
 
     def test_what_counts_as_a_cache_is_decided_by_place(self):
-        state = "/s/one"
+        state, root = "/s/one", config.host_path("state_root")
         manifest = {"state_dirs": [state, "/s/one/deps/two", "/t"]}
         cases = {"/s/one/deps/a": True, "/s/one/isolated-runs/1/f": True, "/s/one/ci-cache/k": True,
                  "/s/one/deps": False,                      # a file of that name
                  "/s/one/artifacts/deps/a": False,          # deeper
                  "/elsewhere/deps/a": False,                # no state directory of the archive's
+                 f"{root}/kept/deps/a": True,               # kept state: a directory in the root
+                 f"{root}/kept/deps": False,
+                 f"{root}/kept/artifacts/deps/a": False,
+                 f"{root}/deps/a": False,                   # the root is no loop's directory
+                 f"{root.parent}/deps/a/b": False,
                  "/s/one/deps/two/queue.json": False,       # another loop's state directory
                  "/s/one/deps/two/deps/a": True,            # and that loop's own cache
                  "/t/queue.json": False}
         for path, cache in cases.items():
             with self.subTest(path=path):
                 self.assertEqual(restore_checks._cache(path, manifest), cache)
-        self.assertFalse(restore_checks._cache("/s/one/deps/a", {}), "no state_dirs: nothing is")
+        self.assertFalse(restore_checks._cache("/s/one/deps/a", {}), "outside the state root")
+        self.assertTrue(restore_checks._cache(f"{root}/kept/ci-cache/k", {}))
 
 
 if __name__ == "__main__":
