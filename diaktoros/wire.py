@@ -1,8 +1,10 @@
 """Constants shared by the host broker and the in-sandbox client.
 
 The client is copied into the sandbox on its own (it cannot import the host modules), so anything
-both sides must agree on lives here, in a module with no imports, and is copied in alongside it.
+both sides must agree on lives here, in a module that imports only the standard library, and is
+copied in alongside it.
 """
+import re
 
 # Opens the host-written header of a fixer-answers PR comment. The client refuses answers that
 # contain it (so a seat cannot forge a second record), and the host writes and parses it.
@@ -54,3 +56,37 @@ def finding_statuses(text: str) -> dict:
     if error:
         raise ValueError(error)
     return statuses
+
+
+# ``open_pr``'s own limits (#3939): the client refuses by them before it sends (``--dry-run`` too)
+# and the broker refuses by them before it spends the write, with the same functions.
+ANSWERS_MAX = 8 * 1024          # bytes: a PR description, an issue comment, the fixer's answers
+ISSUE_PR_TITLE_MAX = 120        # the model's part; the host adds the issue numbers
+REPRO_IDS_MAX = 8
+_REPRO_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,4}\Z")
+
+
+def valid_repro_ids(value: object) -> list[str]:
+    """The reproduction ids a request names, validated; ``ValueError`` says what is wrong."""
+    if value is None:
+        return []
+    if (not isinstance(value, list) or len(value) > REPRO_IDS_MAX
+            or any(not isinstance(v, str) or not _REPRO_ID.match(v) for v in value)
+            or len(set(value)) != len(value)):
+        raise ValueError(f"repro takes at most {REPRO_IDS_MAX} distinct unittest ids "
+                         "(module.Class.test_name)")
+    return list(value)
+
+
+def check_pr_title(title: object) -> None:
+    """``ValueError`` unless ``title`` is one non-blank line within ``ISSUE_PR_TITLE_MAX``."""
+    if (not isinstance(title, str) or not title.strip() or len(title) > ISSUE_PR_TITLE_MAX
+            or any(ord(ch) < 32 for ch in title)):
+        raise ValueError(f"the PR title must be one line of 1-{ISSUE_PR_TITLE_MAX} characters")
+
+
+def check_description(body: object) -> None:
+    """``ValueError`` unless ``body`` (a PR description, or the issue fixer's comment) is
+    non-empty text within ``ANSWERS_MAX`` bytes."""
+    if not isinstance(body, str) or not body.strip() or len(body.encode()) > ANSWERS_MAX:
+        raise ValueError(f"the description must be non-empty text of at most {ANSWERS_MAX} bytes")

@@ -274,7 +274,8 @@ merged into the appropriate default-branch context, not merely because a PR was 
 ### Reproduction proof
 
 The fixer names its reproduction test(s) with `open_pr --repro module.Class.test_name ...`
-(unittest ids). Before the write, the host runs only those tests in the sandbox against the
+(unittest ids, at most 8, each named once; the client refuses any other list before it sends
+anything). Before the write, the host runs only those tests in the sandbox against the
 original head with the fix's test files applied (they must fail) and against the fix (they must
 pass). The result is stored in the ledger (`repro_proofs`) and the reviewer is shown it as a host
 fact: `PROVEN`, `WEAK` (a named test passes on the original head, so it does not cover the fix),

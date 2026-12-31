@@ -22,9 +22,9 @@ import time
 from pathlib import Path
 
 from . import ci_fix, ci_tests
+# One home, shared with the sandbox client (#3939).
+from .wire import REPRO_IDS_MAX as IDS_MAX, valid_repro_ids as valid_ids  # noqa: F401
 
-IDS_MAX = 8
-ID_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,4}\Z")
 OUTPUT_SHOWN = 600
 
 NONE_NAMED = "none_named"
@@ -46,18 +46,6 @@ HUNKS_MAX = 12
 HUNKS_BUDGET_S = 240.0
 GUARDED, UNGUARDED, NOT_CHECKED = "guarded", "unguarded", "not checked"
 UNGUARDED_SHOWN = 20             # listed by line in the reviewer's section; the count covers all
-
-
-def valid_ids(value: object) -> list[str]:
-    """The reproduction ids a request names, validated; ``ValueError`` says what is wrong."""
-    if value is None:
-        return []
-    if (not isinstance(value, list) or len(value) > IDS_MAX
-            or any(not isinstance(v, str) or not ID_RE.match(v) for v in value)
-            or len(set(value)) != len(value)):
-        raise ValueError(f"repro takes at most {IDS_MAX} distinct unittest ids "
-                         "(module.Class.test_name)")
-    return list(value)
 
 
 def _split_patch(patch: str) -> list[tuple[str, str]]:

@@ -31,6 +31,10 @@ import re
 import socket
 import stat
 from . import envnames
+# wire.py is copied into the sandbox with this client.
+from diaktoros.wire import (ANSWERS_MARKER, ANSWERS_MARKERS, ANSWERS_MAX,  # noqa: F401
+                            ISSUE_PR_TITLE_MAX, REPRO_IDS_MAX, check_description, check_pr_title,
+                            finding_statuses, valid_repro_ids)
 
 DEFAULT_SOCKET = '/run/review-loop/broker/broker.sock'
 SOCKET = envnames.get('BROKER_SOCKET', DEFAULT_SOCKET)
@@ -61,16 +65,14 @@ MAX_MESSAGE = 240
 MAX_PATCH = 512 * 1024             # safe_push.MAX_PATCH
 MAX_PATCH_PATHS = 64               # safe_push.MAX_PATCH_PATHS
 MAX_DIFF_SOURCE = 16 * 1024 * 1024  # the largest file the client will read to diff
-# diaktoros.fixer_answers.ANSWERS_MAX, and the broker's request line limit the answers travel in.
-MAX_ANSWERS = 8 * 1024
+MAX_ANSWERS = ANSWERS_MAX
 MAX_NOTE = 8 * 1024                # diaktoros.fixer_notes.NOTE_MAX
 RULING_KINDS = ('unfinished', 'disagreement')   # diaktoros.ruling_terms.KINDS
 MUST_MAX = 10                      # diaktoros.ruling_terms.MUST_MAX
 MUST_ITEM_MAX = 400                # diaktoros.ruling_terms.ITEM_MAX
 FILED_ISSUE_BODY_MAX = 6 * 1024    # broker_filing.FILED_ISSUE_BODY_MAX
-ISSUE_TITLE_MAX = 120              # broker.issue_prs.ISSUE_PR_TITLE_MAX
-MAX_REQUEST = 16 * 1024
-from diaktoros.wire import ANSWERS_MARKER, ANSWERS_MARKERS, finding_statuses  # noqa: E402,F401 - copied into the sandbox with this client
+ISSUE_TITLE_MAX = ISSUE_PR_TITLE_MAX
+MAX_REQUEST = 16 * 1024            # broker_ipc.MAX_REQUEST: the line the answers travel in
 _SHA = re.compile(r'[0-9a-f]{40}\Z')
 _SEGMENT = re.compile(r'[A-Za-z0-9_.-]{1,128}\Z')
 _CONTROL_FILES = {'.gitmodules', '.gitattributes'}
@@ -376,7 +378,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument('--title', help='open_pr: the PR title; file_issue: the issue title '
                                         '(one line)')
     parser.add_argument('--repro', nargs='+', default=[],
-                        help='open_pr: the unittest ids of your reproduction test(s), e.g. '
+                        help=f'open_pr: the unittest ids (at most {REPRO_IDS_MAX}, each named '
+                             'once) of your reproduction test(s), e.g. '
                              'tests.test_x.Case.test_y; the host runs them on the original head '
                              '(they must fail) and on your fix (they must pass)')
     parser.add_argument('--label', action='append', default=[],
@@ -401,8 +404,9 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _open_pr(parser, args):
-    """``open_pr``'s checks, the manifest built and the description read before anything is sent;
-    returns the call to make (``--dry-run``: the summary instead)."""
+    """``open_pr``'s checks, the broker's own for the ids, title and description among them
+    (#3939), and the manifest built before anything is sent; returns the call to make
+    (``--dry-run``: the summary instead)."""
     if args.manifest_file or args.verdict or args.label or args.comment_file:
         parser.error('open_pr takes --files, --message/--message-file, --title and --body-file')
     if not args.title or not args.body_file:
@@ -411,11 +415,14 @@ def _open_pr(parser, args):
         parser.error('open_pr requires --files <path>... and exactly one of --message or '
                      '--message-file')
     try:
+        valid_repro_ids(args.repro)
+        check_pr_title(args.title)
+        description = Path(args.body_file).read_text()
+        check_description(description)
         message = (Path(args.message_file).read_text().rstrip('\n') if args.message_file
                    else args.message)
         manifest = build_manifest(args.files, message)
-        description = Path(args.body_file).read_text()
-    except (ManifestError, OSError, UnicodeError) as exc:
+    except (ValueError, OSError) as exc:     # ManifestError and UnicodeError are ValueErrors
         parser.error(f'open_pr refused before sending (your write is unspent): {exc}')
     if args.dry_run:
         summary = {'ok': True, 'dry_run': True, 'base_head': manifest['base_head'],
