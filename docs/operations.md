@@ -1081,8 +1081,9 @@ python3 docs/site/publish-stats.py stats.json      # writes docs/site/stats.json
 `--public` prints counts, dates and public PR numbers only, over the whole ledger unless
 `--since` says otherwise: never a title, body, turn output, token count, cost, login or local
 path. It reads the repository's closed issues and PRs once, as the reader, for which findings
-were closed as completed and how long merged PRs took. `publish-stats.py` refuses an unknown
-schema, a value of the wrong type or anything that looks like a credential, with nothing written.
+were closed as completed and how long merged PRs took. Triage and issue-fix runs count as turns,
+not as PRs. `publish-stats.py` refuses an unknown schema, a value of the wrong type or anything
+that looks like a credential, with nothing written.
 `--models` (on both commands) adds a per-reviewer-model comparison; without it on the publish
 step, a models section is dropped. Commit `docs/site/stats.json` to show the section; with no
 such file it stays hidden.
