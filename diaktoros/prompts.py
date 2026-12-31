@@ -68,7 +68,8 @@ def refusal_rule(final: str) -> str:
     for every fixer prompt; ``final`` is what this turn says and does about a final one."""
     import textwrap
     text = ("If a write is refused, read the reply. When it ends \"nothing was written, "
-            "resubmit\", or the client says it refused before sending, the write is unspent: "
+            "resubmit\" or \"your one write is unspent\", or the client says it refused before "
+            "sending, the write is unspent: "
             "correct what the reply names and send the request again in this turn. Every other "
             "refusal is final: do not retry it, " + final + " A reply saying the outcome is "
             "**uncertain** or **unknown** means the write may have been published: do not retry "
