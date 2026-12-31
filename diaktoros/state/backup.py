@@ -344,8 +344,8 @@ def _loop_files(lock: bool = True) -> list[tuple[pathlib.Path, bytes, str]]:
     files: list[tuple[pathlib.Path, bytes, str]] = []
     cfg = config.config_dir()
     with _loops_at_rest() if lock else contextlib.nullcontext():
-        for path in sorted(cfg.glob("*.json")) if cfg.is_dir() else []:
-            if path.is_file() and not path.is_symlink():
+        for path in backup_walk.named(cfg, ".json", BackupError):
+            if stat.S_ISREG(backup_walk.kind(path, BackupError) or 0):
                 data = path.read_bytes()
                 if install_marker.state(path.stem):
                     files.append((install_marker.path(path.stem), b"", "file"))
@@ -506,7 +506,8 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
         files += [(path, path, "file")
                   for path in restore_checks.unlisted_state(must_read, files, loops)]
         manifest = _manifest(loops, skipped, half_moved)
-    ledger = run_supervisor.production_ledger()
+    ledger = run_supervisor.production_ledger()     # examined before an archive exists
+    has_ledger = stat.S_ISREG(backup_walk.kind(ledger, BackupError, follow=True) or 0)
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, out = _open_new(out, chosen)
     try:
@@ -516,7 +517,7 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
                 tempfile.TemporaryDirectory() as scratch:
             if not chosen:
                 tar.addfile(tarfile.TarInfo(DEFAULT_MARK))   # provenance: first member, see prune
-            if ledger.is_file():
+            if has_ledger:
                 snap = pathlib.Path(scratch) / "ledger"
                 _snapshot_ledger(ledger, snap)
                 files.append((ledger, snap, "ledger"))

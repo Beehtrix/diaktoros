@@ -21,15 +21,29 @@ HOST_FILES = ("runtime", "pacing", "host_notice")
 HOST_DIRS = ("gate_failures", "host_notice_state")
 
 
-def kind(path: pathlib.Path, error) -> int | None:
-    """``path``'s own mode (a symlink's, not its target's); None when it is not there. Anything
-    else that keeps it from being examined raises ``error``."""
+def kind(path: pathlib.Path, error, follow: bool = False) -> int | None:
+    """``path``'s own mode (a symlink's, not its target's, unless ``follow``); None when it is
+    not there. Anything else that keeps it from being examined raises ``error``."""
     try:
-        return path.lstat().st_mode
+        return (path.stat() if follow else path.lstat()).st_mode
     except FileNotFoundError:
         return None
     except OSError as exc:
         raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
+
+
+def named(folder: pathlib.Path, suffix: str, error) -> list[pathlib.Path]:
+    """The entries of ``folder`` whose name ends with ``suffix``, sorted; none when ``folder`` is
+    not there or is no directory. A symlink to a directory is followed, as it always was.
+    ``Path.glob`` answers "nothing" for a directory that may not be listed: with the loop files'
+    directory that was a backup with no loops in it, which verified and pruned (#3538)."""
+    try:
+        with os.scandir(folder) as listing:
+            return sorted(folder / entry.name for entry in listing if entry.name.endswith(suffix))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as exc:
+        raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
 
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW

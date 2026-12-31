@@ -280,6 +280,93 @@ class Unreadable(tb.Base):
         self.assertEqual(backup._regular_files(self.state / "absent"), [])
 
 
+class MustHold(tb.Base):
+    """Review of #3931, F6: the loop files and the run ledger, which every backup must hold, were
+    still asked about with calls that answer "nothing there" on an error. A backup with no loops
+    in it verified, and a default one pruned the good archives."""
+
+    def refused(self, saying: str, broken, error=backup.BackupError):
+        """Two default backups, then one made while ``broken`` (a patch) is in force, which must
+        fail: nothing new is left, nothing pruned."""
+        kept = [backup.create(keep=0) for _ in range(2)]
+        folder = kept[0].parent
+        before = sorted(folder.iterdir())
+        with broken, self.assertRaises(error) as raised:
+            backup.create(keep=1)
+        self.assertIn(saying, str(raised.exception))
+        self.assertEqual(sorted(folder.iterdir()), before, "no new archive, and none pruned")
+
+    def test_a_loop_file_directory_that_cannot_be_listed_fails_the_backup(self):
+        cfg, real = config.config_dir(), os.scandir
+
+        def scandir(path="."):
+            if not isinstance(path, int) and Path(os.fspath(path)) == cfg:
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real(path)
+        self.refused(f"cannot read {cfg}: Permission denied",
+                     mock.patch.object(os, "scandir", side_effect=scandir))
+
+    @unittest.skipIf(os.geteuid() == 0, "root lists a directory whatever its mode")
+    def test_a_loop_file_directory_without_read_permission_fails_the_backup(self):
+        cfg = config.config_dir()
+        kept = [backup.create(keep=0) for _ in range(2)]
+        cfg.chmod(0o300)                            # may be entered and written, not listed
+        self.addCleanup(cfg.chmod, 0o700)
+        with self.assertRaises(backup.BackupError):
+            backup.create(keep=1)
+        self.assertTrue(all(path.exists() for path in kept))
+
+    def test_a_loop_file_that_cannot_be_examined_fails_the_backup(self):
+        target, real = config.config_dir() / "one.json", Path.lstat
+
+        def lstat(path):
+            if path == target:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path)
+        # Reading the loops comes first and raises the error as it is; the backup's own look at
+        # the file (``_loop_files``) is checked on its own below.
+        self.refused("Input/output error", error=OSError,
+                     broken=mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat))
+        with mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat), \
+             self.assertRaises(backup.BackupError) as raised:
+            backup._loop_files()
+        self.assertEqual(str(raised.exception), f"cannot read {target}: Input/output error")
+
+    def test_a_ledger_that_cannot_be_examined_fails_the_backup(self):
+        ledger, real = config.host_path("ledger"), Path.stat
+
+        def stat(path, **kwargs):
+            if path == ledger:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path, **kwargs)
+        self.refused(f"cannot read {ledger}: Input/output error",
+                     mock.patch.object(Path, "stat", autospec=True, side_effect=stat))
+
+    def test_symlinks_that_worked_still_work(self):
+        """A loop-file directory reached through a symlink, and a ledger that is one."""
+        cfg, ledger = config.config_dir(), config.host_path("ledger")
+        moved = self.root / "cfg-elsewhere"
+        cfg.rename(moved)
+        cfg.symlink_to(moved, target_is_directory=True)
+        real = self.root / "ledger-elsewhere.sqlite"
+        ledger.rename(real)
+        ledger.symlink_to(real)
+        out = self.root / "b.tar.gz"
+        backup.create(out)
+        manifest = backup.read_manifest(out)
+        self.assertEqual(manifest["loops"], ["one"])
+        archived = {entry["path"] for entry in manifest["files"]}
+        self.assertLessEqual({str(cfg / "one.json"), str(ledger)}, archived)
+        self.assertEqual(backup.verify(out)[1], [])
+
+    def test_a_host_with_no_loop_files_and_no_ledger_still_backs_up(self):
+        shutil.rmtree(config.config_dir())
+        config.host_path("ledger").unlink()
+        out = self.root / "b.tar.gz"
+        backup.create(out)
+        self.assertEqual(backup.read_manifest(out)["loops"], [])
+
+
 class HardLinks(tb.Base):
     """#3539."""
 
