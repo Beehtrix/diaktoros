@@ -546,8 +546,8 @@ to the fixer first, and once the budget is spent the review waits for you, as th
 `ci_fix_cap` rows in [configuration](configuration.md#write-policy-and-attribution) say. The review
 also waits for you when the head's CI-fix turn ended without a new head. While the fixer has a red
 head, the watchdog does not call the reviewer's silence a stall. The first review after any CI-fix
-commits is shown them, with the test files each changed, and blocks one that weakened, skipped or
-removed a test. `explain` shows `CI fixes N/CAP`. Normal fixer capacity, pacing, checks and push
+commits is shown them, with what each changed in the test files, and blocks one that weakened,
+skipped or removed a test. A ruling is shown the same. `explain` shows `CI fixes N/CAP`. Normal fixer capacity, pacing, checks and push
 safety still apply. See [observer](observer.md#events-and-meaning) for the `ci_failed` notice.
 
 #### Infrastructure failures on a PR

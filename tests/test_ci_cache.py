@@ -120,6 +120,22 @@ class CommitFiles(Base):
         self.assertEqual(first, second)
         self.assertIn("tests/test_x.py (modified, +1 -9)", second)
 
+    def test_a_commits_patches_survive_the_process_3955(self):
+        first, _ = self.read({"files": [{"filename": "tests/test_x.py", "status": "modified",
+                                         "additions": 1, "deletions": 0, "patch": "+skip()"}]})
+        ci_fix._TESTS_SEEN.clear()
+        self.assertIn("| +skip()", first)
+        self.assertEqual(self.read(None), (first, 0))
+
+    def test_an_entry_from_before_patches_were_kept_is_read_again_3955(self):
+        """It names the files and no patch: "GitHub gives none" would be untrue."""
+        ci_cache.save(self.loop, "commit-tests", "c" * 40,
+                      value={"tests": ["tests/test_x.py (modified, +1 -0)"]})
+        text, calls = self.read({"files": [{"filename": "tests/test_x.py", "status": "modified",
+                                            "additions": 1, "deletions": 0, "patch": "+skip()"}]})
+        self.assertEqual(calls, 1)
+        self.assertIn("| +skip()", text)
+
     def test_a_deeply_nested_commit_entry_is_a_miss(self):
         detail = {"files": [{"filename": "tests/test_x.py", "status": "modified",
                              "additions": 1, "deletions": 9}]}
