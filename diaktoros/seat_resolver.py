@@ -258,21 +258,40 @@ def profile_endpoint(name, block):
     return url if same and row.auth_type == "api_key" else ""
 
 
+def sent_model(model, provider):
+    """The id Hermes sends this provider (#3636): its agent repairs the configured one for the
+    provider it runs on (a vendor prefix, a retired alias, the case). The sandbox's Hermes cannot,
+    because the only provider it sees is the bridge, and the proxy forces the id it is given."""
+    try:
+        from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
+        if provider in _AGGREGATOR_PROVIDERS:       # AIAgent leaves these as typed
+            return model
+        return normalize_model_for_provider(model, provider) or model
+    except Exception:       # a Hermes that cannot say: as typed, which is what was always sent
+        return model
+
+
 def built_in_wire(name, block, endpoint):
-    """The API mode Hermes gives built-in API-key provider ``name``, by the function its turn is
-    resolved with: ``endpoint`` is the profile's own URL when Hermes uses it. "" for a provider that
-    signs in another way, and "by key" for one that picks per model with its key, which is not read
-    here (its hook may ask the provider). Raises when this Hermes cannot say."""
+    """What Hermes makes of built-in provider ``name``, by the functions its turn is resolved with,
+    as facts: ``wire``, its API mode, and ``configured``, the profile's own api_mode only when Hermes
+    honours it (it does not under an alias it doesn't register: ``kimi``). ``endpoint`` is the
+    profile's URL when Hermes uses it. The wire is "by key" for a provider that picks per model with
+    its key, which is not read here (its hook may ask the provider). ``{}`` for one that signs in
+    in a way doctor's table knows. Raises when this Hermes cannot say."""
     from hermes_cli import auth, runtime_provider as rp
     known = auth.resolve_provider(name)
+    if known == "minimax-oauth":            # under any of its aliases
+        return {"wire": oauth_providers[known]}
     row = auth.PROVIDER_REGISTRY.get(known)
     if row is None or row.auth_type != "api_key":
-        return ""
-    if rp._per_model_profile(known) is not None:
-        return "by key"
-    return rp._api_key_provider_api_mode(
-        known, dict(block), "", endpoint or str(row.inference_base_url or ""),
-        str(block.get("default") or block.get("model") or ""), opencode_by_model=True) or ""
+        return {}
+    model = str(block.get("default") or block.get("model") or "").strip()
+    if known.startswith("opencode-"):       # its model picks the wire, repaired as the turn's is
+        model = sent_model(model, known)
+    wire = "by key" if rp._per_model_profile(known) is not None else rp._api_key_provider_api_mode(
+        known, dict(block), "", endpoint or str(row.inference_base_url or ""), model,
+        opencode_by_model=True)
+    return {"wire": wire or "", "configured": rp._configured_api_mode(known, dict(block)) or ""}
 
 
 def _hermes_facts(requested, block):
@@ -326,9 +345,9 @@ def _hermes_facts(requested, block):
             facts["endpoint"] = str(block.get("base_url") or "")
             facts["endpoint_unknown"] = plain(exc)
         try:
-            facts["wire"] = "" if name == "custom" else built_in_wire(name, block, facts["endpoint"])
+            facts.update({} if name == "custom" else built_in_wire(name, block, facts["endpoint"]))
         except Exception:           # a Hermes that cannot say: doctor's own table decides
-            facts["wire"] = ""
+            pass
     return facts
 
 
@@ -518,23 +537,11 @@ for name in (routing_names(requested) if secrets is not None else ()):
     if name in secrets:
         os.environ[name] = secrets[name]
 
-def sent_model(provider):
-    """The id Hermes sends this provider (#3636): its agent repairs the configured one for the
-    provider it runs on (a vendor prefix, a retired alias, the case). The sandbox's Hermes cannot,
-    because the only provider it sees is the bridge, and the proxy forces the id it is given."""
-    try:
-        from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
-        if provider in _AGGREGATOR_PROVIDERS:       # AIAgent leaves these as typed
-            return model
-        return normalize_model_for_provider(model, provider) or model
-    except Exception:       # a Hermes that cannot say: as typed, which is what was always sent
-        return model
-
 def resolve():
     if requested == "claude-subscription-directsdk-experimental":
         os.environ["PATH"] = "/usr/local/bin:/usr/bin:/bin:" + os.path.join(os.environ["HOME"], ".local/bin")
     runtime = rp.resolve_runtime_provider()
-    sent = sent_model(str(runtime.get("provider") or ""))
+    sent = sent_model(model, str(runtime.get("provider") or ""))
     if sent != model and str(runtime.get("provider") or "").startswith("opencode-"):
         runtime = rp.resolve_runtime_provider(target_model=sent)      # its model picks the wire
     key = runtime.get("api_key")
@@ -582,7 +589,7 @@ if mode == "refresh" and stale and digest(key) == stale:
 base_url = str(runtime.get("base_url") or "")
 key = key if isinstance(key, str) else ""
 oauth = provider in oauth_providers or requested in oauth_providers
-scheme, headers, identity, wire_model = "bearer", {}, "", sent_model(provider)
+scheme, headers, identity, wire_model = "bearer", {}, "", sent_model(model, provider)
 if api_mode == "anthropic_messages":
     try:
         betas = messages_name("_common_betas_for_base_url")(base_url)

@@ -1742,20 +1742,33 @@ for name in sorted({*auth.PROVIDER_REGISTRY, *auth._PROVIDER_ALIASES, *auth._plu
     except Exception:
         continue
     row = auth.PROVIDER_REGISTRY.get(known)
+    if known == "minimax-oauth":            # a sign-in, which this process has not got
+        rows.append({"known": known, "model": {"provider": name, "default": "MiniMax-M2.7"},
+                     "mode": "anthropic_messages", "kimi_code": False})
     if row is None or row.auth_type != "api_key":
         continue
-    cases = [("claude-sonnet-4-6", "", dummy), ("some-model", "", dummy),
-             ("some-model", "https://proxy.test/v1", dummy)]
+    cases = [("claude-sonnet-4-6", "", "", dummy), ("some-model", "", "", dummy),
+             ("some-model", "https://proxy.test/v1", "", dummy),
+             ("some-model", "", "chat_completions", dummy), ("some-model", "", "anthropic_messages", dummy)]
+    if known.startswith("opencode"):        # a vendor prefix is repaired before the wire is picked
+        cases += [("anthropic/claude-opus-4.5", "", "", dummy), ("minimax/minimax-m2.7", "", "", dummy)]
     if known.startswith("kimi"):
-        cases += [("kimi-k2.6", url, "sk-kimi-" + dummy)
-                  for url in ("", "https://api.moonshot.ai/v1", "https://proxy.test/v1")]
-    for model, url, key in cases:
-        block = {"provider": name, "default": model, **({"base_url": url} if url else {})}
+        cases += [("kimi-k2.6", url, mode, "sk-kimi-" + dummy)
+                  for url in ("", "https://api.moonshot.ai/v1", "https://proxy.test/v1")
+                  for mode in ("", "chat_completions")]
+    for model, url, mode, key in cases:
+        block = {"provider": name, "default": model, **({"base_url": url} if url else {}),
+                 **({"api_mode": mode} if mode else {})}
         config.write_text(json.dumps({"model": block, "n": len(rows)}))
         for variable in row.api_key_env_vars:
             os.environ[variable] = key
         try:
-            mode = str(rp.resolve_runtime_provider().get("api_mode"))
+            runtime = rp.resolve_runtime_provider()
+            if known.startswith("opencode-"):       # as the turn's own resolution does
+                from hermes_cli.model_normalize import normalize_model_for_provider
+                sent = normalize_model_for_provider(model, known) or model
+                runtime = rp.resolve_runtime_provider(target_model=sent)
+            mode = str(runtime.get("api_mode"))
         except Exception as exc:
             mode = "error:" + type(exc).__name__
         for variable in row.api_key_env_vars:
@@ -2031,8 +2044,8 @@ class HermesAgreement(unittest.TestCase):
                              capture_output=True, timeout=300, check=True)
         cases, elsewhere = [], set()
         for row in json.loads(run.stdout.decode().strip().splitlines()[-1]):
-            other = (row["known"], bool(row["model"].get("base_url")))
-            # Every seat on the wire; of those that are not, one per provider with and without a URL.
+            other = (row["known"], bool(row["model"].get("base_url")), row["model"].get("api_mode"))
+            # Every seat on the wire; of those that are not, one per provider, URL or not, and api_mode.
             if row["mode"] == "anthropic_messages" or (row["mode"] == "chat_completions"
                                                        and other not in elsewhere):
                 if row["mode"] == "chat_completions":
