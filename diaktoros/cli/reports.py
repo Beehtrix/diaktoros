@@ -373,6 +373,7 @@ def add_history(sub) -> None:  # noqa: ANN001
 
 def add_trace(sub) -> None:  # noqa: ANN001
     """The ``trace`` subcommand's parser, registered by ``cli.register_cli`` (#676)."""
+    from .. import trace
     tracer = sub.add_parser("trace", help="Dry-run one webhook through its gate: why it would "
                                           "(or would not) start a run")
     tracer.add_argument("--loop", required=True,
@@ -381,7 +382,7 @@ def add_trace(sub) -> None:  # noqa: ANN001
     source.add_argument("--delivery", help="a recorded delivery to this loop's hooks: GitHub's "
                                            "numeric id or the X-GitHub-Delivery GUID")
     source.add_argument("--payload", help="a webhook payload JSON file instead")
-    tracer.add_argument("--event", choices=("pull_request", "pull_request_review", "issues"),
+    tracer.add_argument("--event", choices=tuple(trace.EVENT_ROLE),
                         help="with --payload: the event it was (default: read from the payload)")
     tracer.add_argument("--route", help="the route it was sent to (default: from the delivery's "
                                         "hook, or the event)")

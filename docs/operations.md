@@ -683,7 +683,8 @@ hermes dk trace --loop "<loop-id>" --payload "<payload-json-file>" --event pull_
 
 Trace runs the actual gate on a copied home without production writes or model launch; its
 flags are in [commands](commands.md#trace). It uses **current** facts, not a historical
-reconstruction. An `issues` delivery replays through the triage gate.
+reconstruction. Each event replays through the gate it reaches live: a `check_suite` the
+fixer's, an `issues` or `issue_comment` the triage gate.
 
 ## Pacing: usage windows and daily caps
 

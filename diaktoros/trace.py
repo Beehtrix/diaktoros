@@ -28,12 +28,16 @@ import textwrap
 from .state.ledger import LOCK_WAIT_S, read_only
 from . import config, gh, route_intent, routes, util
 from . import envnames
+from .gate import decisions as gate_decisions
 from .util import logged
 
 PLUGIN = pathlib.Path(__file__).resolve().parents[1]
-# The events a loop's repo hooks deliver, and the seat route each one feeds (``issues`` only
-# when the loop has a triage route: see ``role_for``).
-EVENT_ROLE = {"pull_request": "reviewer", "pull_request_review": "fixer", "issues": "triage"}
+# The events a loop's repo hooks can deliver (``config.hook_events``), and the seat route each one
+# feeds (triage's only when the loop has a triage route: see ``role_for``). An optional event the
+# loop has off is still traced: its gate says so. ``app_ingress.gate_for`` picks the same gates.
+EVENT_ROLE = {**{event: role for role, event in config.HOOK_EVENT.items()},
+              config.CI_EVENT: "fixer", config.COMMENT_EVENT: "triage",
+              **dict.fromkeys(config.PROTECTION_EVENTS, "reviewer")}
 # Not copied: the crate cache and isolated run trees are large and no gate reads them; the ledger
 # is copied by sqlite's backup API rather than byte for byte.
 _SKIP_NAMES = shutil.ignore_patterns("deps", "isolated-runs", "*.sqlite", "*.sqlite-wal",
@@ -177,11 +181,7 @@ def _script_for(loop: dict, role: str) -> pathlib.Path:
 
 def infer_event(payload: dict) -> str:
     """The event a bare payload file was, from its own shape (``--payload`` without ``--event``)."""
-    if isinstance(payload.get("issue"), dict) and not isinstance(payload.get("pull_request"), dict):
-        return "issues"
-    if isinstance(payload.get("review"), dict):
-        return "pull_request_review"
-    return "pull_request"
+    return gate_decisions.event_of(payload)
 
 
 def role_for(loop: dict, event: str, route: str | None = None) -> str:
@@ -197,7 +197,7 @@ def role_for(loop: dict, event: str, route: str | None = None) -> str:
                 return role
         raise TraceError(f"route {route!r} is not one of loop {loop['id']}'s routes")
     if event not in EVENT_ROLE:
-        raise TraceError(f"event {event!r} is not one the loop's repo hooks deliver "
+        raise TraceError(f"event {event!r} is not one the loop's repo hooks can deliver "
                          f"({', '.join(EVENT_ROLE)})")
     role = EVENT_ROLE[event]
     if role == "triage" and "triage" not in route_intent.routes_of(loop):
@@ -259,17 +259,38 @@ def fetch_delivery(loop: dict, delivery: str, login: str | None) -> tuple[dict, 
                      f"{app_deliveries.SEARCHED} per hook were searched)")
 
 
+def _who(value) -> str:
+    return (value.get("login") if isinstance(value, dict) else None) or "?"
+
+
+def _facts_without_a_subject(event: str, payload: dict) -> list[str]:
+    """``facts`` of an event about no one PR or issue: a finished CI run names its commit and the
+    PRs at it, a protection change its rule or ruleset."""
+    key = "rule" if event == "branch_protection_rule" else event
+    about = payload.get(key) if isinstance(payload.get(key), dict) else {}
+    parts = [f"{event}/{payload.get('action') or '?'}", f"sender {_who(payload.get('sender'))}"]
+    if event != config.CI_EVENT:
+        return [" · ".join([*parts, f"{key.split('_')[-1]} {about.get('name') or '?'}"])]
+    numbers = [f"#{pr.get('number')}" for pr in about.get("pull_requests") or []
+               if isinstance(pr, dict) and pr.get("number")]
+    return [" · ".join([*parts, f"head {str(about.get('head_sha') or '?')[:7]}",
+                        f"conclusion {about.get('conclusion') or '?'}",
+                        f"PRs {', '.join(numbers) or 'none named'}"])]
+
+
 def facts(event: str, payload: dict) -> list[str]:
     """The delivery as the gate will judge it, in one or two lines."""
     pr = payload.get("pull_request") if isinstance(payload.get("pull_request"), dict) else {}
-
-    def who(value) -> str:
-        return (value.get("login") if isinstance(value, dict) else None) or "?"
-
-    if event == "issues":
+    who = _who
+    if event == config.CI_EVENT or event in config.PROTECTION_EVENTS:
+        return _facts_without_a_subject(event, payload)
+    if event in ("issues", config.COMMENT_EVENT):
         issue = payload.get("issue") if isinstance(payload.get("issue"), dict) else {}
-        parts = [f"{event}/{payload.get('action') or '?'}", f"issue #{issue.get('number') or '?'}",
+        kind = "PR" if issue.get("pull_request") else "issue"      # a PR's comments come here too
+        parts = [f"{event}/{payload.get('action') or '?'}", f"{kind} #{issue.get('number') or '?'}",
                  f"sender {who(payload.get('sender'))}", f"author {who(issue.get('user'))}"]
+        if isinstance(payload.get("comment"), dict):
+            parts.append(f"comment by {who(payload['comment'].get('user'))}")
         if isinstance(payload.get("label"), dict):
             parts.append(f"label {payload['label'].get('name') or '?'}")
         names = [str(lb.get("name")) for lb in issue.get("labels") or []
