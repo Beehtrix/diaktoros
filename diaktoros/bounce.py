@@ -216,8 +216,10 @@ def reason(loop: dict, number: int, db=None, rounds: int = 0) -> str:
     cannot be read. ``db`` is the run ledger the fixer's
     statuses are kept in (``finding_status``; None: the host's); ``rounds``, the verdicts spent:
     the no-test rule is the first round's only."""
-    from . import findings, state as state_mod
-    still = set(findings.open_ids(state_mod.state_for(loop).findings_get(number)))
+    from . import accepted_findings, findings, state as state_mod
+    # One an ACCEPT covered sends nothing back either (#3975).
+    still = set(findings.open_ids(accepted_findings.settle(
+        loop, number, state_mod.state_for(loop).findings_get(number), db)))
     # Only a finding still open counts: a status that outlived a newer review (its answers' record
     # failed, say) sends nothing back for a finding that review closed (#2808 review).
     try:
@@ -241,8 +243,8 @@ def reason(loop: dict, number: int, db=None, rounds: int = 0) -> str:
 def section(st, repo: str, number: int, why: str, db=None) -> str:
     """The bounce turn's facts, last in its prompt: why the head came back, then each finding
     open at it (the reviewer's words, quoted as data) with the fixer's last status of it."""
-    from . import findings
-    entry = st.findings_get(number)
+    from . import accepted_findings, findings
+    entry = accepted_findings.settle(st.loop, number, st.findings_get(number), db)
     statuses = finding_status.read(ci_fix.db_path() if db is None else db, repo, number)[1]
     found = entry.get("findings") if isinstance(entry.get("findings"), dict) else {}
 

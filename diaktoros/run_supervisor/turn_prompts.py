@@ -89,12 +89,14 @@ def _ruled_on_sections(loop: dict, row, marker, shadow, reviews) -> str:
     """What a ruling is about besides the PR record: the findings the reviewer could not check
     (#3398), those still open after several fixes (#3399), and a shadow escalation's own review
     (#1004)."""
-    from .. import findings, gate, repeat_findings, state as state_mod, unchecked
+    from .. import accepted_findings, findings, gate, repeat_findings, state as state_mod, unchecked
     text = unchecked.UNREAD
     try:
         latest = gate.latest_effective_review_at_head(reviews or [], loop, row['head'])
         at = str((latest or {}).get('commit_id') or row['head'])       # the verdict's own head
-        entry = findings.including(state_mod.state_for(loop).findings_get(row['pr']), latest, at)
+        entry = state_mod.state_for(loop).findings_get(row['pr'])
+        entry = accepted_findings.settle(loop, row['pr'], entry, review=latest)      # #3956
+        entry = findings.including(entry, latest, at)
         text = unchecked.section(entry)
         text += repeat_findings.section(loop, entry, at)
     except Exception:   # noqa: S110 -- a ruling is never held for the lists: the verdicts are below
@@ -332,18 +334,23 @@ def ruled_scope_section(loop: dict, row, reviews) -> str:
 
 def reviewer_sections(loop: dict, row) -> str:
     """What only a reviewer's prompt carries after the CI: the reproduction proof, a maintainer's
-    reconsider, and the findings answered since the reviewer last stated them (#703)."""
+    reconsider, what a ruling accepted (#3956), and the findings answered since the reviewer last
+    stated them (#703)."""
     return (reproduction_section(loop, row) + reconsider_section(loop, row)
             + answered_findings_section(loop, row))
 
 
 def answered_findings_section(loop: dict, row) -> str:
-    """The open findings that were answered since the reviewer last stated them, each answer
-    quoted as data (#703); '' when there are none, or no findings recorded for this PR."""
-    from .. import finding_answers, state as state_mod
+    """The findings a ruling accepted (#3956), then the open ones that were answered since the
+    reviewer last stated them, each answer quoted as data (#703); '' when there are none, or no
+    findings recorded for this PR."""
+    from .. import accepted_findings, finding_answers, state as state_mod
     try:
         entry = state_mod.state_for(loop).findings_get(row['pr'])
-        return finding_answers.section(loop, row['pr'], entry) if entry else ''
+        if not entry:
+            return ''
+        entry = accepted_findings.settle(loop, row['pr'], entry)
+        return accepted_findings.section(entry) + finding_answers.section(loop, row['pr'], entry)
     except Exception:
         return ''     # a review is never held for the prompt's extra; the broker still checks
 

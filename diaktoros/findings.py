@@ -25,6 +25,9 @@ STATES = ("fixed", "open", "withdrawn", "deferred")
 # #2793: ``deferred`` closes a still-valid finding outside a ruled round's scope, as a follow-up
 # issue filed from the PR; the broker accepts it only there (``ruled_scope.deferred_refusal``).
 CLOSED = ("fixed", "withdrawn", "deferred")
+# #3956: a ruling accepted the PR with this finding open. The host's to set, never a review's word,
+# and not ``CLOSED``: the statistics count it by the ruling (``accepted_findings``).
+ACCEPTED = "accepted"
 _WORDS = "|".join(STATES)
 MISSED = "missed earlier"
 # What kind of defect a blocking finding is (#220): the reviewer tags it after the id,
@@ -152,10 +155,24 @@ def cites(rest: str, name: str) -> bool:
     return re.search(_PATH_START + re.escape(name) + r"(?![\w-]|\.\w)", rest) is not None
 
 
+def _kept_open(loop: dict, number: int, entry: dict, kept: dict[str, str]) -> str:
+    """Why the findings a review keeps ``open`` (``{id: the text after it}``) are refused, or '': one
+    a ruling accepted must say what is new (#3956), and one answered since must deal with the
+    answer (#703)."""
+    from . import accepted_findings, finding_answers
+    reason = accepted_findings.refusal(entry, kept)
+    kept = {fid: rest for fid, rest in kept.items()
+            if entry["findings"][fid].get("state") != ACCEPTED}
+    return reason or (finding_answers.refusal(loop, number, entry, kept) if kept else "")
+
+
 def check(loop: dict, entry: dict, number: int, head: str, body: str, verdict: str = "",
           db=None) -> str:
     """The reason this review must be refused, or ''. Reads only; writes nothing. ``db``: the
-    run ledger a ``deferred`` state is checked against (the production one when None)."""
+    run ledger a ``deferred`` state is checked against, and that says what a ruling accepted
+    (``accepted_findings``, #3956; the production one when None)."""
+    from . import accepted_findings
+    entry = accepted_findings.settle(loop, number, entry, db)
     known = entry.get("findings") if isinstance(entry.get("findings"), dict) else {}
     lines = parse(body, known)
     # #2199: a first-round body that gave states or repeated an id cost shadow turns their steps.
@@ -189,6 +206,7 @@ def check(loop: dict, entry: dict, number: int, head: str, body: str, verdict: s
             new.append((fid, rest))
     if verdict == "APPROVE":
         still = [f for f in open_ids(entry) if stated.get(f) not in CLOSED]
+        still += [f for f, kind in stated.items() if kind == "open"]    # one it raises again (#3956)
         still += [fid for fid, _ in new]
         if still:
             return (f"cannot APPROVE with open finding(s) {', '.join(sorted(set(still)))}: mark each "
@@ -205,13 +223,10 @@ def check(loop: dict, entry: dict, number: int, head: str, body: str, verdict: s
             return (f"open finding(s) {', '.join(omitted)} left out: mark each one "
                     f"{', '.join(STATES)} (e.g. '{omitted[0]}: fixed'); nothing was written, "
                     "resubmit")
-        # #703: a finding kept open after it was answered must deal with the answer.
-        kept = {fid: rest for fid, kind, rest in lines if kind == "open" and fid in known}
-        if kept:
-            from . import finding_answers
-            reason = finding_answers.refusal(loop, number, entry, kept)
-            if reason:
-                return reason
+        reason = _kept_open(loop, number, entry, {fid: rest for fid, kind, rest in lines
+                                                  if kind == "open" and fid in known})
+        if reason:
+            return reason
         needs = [(fid, rest) for fid, rest in new if MISSED not in rest.lower()]
         if needs:
             changed = changed_files(loop, number, entry["last_head"], head)
@@ -396,7 +411,7 @@ def apply(entry: dict, head: str, body: str, at: float | None = None, review=Non
                 entry["findings"][fid]["review"] = review
         elif fid in entry["findings"]:
             item = entry["findings"][fid]
-            if kind == "open" and item.get("state") in CLOSED:      # raised again: a new count
+            if kind == "open" and item.get("state") in (*CLOSED, ACCEPTED):   # again: a new count
                 item.update(rounds=[{"head": head, "text": state_reason(text)}], asked=[])
             elif kind == "open":
                 item["rounds"] = _rounds(item, head, state_reason(text))
@@ -437,17 +452,20 @@ def including(entry: dict, review: dict | None, head: str) -> dict:
 
 
 def record(loop: dict, number: int, head: str, body: str, review=None) -> None:
-    from . import state as state_mod
+    """Record a review that landed, on the record ``check`` judged it on: with the findings a
+    ruling accepted before it ``accepted`` (``accepted_findings``, #3956)."""
+    from . import accepted_findings, state as state_mod
     st = state_mod.state_for(loop)
     with st.locked():
-        st.findings_put(number, apply(st.findings_get(number), head, body, review=review))
+        entry = accepted_findings.settle(loop, number, st.findings_get(number))
+        st.findings_put(number, apply(entry, head, body, review=review))
 
 
 def record_once(loop: dict, number: int, head: str, body: str, review: int) -> bool:
     """``record``, unless the review ``review`` was recorded this way before (#1927): a watchdog
     sweep that settles a review the turn could not confirm may be interrupted and repeat this.
     Whether it recorded."""
-    from . import state as state_mod
+    from . import accepted_findings, state as state_mod
     st = state_mod.state_for(loop)
     with st.locked():
         entry = st.findings_get(number)
@@ -455,6 +473,7 @@ def record_once(loop: dict, number: int, head: str, body: str, review: int) -> b
             else []
         if review in done:
             return False
+        entry = accepted_findings.settle(loop, number, entry)
         entry = apply(entry, head, body, review=review)
         entry["settled_reviews"] = (done + [review])[-20:]
         st.findings_put(number, entry)

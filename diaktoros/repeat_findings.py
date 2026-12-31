@@ -14,7 +14,7 @@ it was stated open at, so a second review of one head adds none. It starts again
 """
 from __future__ import annotations
 
-from . import config, findings
+from . import accepted_findings, config, findings
 from .config import lists
 from .util import log
 
@@ -53,7 +53,8 @@ def mark(st, number: int, head: str, found: dict[str, int], review: dict | None 
     to come, or never land, and a count from a round nobody recorded would not start again."""
     try:
         with st.locked():
-            entry = findings.including(st.findings_get(number), review, head)
+            entry = accepted_findings.settle(st.loop, number, st.findings_get(number), review=review)
+            entry = findings.including(entry, review, head)
             for fid in found:
                 item = (entry.get("findings") or {}).get(fid)
                 if isinstance(item, dict) and head not in (item.get("asked") or []):

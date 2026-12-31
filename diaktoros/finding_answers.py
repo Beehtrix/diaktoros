@@ -25,10 +25,11 @@ from __future__ import annotations
 import math
 import re
 
-from . import findings, util
+from . import accepted_findings, findings, util
 
 QUOTE_CHARS = 400            # one answer, as quoted to the reviewer or in a refusal
 PER_FINDING = 3              # the newest answers shown for one finding
+FINDING_CHARS = 600          # and the finding's own text above them
 SECTION_CHARS = 8000
 _TAG_AT_START = re.compile(r"^\s*\[[A-Za-z-]+\][\s:]*")
 MIN_CONTAINED = 15           # a reason this short inside the last text is not a copy of it
@@ -204,7 +205,10 @@ def section(loop: dict, number: int, entry: dict) -> str:
     parts = []
     for fid in sorted(found, key=findings.order):
         shown = found[fid][-PER_FINDING:]
-        parts.append(f"### {fid}\n" + "\n".join("> " + quote(a) for a in shown))
+        # Its own text too (#3956): a dismissed review is not in the PR record.
+        said = accepted_findings.finding_text(entry["findings"][fid], FINDING_CHARS)
+        parts.append(f"### {fid}\nYour finding: \"{said}\"\n"
+                     + "\n".join("> " + quote(a) for a in shown))
     text = "\n\n".join(parts)
     text = text if len(text) <= SECTION_CHARS else text[:SECTION_CHARS] + " […truncated]"
     return ("\n\n## Findings answered since you last stated them (read by the host from GitHub; "
