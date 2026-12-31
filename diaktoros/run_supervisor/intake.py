@@ -315,7 +315,7 @@ class RunIntake:
                 self._connect() as con:
             admitted, policy_off = retry_terms.policy(first, st)
             con.execute('BEGIN IMMEDIATE')
-            refused = retry_terms.refusal(con, run_id, policy_off, budget)
+            refused = retry_terms.refusal(con, self.db, run_id, policy_off, budget)
             # Only once every check passed (#2634 review F2): a refused retry keeps no snapshot.
             shadow = None if refused else retry_terms.owed_shadow(self, con, loop, first)
             if refused or isinstance(shadow, str):

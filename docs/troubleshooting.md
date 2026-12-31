@@ -44,7 +44,7 @@ hermes dk trace --loop "<loop-id>" --delivery "<delivery-id>" --admin-token "<ho
 | --- | --- | --- |
 | Doctor | Is the install wired correctly? | Credential-file checks do not prove token scopes |
 | Explain | Why is this PR not moving now? | Full detail for PRs only; depends on readable live state |
-| Trace | What would this delivery do now? | Copied-home gate dry run; not original-time reconstruction; `issues` replays the triage gate |
+| Trace | What would this delivery do now? | Copied-home gate dry run; not original-time reconstruction; each event replays [its own gate](commands.md#trace) |
 
 A local payload is an alternative to a delivery ID ([trace's flags](commands.md#trace)):
 

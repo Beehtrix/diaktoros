@@ -1,7 +1,9 @@
 """Hold one PR: a maintainer's label or comment pauses the loop on it (#477).
 
 ``diaktoros:hold`` applied by a maintainer, or a maintainer's ``/loop hold`` comment, holds the
-PR; ``/loop release`` lifts either kind, removing the label only a label hold. The latest valid event wins. Only
+PR; ``/loop release`` lifts either kind, removing the label only a label hold.
+The latest valid event wins, except that a label applied during a ``/loop hold`` does not
+replace it: only ``/loop release`` ends that hold (#3527). Only
 ``config.maintainers`` count (``maintainers``, the operator and ``operator_agents``, #757; the
 maintainers stand on their own, with or without ``triage.fix_label``): anyone else's label or
 comment is ignored and logged. A loop with neither has nobody who can hold, so the hold can
@@ -56,7 +58,8 @@ def decide(loop: dict, number: int, events: list, comments: list) -> dict | None
             held = None
         elif kind == "unlabel":
             held = None if held and held["how"] == "label" else held
-        else:
+        elif kind == "hold" or not (held and held["how"] == "comment"):
+            # A label never replaces a comment hold: removing it would then lift that hold.
             held = {"by": who, "at": str(at or ""),
                     "how": "label" if kind == "label" else "comment"}
     return held

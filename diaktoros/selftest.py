@@ -1180,6 +1180,7 @@ def _ledger_attention(report: Report, step: str, loop: dict, db: Path, rows: lis
     uncapped ``attention`` list, so an uncertain run past ``status``'s cap is still counted;
     failed runs on PRs or issues the watchdog's last listings show closed are history (``split_history``,
     as ``status``/``explain`` print them), and ``listed`` is how many rows ``status`` shows."""
+    from . import operator_commands
     from .run_supervisor import views
     rows, history, unknown = views.split_history(rows, loop)
     if not rows:
@@ -1195,7 +1196,7 @@ def _ledger_attention(report: Report, step: str, loop: dict, db: Path, rows: lis
         text += (f"; `status` lists {listed} of {len(rows)}, the newest "
                  "(every uncertain one included)")
     report.add(step, "ledger:attention", WARN, text,
-               f"inspect `python -m diaktoros.run_supervisor status {db}`; an uncertain seat "
+               f"inspect `{operator_commands.command('status', db)}`; an uncertain seat "
                "blocks new turns until reconciled")
 
 

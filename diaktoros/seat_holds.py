@@ -10,22 +10,12 @@ each, wherever a waiting turn is shown.
 """
 from __future__ import annotations
 
-import shlex
 import sqlite3
 import time
 
-from . import config, run_supervisor
+from . import config, operator_commands, run_supervisor
 
 OCCUPYING = ('claimed', 'launching', 'running', 'uncertain')
-SETTLE = ('python -m diaktoros.run_supervisor reconcile {db} {run} --reason REASON '
-          '--acknowledge-no-live-worker')
-
-
-def settle_command(db, run: str) -> str:
-    """``SETTLE`` for ``run`` in ledger ``db``, each quoted for a shell: printed for the operator
-    to paste, so a path with a space or a shell character must survive as one argument (#1053
-    review round 4, F5)."""
-    return SETTLE.format(db=shlex.quote(str(db)), run=shlex.quote(str(run)))
 
 
 def occupants(db, repo: str, seat: str) -> list[dict] | None:
@@ -48,7 +38,7 @@ def occupants(db, repo: str, seat: str) -> list[dict] | None:
 
 def full_seat(loop: dict, db, seat: str, now: float | None = None) -> str | None:
     """Why ``seat`` starts no turn in this loop's repo, when uncertain runs are among those that
-    fill it: each named with its age and the command that settles it. None otherwise, and when
+    fill it: each named with its age, then the command that settles each. None otherwise, and when
     the ledger can't be read (the caller says nothing it does not know)."""
     if seat == run_supervisor.SHADOW:
         return None                  # a shadow never queues behind the PR's turns (#218)
@@ -63,8 +53,9 @@ def full_seat(loop: dict, db, seat: str, now: float | None = None) -> str | None
     k = len(uncertain)
     return (f"the {seat} seat is full ({len(rows)} of {cap} slot{'s' if cap != 1 else ''} in "
             f"use); {k} {'is' if k == 1 else 'are'} held by uncertain {_turns(k)}, freed only "
-            f"when settled: {held}. Check each turn's writes on its PR, then settle it: "
-            + settle_command(db, 'RUN_ID'))
+            f"when settled: {held}. Check each turn's writes on its PR"
+            f"{operator_commands.native_step()}, then settle it: "
+            + ' · '.join(f"`{operator_commands.reconcile(db, r['id'])}`" for r in uncertain))
 
 
 def holds_note(loop: dict, seat: str, error: str | None = None) -> str:

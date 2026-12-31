@@ -282,7 +282,12 @@ async function harness({ cachedAge = null, queryClient: realQueryClient = null, 
     render, text, buttons, flatten, respond: value => { response = value; readError = null },
     readFails: (path, error = new Error('private transport fixture')) => { readErrorPath = path; readError = error },
     tree: () => currentTree, timerCount: () => timers.size,
-    detail: () => registrations.find(r => r.id === 'open').data.detail(),
+    // Both palette rows that carry a live line must say the same thing.
+    detail: () => {
+      const [open, refresh] = ['open', 'refresh'].map(id => registrations.find(r => r.id === id).data.detail())
+      assert.equal(open, refresh)
+      return open
+    },
     cacheRead: (data = queries.now.data, row = cacheRows[0]) => {
       if (!row) { row = { queryKey: ['diaktoros', 'now', 'fixture-loop'], state: {} }; cacheRows.push(row); emit({ type: 'added', query: row }) }
       row.state = { data, dataUpdatedAt: time, status: 'success' }
@@ -291,6 +296,12 @@ async function harness({ cachedAge = null, queryClient: realQueryClient = null, 
     },
     overviewRead: (data = queries.overview.data, row = cacheRows.find(r => r.queryKey[1] === 'overview')) => {
       if (!row) { row = { queryKey: ['diaktoros', 'overview'], state: {} }; cacheRows.push(row); emit({ type: 'added', query: row }) }
+      row.state = { data, dataUpdatedAt: time, status: 'success' }
+      emit({ type: 'updated', action: { type: 'success' }, query: row })
+      return row
+    },
+    loopsRead: (data = queries.loops.data, row = cacheRows.find(r => r.queryKey[1] === 'loops')) => {
+      if (!row) { row = { queryKey: ['diaktoros', 'loops'], state: {} }; cacheRows.push(row); emit({ type: 'added', query: row }) }
       row.state = { data, dataUpdatedAt: time, status: 'success' }
       emit({ type: 'updated', action: { type: 'success' }, query: row })
       return row
@@ -1417,6 +1428,7 @@ test('palette only: forward-clock expiry stays stale after rollback', async () =
 
 test('shared freshness: palette and chip agree on the overview read; queued old timer cannot expire newer read', async () => {
   const h = await harness()
+  h.loopsRead()
   h.overviewRead()
   h.render('status')
   const oldCallbacks = h.pendingTimers()
@@ -1598,6 +1610,7 @@ test('loop discovery gates requests; failure and successful no-loops are distinc
     assert.doesNotMatch(h.text(tree), /No loops configured|idle/)
     h.buttons(tree).find(n => h.text([n]) === 'Retry').props.onClick()
     h.queries.loops = h.good({ loops: [] })
+    h.queries.overview = h.good(overview())
     assert.match(h.text(h.render(id)), /verified-empty/)
     assert.equal(h.options.now.enabled, false)
   }
@@ -1737,6 +1750,7 @@ for (const id of ['page', 'status']) {
   test(`${id}: verified-empty loop discovery expires with setup claim`, async () => {
     const h = await harness()
     h.queries.loops = h.good({ loops: [] })
+    h.queries.overview = h.good(overview())
     h.render(id)
     h.advance(120000)
     assert.match(h.text(h.tree()), /stale/)
@@ -1868,6 +1882,7 @@ test('invalid response category is bounded and does not reveal error message', a
 test('already stale empty loop cache never offers setup instruction', async () => {
   const h = await harness()
   h.queries.loops = h.good({ loops: [] })
+  h.queries.overview = h.good(overview())
   h.queries.loops.dataUpdatedAt -= 180000
   assert.match(h.text(h.render('page')), /stale/)
   assert.doesNotMatch(h.text(h.tree()), /No loops configured|hermes dk setup/)
@@ -2263,6 +2278,194 @@ test('page: an unread overview never claims nothing is waiting', async () => {
   const text = h.text(h.render('page'))
   assert.match(text, /Across all loops: no verified data available/)
   assert.doesNotMatch(text, /No run in any loop is waiting on you/)
+})
+
+// #3574: one rule for when the palette, the chip and the page may call a read empty. Each case
+// gives the same loop list and overview read to all three.
+const ALL_CLEAR = /No run in any loop is waiting on you/
+const quiet = () => overview(overviewLoop('widgets'), overviewLoop('gadgets'))
+const failed = row => { row.state.status = 'error'; return row }
+async function emptyClaims({ loops = TWO_LOOPS, read = quiet(), loopsFail = false, overviewFail = false } = {}) {
+  const h = await harness()
+  h.queries.loops = loopsFail ? h.fail(loops) : h.good(loops)
+  h.queries.overview = overviewFail ? h.fail(read) : h.good(read)
+  const loopsRow = h.loopsRead(loops)
+  const overviewRow = h.overviewRead(read)
+  if (loopsFail) failed(loopsRow)
+  if (overviewFail) failed(overviewRow)
+  return { palette: h.detail(), chip: h.text(h.render('status')), page: h.text(h.render('page')) }
+}
+
+test('empty claims: a complete current zero is the only all-clear, in palette, chip and page', async () => {
+  const said = await emptyClaims()
+  assert.match(said.palette, /^verified-empty · 0 need you · Last good read/)
+  assert.match(said.chip, /^loops: verified-empty · widgets idle · gadgets idle/)
+  assert.match(said.page, ALL_CLEAR)
+})
+
+const PARTIAL = [
+  ['an unavailable ledger', { read: overview(overviewLoop('widgets'), overviewLoop('gadgets', { available: false })) }, 'gadgets (no ledger)'],
+  ['a failed loop read', { read: overview(overviewLoop('widgets'), overviewLoop('gadgets', { error: true })) }, 'gadgets (read failed)'],
+  ['a configured loop the read did not name', { read: overview(overviewLoop('widgets')) }, 'gadgets (not read)'],
+  ['a read that names no loop', { read: overview() }, 'widgets (not read), gadgets (not read)'],
+  ['an unreadable config the read did not name',
+    { loops: { loops: [TWO_LOOPS.loops[0], UNREADABLE] }, read: overview(overviewLoop('widgets')) }, 'typo (config unreadable)']
+]
+for (const [name, given, named] of PARTIAL) {
+  test(`empty claims: ${name} is unknown, never empty`, async () => {
+    const said = await emptyClaims(given)
+    assert.ok(said.palette.startsWith('status unknown · Could not read: ' + named + ' · Last good read'), said.palette)
+    assert.match(said.chip, /^loops: verified · /)
+    assert.ok(said.page.includes('Could not read: ' + named), said.page)
+    assert.doesNotMatch(said.page, ALL_CLEAR)
+  })
+}
+
+for (const stale of ['overviewFail', 'loopsFail']) {
+  test(`empty claims: a last-good zero is not an all-clear (${stale})`, async () => {
+    const said = await emptyClaims({ [stale]: true })
+    assert.match(said.palette, /^stale · 0 need you · Last good read/)
+    assert.match(said.chip, /^loops: stale/)
+    assert.match(said.page, /Whether a run is waiting on you is unknown until these reads are current/)
+    assert.doesNotMatch(said.page, ALL_CLEAR)
+  })
+}
+
+test('empty claims: known positives stay, with what was not read or is not current', async () => {
+  const waiting = overviewLoop('widgets', { counts: { uncertain: 2 } })
+  const partial = await emptyClaims({ read: overview(waiting) })
+  assert.match(partial.palette, /^verified · 2 need you · Could not read: gadgets \(not read\)/)
+  assert.match(partial.page, /widgets 2 need you.*Could not read: gadgets \(not read\)/)
+  const stale = await emptyClaims({ read: overview(waiting, overviewLoop('gadgets')), overviewFail: true })
+  assert.match(stale.palette, /^stale · 2 need you · Last good read/)
+  assert.match(stale.page, /widgets 2 need you/)
+  const whole = await emptyClaims({ read: overview(waiting, overviewLoop('gadgets')) })
+  assert.match(whole.palette, /^verified · 2 need you · Last good read/)
+})
+
+test('empty claims: running work with nothing waiting is an all-clear but not empty', async () => {
+  const said = await emptyClaims({ read: overview(overviewLoop('widgets', { counts: { running: 1 } }), overviewLoop('gadgets')) })
+  assert.match(said.palette, /^verified · 0 need you · Last good read/)
+  assert.match(said.chip, /^loops: verified · widgets 1 running/)
+  assert.match(said.page, ALL_CLEAR)
+})
+
+// The loop list and the overview are separate reads: a loop added between them is in the overview
+// alone. An empty or short loop list must not hide it (PR #3927, F1).
+const NONE = { loops: [] }
+test('empty claims: a waiting loop only the overview names is shown, never "no loops configured"', async () => {
+  const added = overviewLoop('new', { counts: { uncertain: 2 } })
+  const said = await emptyClaims({ loops: NONE, read: overview(added) })
+  assert.match(said.palette, /^verified · 2 need you · Last good read/)
+  assert.equal(said.chip, 'loop: verified · 2 need you')
+  assert.match(said.page, /Needs you new 2 need you/)
+  for (const text of Object.values(said)) assert.doesNotMatch(text, /verified-empty|no loops configured/i)
+  const short = await emptyClaims({ loops: { loops: [TWO_LOOPS.loops[0]] }, read: overview(overviewLoop('widgets'), added) })
+  assert.match(short.palette, /^verified · 2 need you · Last good read/)
+  assert.equal(short.chip, 'loops: verified · widgets idle · new 2 need you')
+  assert.match(short.page, /Needs you new 2 need you/)
+})
+
+test('empty claims: an unread loop only the overview names is unknown, never "no loops configured"', async () => {
+  const said = await emptyClaims({ loops: NONE, read: overview(overviewLoop('new', { available: false })) })
+  assert.match(said.palette, /^status unknown · Could not read: new \(no ledger\)/)
+  assert.equal(said.chip, 'loop: verified · no ledger')
+  assert.match(said.page, /Could not read: new \(no ledger\)/)
+  for (const text of Object.values(said)) assert.doesNotMatch(text, /verified-empty|no loops configured/i)
+  assert.doesNotMatch(said.page, ALL_CLEAR)
+})
+
+test('empty claims: "no loops configured" needs a current loop list and an overview that names none', async () => {
+  const said = await emptyClaims({ loops: NONE, read: overview() })
+  assert.match(said.palette, /^verified-empty · no loops configured/)
+  assert.equal(said.chip, 'loop: verified-empty · no loops configured')
+  assert.match(said.page, /No loops configured\./)
+  assert.doesNotMatch(said.page, /Needs you/)
+  const stale = await emptyClaims({ loops: NONE, read: overview(), loopsFail: true })
+  for (const text of Object.values(stale)) assert.doesNotMatch(text, /verified-empty|no loops configured/i)
+})
+
+// An empty loop list says nothing about the all-loops read (PR #3927, F2): the empty installation
+// needs that read to be current too.
+const NO_LOOPS_CLAIM = /verified-empty|no loops configured/i
+test('empty claims: no loops with a failed last-good overview is stale, never "no loops configured"', async () => {
+  const said = await emptyClaims({ loops: NONE, read: overview(), overviewFail: true })
+  assert.match(said.palette, /^stale · all-loops read not current · Last good read/)
+  assert.match(said.chip, /^loop: stale · all-loops read not current Retry$/)
+  assert.match(said.page, /stale Across all loops: showing last good data, not current status/)
+  for (const text of Object.values(said)) assert.doesNotMatch(text, NO_LOOPS_CLAIM)
+})
+
+test('empty claims: no loops expires with the overview while the loop list is still current', async () => {
+  for (const id of ['page', 'status']) {
+    const h = await harness()
+    h.queries.loops = h.good(NONE)
+    h.queries.overview = h.good(overview())
+    h.loopsRead(NONE)
+    h.overviewRead(h.queries.overview.data)
+    assert.match(h.text(h.render(id)), /no loops configured/i)
+    assert.match(h.detail(), /^verified-empty · no loops configured/)
+    h.advance(60000)
+    assert.match(h.text(h.tree()), /stale/)
+    assert.doesNotMatch(h.text(h.tree()), NO_LOOPS_CLAIM)
+    assert.match(h.detail(), /^stale · all-loops read not current/)
+    // The next good overview brings the answer back.
+    h.queries.overview = h.good(overview())
+    h.overviewRead(h.queries.overview.data)
+    assert.match(h.text(h.render(id)), /no loops configured/i)
+    assert.match(h.detail(), /^verified-empty · no loops configured/)
+    h.unmount()
+  }
+})
+
+for (const [name, never] of [['loading', h => h.loading()], ['unavailable', h => h.fail(undefined)]]) {
+  test(`empty claims: no loops with an overview never read is ${name}, never "no loops configured"`, async () => {
+    const h = await harness()
+    h.queries.loops = h.good(NONE)
+    h.queries.overview = never(h)
+    h.loopsRead(NONE)
+    assert.equal(h.detail(), 'not read yet')
+    const chip = h.text(h.render('status'))
+    assert.ok(chip.startsWith('loop: ' + name), chip)
+    const page = h.text(h.render('page'))
+    assert.ok(page.includes(name + ' Across all loops'), page)
+    for (const text of [chip, page]) assert.doesNotMatch(text, NO_LOOPS_CLAIM)
+  })
+}
+
+test('chip: opening it hands over a waiting loop only the overview names', async () => {
+  const h = await harness()
+  h.queries.loops = h.good(NONE)
+  h.queries.overview = h.good(overview(overviewLoop('new', { counts: { uncertain: 2 } })))
+  h.buttons(h.render('status'))[0].props.onClick()
+  assert.equal(h.focusWrites().at(-1).loop, 'new')
+})
+
+test('page: a loading overview makes no claim about what is waiting', async () => {
+  const h = await harness()
+  h.queries.loops = h.good(TWO_LOOPS)
+  h.queries.overview = h.loading()
+  assert.doesNotMatch(h.text(h.render('page')), /No run in any loop is waiting on you|Whether a run is waiting/)
+})
+
+test('palette only: no loop list, no loops, and an expired list are told apart', async () => {
+  const h = await harness()
+  assert.equal(h.detail(), 'not read yet')
+  h.overviewRead(quiet())
+  assert.match(h.detail(), /^status unknown · Loop list not read · Last good read/)
+  h.loopsRead({ loops: [] })
+  h.overviewRead(overview())
+  assert.match(h.detail(), /^verified-empty · no loops configured/)
+  h.advance(120000)
+  assert.match(h.detail(), /^stale · loop discovery not current/)
+})
+
+test('palette only: a single-loop read names its loop, and one with no ledger is unavailable', async () => {
+  const h = await harness()
+  h.cacheRead({ runs: [], counts: {}, pacing: {}, available: false })
+  assert.match(h.detail(), /^unavailable · no ledger · fixture-loop only · Last good read/)
+  h.cacheRead({ runs: [], counts: {}, pacing: {}, available: true })
+  assert.match(h.detail(), /^verified-empty · idle · fixture-loop only · Last good read/)
 })
 
 // ---- Desktop slice (#371): a checked, confirmed Retry ------------------------------------------
@@ -4306,6 +4509,7 @@ test('setup: a malformed read is rejected before it is cached', async () => {
 test('setup: with no loop the page points at it', async () => {
   const h = await harness()
   h.queries.loops = h.good({ loops: [] })
+  h.queries.overview = h.good(overview())
   assert.match(h.text(h.render('page')), /No loops configured\. Set up, below, shows the first step; or run: hermes dk start, in a terminal\./)
 })
 

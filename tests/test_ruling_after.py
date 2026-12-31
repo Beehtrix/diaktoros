@@ -19,11 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_fixer_gating as fg  # noqa: E402
 import test_ruled_round as rr  # noqa: E402
 import test_shadow_escalate_ruling as ruling  # noqa: E402
-from diaktoros import ci, explain, gh, merge_check, ready  # noqa: E402
+from diaktoros import ci, explain, gh, merge_check, operator_commands, ready  # noqa: E402
 
 AUTHOR = "owner-human"
 PR = {**fg.LIVE, "user": {"login": AUTHOR}, "mergeable": True, "mergeable_state": "clean"}
-READ_IT = "read it with `python -m diaktoros.run_supervisor rulings DB`"
 
 
 class Ruled(ruling.Base):
@@ -61,12 +60,13 @@ class Explain(Ruled):
 
     def test_the_next_step_says_where_the_rulings_comment_is(self):
         link = "https://github.com/owner/one/pull/7#issuecomment-991"
+        read_it = f"read it with `{operator_commands.command('rulings', self.db)}`"
         for comment, cid, error, want in (
                 ("posted", 991, None, f"(its comment is on the PR: {link})"),
-                ("denied", None, "HTTP 403", f"not posted on the PR (HTTP 403); {READ_IT}"),
+                ("denied", None, "HTTP 403", f"not posted on the PR (HTTP 403); {read_it}"),
                 ("pending", None, None, "not posted on the PR (not attempted: delivery "
-                                        f"interrupted); {READ_IT}"),
-                ("none", None, None, f"not posted on the PR; {READ_IT}"),
+                                        f"interrupted); {read_it}"),
+                ("none", None, None, f"not posted on the PR; {read_it}"),
                 ("uncertain", 994, None, "the comment's POST outcome is unknown; check the PR"),
                 ("posting", None, None, "the comment's POST outcome is unknown; check the PR")):
             with self.subTest(comment):

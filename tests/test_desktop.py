@@ -52,8 +52,8 @@ class Now(unittest.TestCase):
         with mock.patch.object(self.sup, "_spawn"):
             self.sup.enqueue(f"d{self.n}", repo, 300 + self.n, "a" * 40, seat)
         with ledger.connect(self.db) as con:
-            con.execute("UPDATE runs SET state=?, updated=?, error=? WHERE delivery=?",
-                        (state, updated, error, f"d{self.n}"))
+            con.execute("UPDATE runs SET state=?, created=?, updated=?, error=? WHERE delivery=?",
+                        (state, updated, updated, error, f"d{self.n}"))
 
     def test_live_runs_and_the_last_days_failures_without_their_text(self):
         self.row("running", NOW - 10)
@@ -1090,6 +1090,20 @@ class Surface(unittest.TestCase):
             "deps: a malformed or partial waiver group is rejected before cache",
             "drawer: an issue or its fix PR lists that issue dependencies and waivers from the cached read, starting no read",
             "drawer: unknown or no issue context, an unread, unavailable or cut list are said, never guessed",
+        ):
+            self.assertRegex(done.stdout, rf"(?m)^ok \d+ - {re.escape(name)}$")
+        # #3574: only a complete, current zero may be called empty, in palette, chip and page.
+        for name in (
+            "empty claims: a complete current zero is the only all-clear, in palette, chip and page",
+            "empty claims: an unavailable ledger is unknown, never empty",
+            "empty claims: a configured loop the read did not name is unknown, never empty",
+            "empty claims: a last-good zero is not an all-clear (overviewFail)",
+            'empty claims: no loops with a failed last-good overview is stale, never "no loops configured"',
+            "empty claims: no loops expires with the overview while the loop list is still current",
+            'empty claims: no loops with an overview never read is loading, never "no loops configured"',
+            'empty claims: no loops with an overview never read is unavailable, never "no loops configured"',
+            'empty claims: a waiting loop only the overview names is shown, never "no loops configured"',
+            "palette only: a single-loop read names its loop, and one with no ledger is unavailable",
         ):
             self.assertRegex(done.stdout, rf"(?m)^ok \d+ - {re.escape(name)}$")
         # #2149: the stale-409 wording for escalate and both dependency actions, by name.
