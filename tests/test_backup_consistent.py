@@ -591,7 +591,8 @@ class Settle(tb.Base):
         text, commands = self.restored_with_commands(
             [("r-claim", "claimed", None, None), ("r-run", "running", None, None)])
         self.assertEqual(sorted(commands), ["r-claim", "r-run"], text)
-        bare = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "HERMES_HOME")}
+        bare = {k: v for k, v in os.environ.items()
+                if k not in ("PYTHONPATH", "HERMES_HOME", "DIAKTOROS_CONFIG_DIR")}
         for run, command in sorted(commands.items()):
             done = subprocess.run(["bash", "-c", command], cwd=self.root, capture_output=True,
                                   text=True, timeout=60,
@@ -610,7 +611,8 @@ class Settle(tb.Base):
         odd = self.root / "my ledgers; $(touch pwned) 'q'"
         odd.symlink_to(self.db.parent, target_is_directory=True)
         printed = operator_commands.reconcile(odd / self.db.name, "r-claim").replace("REASON", "checked")
-        bare = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "HERMES_HOME")}
+        bare = {k: v for k, v in os.environ.items()
+                if k not in ("PYTHONPATH", "HERMES_HOME", "DIAKTOROS_CONFIG_DIR")}
         done = subprocess.run(["bash", "-c", printed],
                               cwd=self.root, capture_output=True, text=True, timeout=60,
                               env=bare)
@@ -626,7 +628,7 @@ class Settle(tb.Base):
                                                      platform="darwin")
         self.assertIn("on macOS, also stop its native processes (or reboot), which the command "
                       "attests, then: ", text)
-        command = shlex.split(commands["r-run"])[4:]     # after the two settings, python, -P
+        command = shlex.split(commands["r-run"])[5:]     # after the three settings, python, -P
         self.assertEqual(command[-1], "--acknowledge-native-descendants-stopped")
         with mock.patch.object(recovery, "sys", mock.Mock(platform="darwin")):
             with mock.patch.object(sys, "argv", ["x", *command[2:-1]]), \

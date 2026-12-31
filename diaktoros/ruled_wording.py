@@ -3,8 +3,7 @@ reviews they act on: the ruling's citation, the tag that tells an approval's own
 another's, and a review as the log and the ledger name it."""
 from __future__ import annotations
 
-from . import gate, gh
-from .operator_commands import MODULE
+from . import gate, gh, operator_commands
 
 
 def cite(loop: dict, number: int, ruling: dict) -> str:
@@ -15,7 +14,7 @@ def cite(loop: dict, number: int, ruling: dict) -> str:
         return (f"https://github.com/{loop['repo']}/pull/{number}"
                 f"#issuecomment-{ruling['comment_id']}")
     return (f"not posted as a comment (comment {ruling.get('comment') or 'unknown'}); its full text: "
-            f"`python -m {MODULE} rulings <ledger> {ruling.get('run_id') or '?'}` on the host")
+            f"`{operator_commands.public('rulings', ruling.get('run_id') or '?')}` on the host")
 
 
 def ruling_tag(run: str) -> str:
