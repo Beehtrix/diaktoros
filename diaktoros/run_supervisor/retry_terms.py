@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 from contextlib import nullcontext
 
-from .. import run_supervisor
+from .. import operator_commands, run_supervisor
 from ..util import lost
 
 
@@ -42,12 +42,13 @@ def locks(first) -> tuple:
     return st, st.locked(), loop
 
 
-def refusal(con, run_id: str, policy_off: str, budget) -> str:
+def refusal(con, db, run_id: str, policy_off: str, budget) -> str:
     """Why ``retry`` refuses this run, ``''`` when it re-arms it; read in its transaction, before
     anything is written (a shadow's findings snapshot included, #2634 review F2).
 
     Anything that may have written — uncertain, quarantined, reconciled, or with any write-ahead
-    record — is refused with the reconcile instructions; so is a state that is not failed,
+    record — is refused with the reconcile instructions for ledger ``db`` (the Desktop's words:
+    ``operator_commands.for_page``); so is a state that is not failed,
     waiting or cancelled, and a cancellation that was neither an operator's, the push policy's
     nor one for the shadow its turn owes (superseded: a new head gets its own turn).
     ``policy_off`` comes after those, which say more about the run."""
@@ -57,9 +58,9 @@ def refusal(con, run_id: str, policy_off: str, budget) -> str:
     wrote = run_supervisor.write_evidence(con, run_id)
     if wrote is not None:
         return (f'refused: {wrote}. A run that may have written is never replayed. Inspect the PR '
-                'for its external writes, establish no worker remains, then `python -m '
-                f'diaktoros.run_supervisor reconcile DB {run_id} --reason \'external writes '
-                "inspected' --acknowledge-no-live-worker`; a new head gets a fresh turn.")
+                'for its external writes, establish no worker remains'
+                f'{operator_commands.native_step()}, then run '
+                f'`{operator_commands.reconcile(db, run_id)}`; a new head gets a fresh turn.')
     if row['state'] not in run_supervisor.REARMABLE + ('waiting',):
         return f"refused: run is {row['state']}, not failed, waiting or cancelled"
     if row['state'] == 'cancelled' and not (run_supervisor.policy_cancelled(row['error'])

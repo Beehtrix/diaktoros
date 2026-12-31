@@ -705,7 +705,9 @@ with the read token outside `gh`) is counted the same way.
 
 Beside each login it shows the newest rate-limit figure GitHub sent it (used, limit, reset). A
 GitHub figure well past the host's **spent** count means the same credential is spending
-somewhere else. The issue searches a filing makes (`/search/issues`) are counted as calls,
+somewhere else. A recorded figure whose own time is invalid is skipped, and one whose reset is
+missing or invalid shows `resets at an unknown time` (`null` with `--json`, which gives both times
+as epoch seconds). The issue searches a filing makes (`/search/issues`) are counted as calls,
 but their figure is GitHub's separate search limit (30 a minute), so it is never shown here or
 taken as the login's limit being spent.
 
@@ -748,7 +750,8 @@ It reads the run ledger and the loop's breach markers. Reviews are split into ap
 changes requested, rounds are per PR, time to verdict is the median from request to verdict,
 turns and failures are per seat and per resolved model, trends are the change against the window
 just before (week over week for the default `7d`), and the stuck PR comes with its host-written
-reason (a hold, a wait or an uncertain run).
+reason (a hold, a wait or an uncertain run). A held or waiting run counts from when it was queued,
+so another CI poll does not restart its wait; an uncertain one counts from its last change.
 
 Escalations are counted apart from rulings. One escalation is one adjudicator turn, whether a
 spent cap or `escalate` started it, dated when it was committed; a redelivered breach is the same
@@ -1923,7 +1926,8 @@ the real clock reaches its date; one that no `backup` run saw while it was ahead
 a recent archive. If that record is damaged (not the JSON it writes), `doctor` reads `unknown` and
 `backup` warns and leaves it unchanged, rather than forgetting what it named; overlapping `backup`
 runs update it while holding a `flock` on the `backups` directory itself, which serializes them
-only where the filesystem supports `flock`. A backup covers the whole install, so every loop's report
+only where the filesystem supports `flock`; if the lock fails for another reason, `backup` warns and
+records nothing. A backup covers the whole install, so every loop's report
 carries the same line, and `--offline` does
 not skip it (it reads only local files).
 
@@ -1961,8 +1965,9 @@ Hermes's own
 with `main`'s head (or `--ref`) on GitHub, through the same comparison doctor's `plugin-version`
 check reads.
 
-It prints the installed commit, the target commit, how many commits the
-update picks up, the merged PRs among them (squash `title (#N)` and `Merge pull request #N`
+It prints the installed commit, the target commit (resolved first, so the count is for the commit
+shown even when `main` moves meanwhile), how many commits the update picks up, the merged PRs
+among them (squash `title (#N)` and `Merge pull request #N`
 commits; only the subject identifies the PR, so a commit whose subject ends in `(#N)` counts as PR
 #N even when it is a direct push naming an issue, and a commit naming no PR counts as a commit
 only. The shown title is the subject for a squash commit, but for a `Merge pull request #N` commit
@@ -2793,8 +2798,12 @@ hermes dk depends --loop "<loop-id>" --issue 42 --waive 41
   or waived (an unreadable dependency holds too, and `--waive` releases it); one already running
   isn't recalled.
 - **Done means merged into the base**, on evidence: 41's own issue-fix PR merged into the base,
-  or 41 closed by a commit the base contains (a `Fixes #41` merge). Closing 41 any other way
-  isn't done, and 42 keeps waiting. A fact GitHub can't answer keeps it waiting too.
+  41 closed by a commit the base contains (`Fixes #41` in the commit message), or any pull
+  request of this repository whose description closes 41 (`Fixes #41`) merged into the base.
+  That pull request must have merged after 41 was last reopened, if it was. One linked to 41 only
+  in GitHub's sidebar is not seen. Closing 41 any other way isn't done, and 42 keeps waiting. A
+  fact GitHub can't answer keeps it waiting too, and so does a timeline (comments included) of
+  more than 300 entries when no commit settles it: waive that one.
 - **While it waits**, labelling 42 spends no turn: one comment names the prerequisite, and
   `status` shows the wait. The watchdog sweep queues 42's fix from the base's current commit
   once every prerequisite is done, after re-checking that 42 is still eligible, and only once.
@@ -3062,6 +3071,13 @@ hermes dk trace --loop "<loop-id>" --payload "<payload-json-file>" --event pull_
   there are no repo hooks: the delivery comes from the App's own log (the App's settings →
   Advanced → Recent Deliveries), read with the App's key, and runs through the App's dispatcher
   (`gate_app.py`).
+- For `--payload`, the event is read from the payload's shape unless `--event` names it, and
+  picks the gate: `pull_request`, `branch_protection_rule` and `repository_ruleset` the
+  reviewer's; `pull_request_review` and `check_suite` the fixer's; `issues` and `issue_comment`
+  the triage gate (refused when the loop has no triage route). An optional event whose setting
+  (`ci_webhook`, `comment_webhook`, `protection_webhook`) is off is declined by its gate, which
+  names the setting. With `ingress: app-webhook` and no `--route`, the App's dispatcher picks the
+  gate from the payload itself, whatever `--event` says.
 
 The last line is the outcome: `would start a reviewer run` (or `would queue a … run`),
 `held — <why>` or `declined — <why>`. Anything the gate would send out (GitHub writes, a run
@@ -3076,7 +3092,7 @@ When a triage still looks wrong, see
 | `--loop` | `LOOP` | **required** | loop id (its config file name; `list` shows them) |
 | `--delivery` | `DELIVERY` |  | a recorded delivery to this loop's hooks: GitHub's numeric id or the X-GitHub-Delivery GUID (one of `--delivery`, `--payload`) |
 | `--payload` | `PAYLOAD` |  | a webhook payload JSON file instead (one of `--delivery`, `--payload`) |
-| `--event` | `pull_request` \| `pull_request_review` \| `issues` |  | with --payload: the event it was (default: read from the payload) |
+| `--event` | `pull_request` \| `pull_request_review` \| `issues` \| `check_suite` \| `issue_comment` \| `branch_protection_rule` \| `repository_ruleset` |  | with --payload: the event it was (default: read from the payload) |
 | `--route` | `ROUTE` |  | the route it was sent to (default: from the delivery's hook, or the event) |
 | `--admin-token` | `ADMIN_TOKEN` |  | login whose credential can read hook deliveries: a token with admin:repo_hook or repo, or a GitHub App with Webhooks: Read |
 <!-- /flags -->

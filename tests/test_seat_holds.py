@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from diaktoros import config, seat_holds
+from diaktoros import config, operator_commands, seat_holds
 from diaktoros.cli import operations
 from diaktoros.run_supervisor import Supervisor
 from diaktoros.state import ledger
@@ -58,8 +58,9 @@ class SeatHolds(unittest.TestCase):
                       "by uncertain turns", text)
         self.assertIn(f"#3007 @ aaaaaaa run {old} (uncertain 4d)", text)
         self.assertIn(f"run {new} (uncertain 5h)", text)
-        self.assertIn(f"python -m diaktoros.run_supervisor reconcile {self.db} RUN_ID --reason "
-                      "REASON --acknowledge-no-live-worker", text)
+        for run in (old, new):
+            self.assertIn(f"`{operator_commands.reconcile(self.db, run)}`", text)
+        self.assertNotIn("RUN_ID", text)
         status = self.printed(operations._print_ledger_runs, LOOP, None, "  ", 10)
         self.assertIn("queue 1 of 1: reviewer #3127", status)
         self.assertIn("  held: the reviewer seat is full", status)
@@ -122,8 +123,7 @@ class SeatHolds(unittest.TestCase):
                                            "https://github.com/o/r/pull/3007 seat=reviewer"))
         self.assertIn(f"run={run}", sent[1])
         self.assertIn("this run holds one of the 2 reviewer slots", sent[1])
-        self.assertIn(f"reconcile DB {run} --reason REASON --acknowledge-no-live-worker",
-                      sent[1])
+        self.assertIn(f"`{operator_commands.reconcile(self.db, run)}`", sent[1])
 
     def test_no_later_notice_for_a_settled_or_recent_run(self):
         self.run_at(1, "uncertain")

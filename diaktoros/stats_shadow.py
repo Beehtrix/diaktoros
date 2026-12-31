@@ -216,10 +216,9 @@ def shadow_found(db: Path, repo: str, since: float, until: float, pr_state) -> d
                 "AND i.created>=? AND i.created<? ORDER BY i.created, i.run_id, i.seq",
                 (repo, since, until)).fetchall()
             numbers = sorted({row["issue_number"] for row in rows})
-            fixes = con.execute(
+            fixes = [fix for part in stats._batches(numbers) for fix in con.execute(
                 f"SELECT number, pr_number FROM issue_fixes WHERE repo=? AND kind='pr' AND "
-                f"pr_number IS NOT NULL AND number IN ({','.join('?' * len(numbers))})",
-                (repo, *numbers)).fetchall() if numbers else []
+                f"pr_number IS NOT NULL AND number IN ({stats._marks(part)})", (repo, *part))]
         except sqlite3.OperationalError:
             return {}
     finally:

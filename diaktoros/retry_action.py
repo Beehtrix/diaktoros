@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 import time
 
-from . import config, gate, pacing, scope_lock, stats
+from . import config, gate, operator_commands, pacing, scope_lock, stats
 from .run_supervisor import (ISSUE_SEATS, Supervisor, intake, issue_fix_off_reason,
                              operator_cancelled, policy_cancelled, views, write_evidence)
 
@@ -342,7 +342,8 @@ def perform(loop: dict, pr: int, seat: str | None = None, *, ledger=None, confir
     whole-command refusal, the fixed ``worker`` line, and whether the scope lock moved.
 
     ``reveal_errors`` is the CLI's: its line names the run's recorded error, which a page must
-    never render (a turn's error can carry transport text). The page's answers are built from
+    never render (a turn's error can carry transport text), and its refusals carry the full
+    ``reconcile`` command, with host paths. The page's answers are built from
     the states and the retry's own refusal message only.
     """
     if seat is not None and seat not in SEATS:
@@ -412,7 +413,10 @@ def _rearm(loop: dict, sup, found: dict, out: dict, reveal_errors: bool) -> tupl
             sup.retry(row["id"], budget=config.turn_budget(loop, row["seat"]))
         except ValueError as exc:
             refused += 1
-            entry["reason"] = bounded(exc)
+            # Whole for a terminal: a cut would leave a command that cannot be pasted (#3569). A
+            # page (or a caller that asks for no more) gets no host path.
+            entry["reason"] = str(exc) if reveal_errors else bounded(
+                operator_commands.for_page(str(exc), sup.db, row["id"]))
             out["refused"].append(entry)
             continue
         rearmed += 1

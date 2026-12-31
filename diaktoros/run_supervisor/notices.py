@@ -13,7 +13,7 @@ from __future__ import annotations
 import sqlite3
 import time
 
-from .. import provider_refusal, ruled_round, run_supervisor, token_refused
+from .. import operator_commands, provider_refusal, ruled_round, run_supervisor, token_refused
 from . import stall_notices, views
 
 
@@ -141,8 +141,8 @@ class OperatorNotices:
     def _ruling_message(self, row) -> str:
         body = row['body'].strip()
         if len(body) > 1500:
-            body = body[:1500] + ' […truncated; read the full ruling with `python -m ' \
-                'diaktoros.run_supervisor rulings DB`]'
+            body = (body[:1500] + " […truncated; read the full ruling with "
+                    f"`{operator_commands.command('rulings', self.db, row['run_id'])}`]")
         comment = {'pending': 'not attempted (delivery interrupted)',
                    'none': 'not posted (no adjudicator GitHub identity configured)',
                    'denied': f"not posted ({row['comment_error'] or 'authorization denied'})",
@@ -251,7 +251,9 @@ class OperatorNotices:
             return 'LOOP'
 
     @staticmethod
-    def _notice_message(row, current, wrote: str | None) -> str:
+    def _notice_message(row, current, wrote: str | None, db=None) -> str:
+        """The alert's text; its commands name ``db``, the run's ledger (default: the host's)."""
+        db = run_supervisor.production_ledger() if db is None else db
         loop_id = OperatorNotices._loop_id(row)
         kind = "issues" if row['seat'] in ('triage', 'issue_fixer') else "pull"
         head = (f"⚠️ Diaktoros worker {current['state']}: "
@@ -269,17 +271,16 @@ class OperatorNotices:
             return (head + f" No external write was made ({current['retries'] or 0} failed "
                     "attempts on record). Fix the cause if it is not transient, then re-arm it: "
                     f"`hermes dk retry --loop {loop_id} --pr {row['pr']} --seat {row['seat']}` "
-                    f"(or `python -m diaktoros.run_supervisor retry DB {row['id']}`); a "
+                    f"(or `{operator_commands.command('retry', db, row['id'])}`); a "
                     "redelivered webhook for this head also re-arms it.")
         if current['state'] == 'uncertain':
             head += OperatorNotices._holds_note(row, current['error'])
         return (head + f" Possible external write ({wrote}). "
                 "Do not replay this turn or release its seat based on a lease alone. "
                 "Inspect the worker PID and external GitHub writes; use "
-                "`python -m diaktoros.run_supervisor status DB` and "
-                "`python -m diaktoros.run_supervisor reconcile DB RUN_ID "
-                "--reason REASON --acknowledge-no-live-worker` only after "
-                "establishing no worker remains. Failed writes require "
+                f"`{operator_commands.command('status', db)}` and "
+                f"`{operator_commands.reconcile(db, row['id'])}` only after "
+                f"establishing no worker remains{operator_commands.native_step()}. Failed writes require "
                 "manual inspection before any new turn."
                 + (f" Issue fix: `hermes dk continue --loop {loop_id} --run {row['id']}` "
                    "inspects GitHub and finishes only the missing stage (never pushes); "
@@ -330,7 +331,8 @@ class OperatorNotices:
                                     (row['id'],))
                         con.execute('COMMIT')
                         continue
-                    message = self._notice_message(row, current, run_supervisor.write_evidence(con, row['id']))
+                    message = self._notice_message(row, current, run_supervisor.write_evidence(con, row['id']),
+                                                   self.db)
                     # Claim durably before calling a potentially slow transport.
                     # A crash while sending is ambiguous: leave it for an operator,
                     # rather than replaying a possibly acknowledged notification.

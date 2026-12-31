@@ -155,7 +155,7 @@ class Doctor(AppLoop):
 class _Answer:
     """What ``urlopen`` returns for an HTTP answer: a status, headers and a body to read."""
     def __init__(self, status, body):
-        self.status, self.body, self.headers = status, body, {"X-Foo": "1"}
+        self.status, self.body, self.headers = status, io.BytesIO(body), {"X-Foo": "1"}
 
     def __enter__(self):
         return self
@@ -163,8 +163,8 @@ class _Answer:
     def __exit__(self, *exc):
         return False
 
-    def read(self):
-        return self.body
+    def read(self, size=-1):
+        return self.body.read(size)
 
 
 class Live(AppLoop):
