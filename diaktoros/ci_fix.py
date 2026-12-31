@@ -251,7 +251,13 @@ def section(loop: dict, state: ci.CIState, names: list[str]) -> str:
     return "\n".join(out)
 
 
-TEST_PATH = re.compile(r"(^|/)(tests?|spec)/|(^|/)test_[^/]+$|_test\.[A-Za-z]+$|\.spec\.[A-Za-z]+$")
+TEST_PATH = re.compile(
+    r"(^|/)(tests?|spec|__tests__)/"
+    r"|(^|/)(test_[^/]+|conftest\.py)$"
+    r"|_test\.[A-Za-z]+$"
+    r"|\.(?:test|spec)\.[A-Za-z]+$"
+    r"|Test\.(?:java|kt|scala)$"
+)
 HISTORY_MAX = 10
 FILES_MAX = 10          # test files named per CI-fix commit; the rest are counted
 PATCH_MAX = 6000        # characters of one test file's patch, as kept and shown (#3955)
