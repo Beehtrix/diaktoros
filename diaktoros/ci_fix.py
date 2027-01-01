@@ -302,11 +302,12 @@ def _commit_tests(loop: dict, sha: str) -> list[dict] | None:
     """The test files commit ``sha`` changed (``_test_file``), one moved out of the tests too; None
     when its files could not be read. Read once per process per commit (a commit is immutable).
     Kept under its own key: an entry from before patches were kept (``commit-tests``) has none,
-    and must not read as "GitHub gave no patch" (#3955)."""
+    and must not read as "GitHub gave no patch" (#3955). The pattern is part of the key: an answer
+    filtered by an older ``TEST_PATH`` must be read again (#3968)."""
     key = (str(loop["repo"]), sha)
     if key in _TESTS_SEEN:
         return _TESTS_SEEN[key]
-    stored = ci_cache.load(loop, "commit-test-patches", sha)
+    stored = ci_cache.load(loop, "commit-test-patches", TEST_PATH.pattern, sha)
     if stored and isinstance(stored.get("tests"), list) \
             and all(isinstance(t, dict) and isinstance(t.get("line"), str)
                     and isinstance(t.get("patch"), str | None) for t in stored["tests"]):
@@ -317,7 +318,7 @@ def _commit_tests(loop: dict, sha: str) -> list[dict] | None:
         return None
     tests = [_test_file(f) for f in files if isinstance(f, dict) and any(
         TEST_PATH.search(str(f.get(name) or "")) for name in ("filename", "previous_filename"))]
-    ci_cache.save(loop, "commit-test-patches", sha, value={"tests": tests})
+    ci_cache.save(loop, "commit-test-patches", TEST_PATH.pattern, sha, value={"tests": tests})
     return _remember(key, tests)
 
 
