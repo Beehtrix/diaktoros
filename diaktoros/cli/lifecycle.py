@@ -626,7 +626,7 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
                      + ", ".join(files[:5]) + (" ..." if len(files) > 5 else ""))
     if caches:
         lines.append(f"left out ({len(caches)} cache director{'y' if len(caches) == 1 else 'ies'} "
-                     "the host builds again; a restore leaves the ones on the host as they are): "
+                     "the host builds again): "
                      + ", ".join(caches[:5]) + (" ..." if len(caches) > 5 else ""))
     return f"\n{before}".join(lines) or None     # ``before``: what the caller prints first
 
@@ -687,7 +687,8 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
         if manifest.get("migrating"):
             lines.append("restore: the archive was taken while a migration was unfinished (its "
                          "records may be half moved): the install stays paused after the restore")
-        lines += restore_checks.notes(manifest)
+        lines += [f"restore: writes a loop state directory outside the Hermes home: {path}"
+                  for path in restore_checks.outside_state_dirs(manifest)]
         problems = restore_checks.unsafe(manifest,
                                          allowed_state_dirs=getattr(args, "allow_state_dir", None) or (),
                                          archive=archive)

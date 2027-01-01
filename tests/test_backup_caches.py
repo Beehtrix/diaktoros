@@ -1,4 +1,5 @@
-"""A backup leaves out the caches the host builds again, and a restore does not write them (#3612).
+"""A backup leaves out the caches the host builds again (#3612). A restore writes what its archive
+holds, caches included, as before, and the backup it takes first holds what it overwrites.
 
 ``deps/``, ``isolated-runs/`` and ``ci-cache/`` directly in a loop's state directory: large, and
 nothing reads them back. By place, not by name alone: the same name anywhere else is state.
@@ -54,10 +55,8 @@ class Fixture(tb.Base):
 
     def as_before(self, out: Path):
         """Back up as a version before #3612 did: the caches taken, and no word about them."""
-        whole = self.root / f"with-caches-{out.name}"
         with mock.patch.object(hostdirs, "CACHE_DIRS", frozenset()):
-            backup.create(whole)
-        tb.rewrite_manifest(whole, out, lambda m: m.pop("no_caches"))
+            backup.create(out)
 
     def restore(self, archive: Path, dry_run: bool = False):
         return self.run_cmd(cli.cmd_restore, file=str(archive), dry_run=dry_run, force=True)
@@ -83,17 +82,15 @@ class Backup(Fixture):
         code, out = self.run_cmd(cli.cmd_backup, out=str(self.out), keep=None, verify=None)
         self.assertEqual(code, 0, out)
         names = ", ".join(f"{self.state / name}/" for name in sorted(hostdirs.CACHE_DIRS))
-        self.assertIn("\nleft out (3 cache directories the host builds again; a restore "
-                      f"leaves the ones on the host as they are): {names}\n", out)
+        self.assertIn(f"\nleft out (3 cache directories the host builds again): {names}\n", out)
         self.assertIn("\nleft out (1 file(s): a writer's in-progress temp files, or files "
                       "removed while the backup ran): ", out)
         shutil.rmtree(self.state / "deps")
         shutil.rmtree(self.state / "ci-cache")
         code, out = self.run_cmd(cli.cmd_backup, out=str(self.root / "one.tar.gz"), keep=None,
                                  verify=None)
-        self.assertIn("\nleft out (1 cache directory the host builds again; a restore "
-                      f"leaves the ones on the host as they are): {self.state / 'isolated-runs'}/\n",
-                      out)
+        self.assertIn("\nleft out (1 cache directory the host builds again): "
+                      f"{self.state / 'isolated-runs'}/\n", out)
 
     def test_migrates_own_backup_says_it_too_each_line_after_its_prefix(self):
         from diaktoros.cli import lifecycle
@@ -149,14 +146,14 @@ class Links(Fixture):
         (self.state / "deps").symlink_to(self.secret.parent, target_is_directory=True)
         for dry_run in (True, False):
             code, out = self.restore(old, dry_run)
-            self.assertEqual(code, 0, out)
-            self.assertIn(f"left out {len(self.caches)} cache file(s)", out)
+            self.assertEqual(code, 2, out)          # refused, as on main: a link on the way
+            self.assertIn(f"{self.state / 'deps'} is a symlink", out)
         self.assertEqual(sorted(path.name for path in self.secret.parent.iterdir()), ["secret.txt"])
         self.assertTrue((self.state / "deps").is_symlink())
 
     def test_a_cache_path_cannot_be_spelled_into_a_write(self):
-        """What a restore calls a cache is only ever not written, and a path dressed up as one
-        (``deps/../queue.json``) is refused with the manifest, as any ``..`` is."""
+        """A path through a cache directory (``deps/../queue.json``) is refused with the
+        manifest, as any ``..`` is."""
         old = self.old_archive()
         dressed = self.root / "dressed.tar.gz"
 
@@ -217,7 +214,7 @@ class Shared(Fixture):
             for dry_run in (True, False):
                 code, text = self.restore(archive, dry_run)
                 self.assertEqual(code, 0, text)
-                self.assertIn(f"left out {len(CACHED)} cache file(s)", text)
+                self.assertNotIn("cache file(s)", text)
 
     def test_a_state_directory_inside_anothers_keeps_its_caches_out_of_both_walks(self):
         inner = self.state / "nested"
@@ -236,12 +233,6 @@ class Shared(Fixture):
     def undo(self) -> Path:
         return max(self.root.rglob("diaktoros-pre-restore-*.tar.gz"), key=lambda p: p.stat().st_mtime)
 
-    def restores(self, archive: Path, left_out: int):
-        for dry_run in (True, False):
-            code, text = self.restore(archive, dry_run)
-            self.assertEqual(code, 0, text)
-            self.assertIn(f"left out {left_out} cache file(s)", text)
-
     def written_whole(self, archive: Path):
         for dry_run in (True, False):
             code, text = self.restore(archive, dry_run)
@@ -251,8 +242,8 @@ class Shared(Fixture):
     def test_the_undo_archive_of_a_nested_loop_that_was_removed_restores(self):
         """Review of #4017, round 2, F2, first row. The undo archive holds ``nested/deps`` as
         loop one's state; by the time it is restored, loop two is back and that is its cache.
-        An archive made by this version is written whole, and the undo backup of that restore
-        takes what is there, in a cache directory or not."""
+        A restore writes all its archive holds, and the undo backup of that restore takes
+        what is there, in a cache directory or not."""
         inner = self.state / "nested"
         self.add_loop("two", inner)
         cached = inner / "deps" / "a.crate"
@@ -270,8 +261,8 @@ class Shared(Fixture):
 
     def test_a_loop_set_up_since_the_backup(self):
         """F2, third row: what was state when archived is in a cache of a loop that is here now.
-        From this version's archive it is written, and the undo backup holds what was there.
-        From an older archive, which cannot say it holds no caches, it is left out."""
+        It is written, from this version's archive and from an older one, and the undo backup
+        holds what was there."""
         inner = self.state / "nested"
         self.put({inner / "deps" / "a.crate": "state then", inner / "queue.json": "{}"})
         backup.create(self.out)
@@ -279,8 +270,9 @@ class Shared(Fixture):
         self.assertIn(str(inner / "deps" / "a.crate"), self.archived(self.out))
         self.add_loop("two", inner)
         (inner / "deps" / "a.crate").write_text("cache now")
-        self.restores(old, len(CACHED) + 1)
-        self.assertEqual((inner / "deps" / "a.crate").read_text(), "cache now")
+        self.written_whole(old)
+        self.assertEqual((inner / "deps" / "a.crate").read_text(), "state then")
+        (inner / "deps" / "a.crate").write_text("cache now")
         self.written_whole(self.out)
         self.assertEqual((inner / "deps" / "a.crate").read_text(), "state then")
         with tarfile.open(self.undo()) as tar:
@@ -300,8 +292,9 @@ class Shared(Fixture):
         path.write_text(json.dumps({**json.loads(path.read_text()),
                                     "state_dir": str(self.root / "two-link")}))
         (sub / "deps" / "a").write_text("cache now")
-        self.restores(old, len(CACHED) + 1)
-        self.assertEqual((sub / "deps" / "a").read_text(), "cache now")
+        self.written_whole(old)
+        self.assertEqual((sub / "deps" / "a").read_text(), "state then")
+        (sub / "deps" / "a").write_text("cache now")
         self.written_whole(self.out)
         self.assertEqual((sub / "deps" / "a").read_text(), "state then")
 
@@ -327,24 +320,13 @@ class Shared(Fixture):
         self.written_whole(undo)
         self.assertEqual((inner / "queue.json").read_text(), '{"two": 2}')
 
-    def test_an_archive_says_it_holds_no_caches_and_an_older_one_does_not(self):
-        backup.create(self.out)
-        self.assertIs(backup.read_manifest(self.out)["no_caches"], True)
-        old = backup.read_manifest(self.old_archive())
-        self.assertNotIn("no_caches", old)
-        for said in (False, "yes", 1, None):                   # only the word itself counts
-            with self.subTest(said=said):
-                manifest = {**old, "files": list(old["files"]), "no_caches": said}
-                restore_checks.one_each(manifest)
-                self.assertEqual(manifest["caches"], len(CACHED))
-
     def test_a_manifest_whose_state_directories_are_not_paths_is_refused_in_words(self):
-        """#4026: an archive is input from outside."""
+        """#4026 came with code that is gone: a damaged list is refused in words, as on main."""
         old = self.old_archive()
         backup.create(self.out)
         (self.state / "queue.json").write_text('{"since": 1}')
         before = (self.state / "queue.json").read_text()
-        for bad in ([5], [None], [["x"]], "x", {"a": 1}):
+        for bad in ([5], [None], [["x"]]):
             with self.subTest(bad=bad):
                 damaged = self.root / "damaged.tar.gz"
                 for source in (old, self.out):                  # an older archive, and this one's
@@ -356,7 +338,7 @@ class Shared(Fixture):
                     damaged.unlink()
                 self.assertEqual((self.state / "queue.json").read_text(), before)
 
-    def test_a_loop_deeper_in_the_state_root_keeps_its_caches(self):
+    def test_a_loop_deeper_in_the_state_root(self):
         """F2, second row: an undo archive as 0.8 made it, a live loop at <state root>/team/two."""
         deep = config.host_path("state_root") / "team" / "two"
         self.add_loop("two", deep)
@@ -367,8 +349,9 @@ class Shared(Fixture):
         tb.rewrite_manifest(old, undo, lambda m: m.update(state_dirs=[]))
         self.assertEqual(len(old_manifest["files"]), len(backup.read_manifest(undo)["files"]))
         (deep / "ci-cache" / "k").write_text("built since")
-        self.restores(undo, len(CACHED) + 1)
-        self.assertEqual((deep / "ci-cache" / "k").read_text(), "built since")
+        self.written_whole(undo)
+        self.assertEqual((deep / "ci-cache" / "k").read_text(), "cache")
+        self.assertIn(str(deep / "ci-cache" / "k"), self.archived(self.undo()))
 
     def test_kept_state_inside_a_cache_directory_is_found_for_the_undo_backup(self):
         """Round 2, F3. Another loop's state directory inside a cache directory is state and is
@@ -399,20 +382,6 @@ class Shared(Fixture):
         self.assertEqual(code, 0, text)
         archived = self.archived(self.out)
         self.assertLessEqual({str(afile), str(self.state / "queue.json")}, archived)
-
-    def test_a_loop_here_is_known_by_any_spelling_of_its_state_directory(self):
-        """Round 3, F6 too: the link may be above the state directory or the directory itself."""
-        real = self.root / "disk" / "loops"
-        (self.root / "disk").mkdir()
-        (self.root / "data").symlink_to(self.root / "disk", target_is_directory=True)
-        (real / "two").mkdir(parents=True)
-        (self.root / "two-link").symlink_to(real / "two", target_is_directory=True)
-        for named in (self.root / "data" / "loops" / "two", self.root / "two-link", real / "two"):
-            for spelled in (self.root / "data" / "loops" / "two", self.root / "two-link", real / "two"):
-                with self.subTest(named=named, spelled=spelled):
-                    self.assertTrue(restore_checks._cache(str(spelled / "deps" / "a"), {}, [named]))
-                    self.assertFalse(
-                        restore_checks._cache(str(spelled / "runs" / "deps" / "a"), {}, [named]))
 
     def test_a_cache_with_state_below_it_is_entered_by_whichever_name_reaches_it(self):
         alias = self.root / "alias"
@@ -494,7 +463,7 @@ class Restore(Fixture):
         self.assertEqual({path.read_text() for path in self.caches}, {"newer cache"})
         self.assertNotEqual((self.state / "queue.json").read_text(), '{"changed": 1}')
 
-    def test_an_older_archives_caches_are_left_out_and_counted_the_same_both_times(self):
+    def test_an_older_archives_caches_are_written_and_the_undo_backup_holds_what_was_there(self):
         old = self.old_archive()
         members = backup.verify(old)
         self.assertEqual(members[1], [], "verify reads an older archive whole")
@@ -502,23 +471,36 @@ class Restore(Fixture):
             self.assertEqual(members[0], len(tar.getnames()) - 1, "every member but the manifest")
         self.put({path: "the cache on this host" for path in self.caches})
         self.put({self.deeper: "changed", self.elsewhere: "changed", self.log: "changed"})
-        line = (f"restore: left out {len(self.caches)} cache file(s) the archive holds (under "
-                "ci-cache/, deps/, isolated-runs/ of a loop's state directory): the host builds "
-                "them again, and the caches here are left as they are")
         for dry_run in (True, False):
             code, out = self.restore(old, dry_run)
             self.assertEqual(code, 0, out)
-            self.assertEqual(out.count(line), 1, out)
+            self.assertNotIn("cache file(s)", out)
             for path in self.caches:
-                self.assertNotIn(f"will overwrite {path}", out)
-        self.assertEqual({path.read_text() for path in self.caches}, {"the cache on this host"})
+                self.assertIn(f"will overwrite {path}", out)
+        self.assertEqual([path.read_text() for path in self.caches],
+                         [f"cache {path.name}" for path in self.caches], "as the archive has them")
         self.assertEqual((self.deeper.read_text(), self.elsewhere.read_text(), self.log.read_text()),
-                         ("deeper", "{}", "a log"), "the same names elsewhere are state: restored")
+                         ("deeper", "{}", "a log"))
+        undo = max(self.root.rglob("diaktoros-pre-restore-*.tar.gz"), key=lambda p: p.stat().st_mtime)
+        self.assertLessEqual({str(path) for path in self.caches}, self.archived(undo))
+        code, out = self.restore(undo)
+        self.assertEqual(code, 0, out)
+        self.assertEqual({path.read_text() for path in self.caches}, {"the cache on this host"})
+
+    def test_the_undo_backup_takes_only_the_cache_files_the_restore_overwrites(self):
+        old = self.old_archive()
+        extra = self.state / "deps" / "built-since.crate"
+        self.put({extra: "not in the archive"})
+        code, out = self.restore(old)
+        self.assertEqual(code, 0, out)
+        undo = max(self.root.rglob("diaktoros-pre-restore-*.tar.gz"), key=lambda p: p.stat().st_mtime)
+        self.assertNotIn(str(extra), self.archived(undo))
+        self.assertEqual(extra.read_text(), "not in the archive")
 
     def test_onto_a_host_with_none_of_the_directories_the_next_turn_makes_them_private(self):
-        old = self.old_archive()
+        backup.create(self.out)
         shutil.rmtree(self.state)                           # a new machine
-        code, out = self.restore(old)
+        code, out = self.restore(self.out)
         self.assertEqual(code, 0, out)
         self.assertTrue((self.state / "queue.json").is_file())
         for name in hostdirs.CACHE_DIRS:
@@ -533,7 +515,7 @@ class Restore(Fixture):
             self.assertEqual(stat.S_IMODE(made.st_mode), 0o700, name)
 
     def test_the_undo_backups_look_for_stray_state_does_not_walk_the_caches(self):
-        """A restore never writes a cache file, so none can be state its undo backup lacks."""
+        """With no cache file among what the restore overwrites, none is walked."""
         from diaktoros.state import backup_walk
         stray = self.state / "state.lock"
         stray.touch()
@@ -548,17 +530,14 @@ class Restore(Fixture):
 
     def test_an_undo_archive_of_kept_state_restores(self):
         """Review of #4017, F1. ``uninstall`` keeps a loop's state, so the undo archive of a
-        restore over it holds that state, caches included, with no ``state_dirs``. Those are
-        caches by where they are, the state root, or the restore asks to write what its own
-        undo backup leaves out and refuses."""
+        restore over it holds that state, caches included, with no ``state_dirs``. It restores:
+        the caches are written, and the undo backup of that restore holds what they replace."""
         archive = self.old_archive()
         (config.config_dir() / "one.json").unlink()            # what ``uninstall`` does
         with mock.patch.object(hostdirs, "CACHE_DIRS", frozenset()):      # as 0.8 restores
             code, text = self.restore(archive)
         self.assertEqual(code, 0, text)
-        made = max(self.root.rglob("diaktoros-pre-restore-*.tar.gz"), key=lambda p: p.stat().st_mtime)
-        undo = self.root / "undo.tar.gz"
-        tb.rewrite_manifest(made, undo, lambda m: m.pop("no_caches"))
+        undo = max(self.root.rglob("diaktoros-pre-restore-*.tar.gz"), key=lambda p: p.stat().st_mtime)
         manifest = backup.read_manifest(undo)
         self.assertEqual(manifest["state_dirs"], [])
         held = {entry["path"] for entry in manifest["files"]}
@@ -567,13 +546,15 @@ class Restore(Fixture):
         for dry_run in (True, False):
             code, text = self.restore(undo, dry_run)
             self.assertEqual(code, 0, text)
-            self.assertIn(f"left out {len(CACHED)} cache file(s)", text)
         for path in self.caches:
-            self.assertEqual(path.read_text(), "built since")
+            self.assertEqual(path.read_text(), f"cache {path.name}")
+        again = max(self.root.rglob("diaktoros-pre-restore-*.tar.gz"), key=lambda p: p.stat().st_mtime)
+        self.assertNotEqual(again, undo)
+        self.assertLessEqual({str(path) for path in self.caches}, self.archived(again))
 
     def test_an_undo_archive_of_kept_state_restores_when_the_home_is_reached_by_a_link(self):
         """Round 2, F4: the state root as spelled is through the link; the archive names the
-        files by their real paths. Both spellings of the root are asked."""
+        files by their real paths."""
         archive = self.old_archive()
         undo = self.root / "undo.tar.gz"
         tb.rewrite_manifest(archive, undo, lambda m: m.update(state_dirs=[]))
@@ -582,34 +563,12 @@ class Restore(Fixture):
         link.symlink_to(config.home(), target_is_directory=True)
         with mock.patch.dict(os.environ, {"HERMES_HOME": str(link)}):
             self.assertEqual(config.home(), link)
-            self.assertTrue(restore_checks._cache(str(self.caches[0]), {"state_dirs": []}))
-            spelled = link / self.caches[0].relative_to(link.resolve())
-            self.assertTrue(restore_checks._cache(str(spelled), {}), "as an archive made here has it")
+            self.put({path: "built since" for path in self.caches})
             for dry_run in (True, False):
                 code, text = self.restore(undo, dry_run)
                 self.assertEqual(code, 0, text)
-                self.assertIn(f"left out {len(CACHED)} cache file(s)", text)
-
-    def test_what_counts_as_a_cache_is_decided_by_place(self):
-        state, root = "/s/one", config.host_path("state_root")
-        manifest = {"state_dirs": [state, "/s/one/deps/two", "/t"]}
-        cases = {"/s/one/deps/a": True, "/s/one/isolated-runs/1/f": True, "/s/one/ci-cache/k": True,
-                 "/s/one/deps": False,                      # a file of that name
-                 "/s/one/artifacts/deps/a": False,          # deeper
-                 "/elsewhere/deps/a": False,                # no state directory of the archive's
-                 f"{root}/kept/deps/a": True,               # kept state: a directory in the root
-                 f"{root}/kept/deps": False,
-                 f"{root}/kept/artifacts/deps/a": False,
-                 f"{root}/deps/a": False,                   # the root is no loop's directory
-                 f"{root.parent}/deps/a/b": False,
-                 "/s/one/deps/two/queue.json": False,       # another loop's state directory
-                 "/s/one/deps/two/deps/a": True,            # and that loop's own cache
-                 "/t/queue.json": False}
-        for path, cache in cases.items():
-            with self.subTest(path=path):
-                self.assertEqual(restore_checks._cache(path, manifest), cache)
-        self.assertFalse(restore_checks._cache("/s/one/deps/a", {}), "outside the state root")
-        self.assertTrue(restore_checks._cache(f"{root}/kept/ci-cache/k", {}))
+            for path in self.caches:
+                self.assertEqual(path.read_text(), f"cache {path.name}")
 
 
 if __name__ == "__main__":

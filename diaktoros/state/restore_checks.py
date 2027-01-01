@@ -14,7 +14,6 @@ import shlex
 import tarfile
 
 from .. import config, route_intent, routes, run_supervisor
-from .. import hostdirs
 from ..gate import shims as gate_shims
 
 
@@ -267,12 +266,12 @@ def unlisted_state(writes, listed, loops: list[dict]) -> list[pathlib.Path]:
     # directly in the root is no loop's, so it stays uncovered and refuses the restore.
     places = {root / path.relative_to(root).parts[0] for path in wanted
               if root in path.parent.parents}
-    places |= {pathlib.Path(backup._path_key(config.state_dir(loop))) for loop in loops}
-    # The loops' places only. A cache with a path the restore writes below it is walked: the
-    # restore and this look must agree on what is state, and ``one_each`` has decided.
+    places |= {pathlib.Path(backup._path_key(place)) for place in
+               [*map(config.host_path, backup_walk.HOST_DIRS),
+                *(config.state_dir(loop) for loop in loops)]}
+    # The loops' caches are left out, as in any backup (#3612), but not one that holds a file
+    # this restore overwrites: a restore writes whatever its archive holds, caches included.
     prune = backup_walk.caches(places, backup.BackupError, wanted)
-    places |= {pathlib.Path(backup._path_key(config.host_path(name)))
-               for name in backup_walk.HOST_DIRS}
     return sorted({path for place in places
                    for path in backup._regular_files(place, keep=keys, prune=prune)
                    if path in wanted})
@@ -307,73 +306,6 @@ def preview_covered(manifest: dict) -> None:
                                        [*held, run_supervisor.production_ledger()]]})
 
 
-class _Caches:
-    """What in an archive made before #3612 is a loop's cache: a file in a cache directory
-    (``hostdirs.CACHE_DIRS``) that sits directly in a loop's state directory. By place, not by
-    name alone: the deepest state directory above the file decides, so a directory of such a name
-    anywhere else, another loop's state directory inside one included, is state.
-
-    A loop's state directory is one the archive's ``state_dirs`` name, one of a loop here
-    (``live``, told by its real path, so through a link above it or at it), or, with none of
-    those above the file, a directory in this host's state root: each is one loop's, whether a
-    loop file names it or not. ``uninstall`` keeps a loop's state, and the undo archive an older
-    version made of a restore over it holds that state, caches included, with no ``state_dirs``.
-
-    Built once for an archive (#4028): each directory is asked about once."""
-
-    def __init__(self, manifest: dict, live=()):
-        from . import backup
-        self.named = {pathlib.PurePath(name) for name in manifest.get("state_dirs") or []}
-        self.live = {os.path.realpath(path) for path in live}
-        root = config.host_path("state_root")
-        self.roots = {pathlib.PurePath(root), pathlib.PurePath(backup._path_key(root))}
-        self.known: dict[pathlib.PurePath, pathlib.PurePath | None] = {}
-
-    def _loop_dir(self, folder: pathlib.PurePath) -> pathlib.PurePath | None:
-        """The deepest loop state directory at or above ``folder`` that is named or live."""
-        climbed = []
-        while folder not in self.known:
-            climbed.append(folder)
-            if folder in self.named or (self.live and os.path.realpath(folder) in self.live):
-                self.known[folder] = folder
-            elif folder.parent == folder:
-                self.known[folder] = None
-            else:
-                folder = folder.parent
-        for passed in climbed:
-            self.known[passed] = self.known[folder]
-        return self.known[folder]
-
-    def holds(self, path: str) -> bool:
-        target = pathlib.PurePath(path)
-        loop_dir = self._loop_dir(target.parent)
-        if loop_dir is None:
-            loop_dir = next((root / target.relative_to(root).parts[0] for root in self.roots
-                             if root in target.parent.parents), None)
-            if loop_dir is None:
-                return False
-        inside = target.relative_to(loop_dir).parts
-        return len(inside) > 1 and inside[0] in hostdirs.CACHE_DIRS
-
-
-def _cache(path: str, manifest: dict, live=()) -> bool:
-    """``_Caches`` for one path."""
-    return _Caches(manifest, live).holds(path)
-
-
-def notes(manifest: dict) -> list[str]:
-    """Lines for the restore's report, the dry run's and the real one's alike: the state
-    directories outside the Hermes home it writes, and the cache files it leaves out."""
-    lines = [f"restore: writes a loop state directory outside the Hermes home: {path}"
-             for path in outside_state_dirs(manifest)]
-    if manifest.get("caches"):
-        lines.append(f"restore: left out {manifest['caches']} cache file(s) the archive holds "
-                     f"(under {', '.join(f'{name}/' for name in sorted(hostdirs.CACHE_DIRS))} of "
-                     "a loop's state directory): the host builds them again, and the caches "
-                     "here are left as they are")
-    return lines
-
-
 def one_each(manifest: dict) -> list[dict]:
     """The entries of ``manifest`` a restore puts back, one for each file. A backup lists a file
     once for every loop whose ``state_dir`` holds it, and the ledger with its sidecars again where
@@ -381,28 +313,9 @@ def one_each(manifest: dict) -> list[dict]:
     turn, and a ledger's snapshot has what its sidecars held. The files of the pause this
     restore holds are not among them: a new lock file would let a second restore in, and the marker
     of the pause a backup was taken under would outlast this one (#3834). A migration that was
-    unfinished then is in ``migrating``.
-
-    Nor are a loop's caches, which an archive made before #3612 holds (``_Caches``): the host
-    builds them again, and the ones on this host are neither overwritten nor removed. How many
-    were left out is kept in ``manifest["caches"]``, for the report (``notes``).
-
-    An archive made since says ``no_caches``: the backup left every loop's caches out, so
-    nothing in it is one and all of it is written. What it holds below a cache directory is
-    state (another loop's state directory there, or what was state before a loop was set up
-    around it), and nothing is decided about it a second time: the undo backup takes whatever
-    is where a restore writes (``unlisted_state``)."""
+    unfinished then is in ``migrating``."""
     from . import backup, migrate
-    named = manifest.get("state_dirs") or []      # an archive is input from outside (#4026)
-    if not isinstance(named, list) or not all(isinstance(name, str) for name in named):
-        raise backup.BackupError("its manifest's state_dirs is not a list of paths")
-    kept = manifest["files"]
-    if manifest.get("no_caches") is not True:
-        caches = _Caches(manifest, [config.state_dir(loop) for loop in config.readable_loops()[0]])
-        kept = [entry for entry in kept if not caches.holds(entry["path"])]
-    manifest["caches"] = len({backup._path_key(entry["path"]) for entry in manifest["files"]}
-                             - {backup._path_key(entry["path"]) for entry in kept})
-    last = {backup._path_key(entry["path"]): entry for entry in kept}
+    last = {backup._path_key(entry["path"]): entry for entry in manifest["files"]}
     for key in [key for key, entry in last.items() if entry.get("kind") == "ledger"]:
         for suffix in ("-wal", "-shm", "-journal"):
             last.pop(key + suffix, None)

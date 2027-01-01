@@ -107,12 +107,12 @@ def caches(state_dirs, error, wanted=()) -> set[tuple[int, int]]:
     still name each cache once, and no walk takes what another left out (#4019). A regular file
     of such a name is not a cache.
 
-    Nor, for this call, is one with a ``wanted`` path below it: a restore's look for what it
-    overwrites has already dropped the cache files from those paths, so what is left there is
-    state (another loop's state directory inside a cache directory), and must be found."""
+    Nor, for this call, is one with a ``wanted`` path below it (told by real path, whichever
+    name reaches it): the undo backup of a restore takes the files that restore overwrites, and
+    a restore writes whatever its archive holds, in a cache directory or not."""
     found, above = set(), set()
     for folder in {os.path.dirname(want) for want in wanted}:
-        folder = os.path.realpath(folder)       # by where it is, whichever name reaches it
+        folder = os.path.realpath(folder)
         while folder not in above:
             above.add(folder)
             folder = os.path.dirname(folder)
