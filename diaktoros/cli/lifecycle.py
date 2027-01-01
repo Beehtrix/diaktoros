@@ -614,11 +614,13 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
     """What ``backup`` and ``migrate``'s automatic backup both print for what the archive left
     out (its manifest's ``skipped``), or None when it left nothing out (#1694): a writer's
     in-progress temp files and listed files that were gone by the time they were read; and, on a
-    line of their own, the cache directories it does not take (#3612; they end in ``/``)."""
+    line of their own, the cache directories it does not take (#3612; they end in ``/``), and
+    on another the symlinks it does not follow (#4015; ``PATH -> TARGET``)."""
     from ..state import backup
     left_out = backup.read_manifest(archive).get("skipped") or []
-    files = [name for name in left_out if not name.endswith("/")]
-    caches = [name for name in left_out if name.endswith("/")]
+    links = [name for name in left_out if " -> " in name]
+    files = [name for name in left_out if not name.endswith("/") and name not in links]
+    caches = [name for name in left_out if name.endswith("/") and name not in links]
     lines = []
     if files:
         lines.append(f"left out ({len(files)} file(s): a writer's in-progress temp files, or "
@@ -628,6 +630,10 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
         lines.append(f"left out ({len(caches)} cache director{'y' if len(caches) == 1 else 'ies'} "
                      "the host builds again): "
                      + ", ".join(caches[:5]) + (" ..." if len(caches) > 5 else ""))
+    if links:
+        lines.append(f"left out ({len(links)} symlink(s): a backup does not follow one below a "
+                     "directory it archives, so back up what each points to yourself): "
+                     + ", ".join(links[:5]) + (" ..." if len(links) > 5 else ""))
     return f"\n{before}".join(lines) or None     # ``before``: what the caller prints first
 
 
@@ -799,6 +805,11 @@ def _restore_from(args, archive: pathlib.Path) -> int:
     try:
         manifest = backup.read_manifest(archive)
         manifest["files"] = restore_checks.one_each(manifest)
+        gone = restore_checks.gone_links(manifest)
+        if gone:
+            print("\n".join([f"restore: REFUSED — {note}" for note in gone] + ["nothing was written"]))
+            return 2
+        restore_checks.live_readable(manifest)
         if args.dry_run:
             return _restore(args, manifest, archive)
         with migrate.hold() as left:

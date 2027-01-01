@@ -1,0 +1,372 @@
+"""Links and the backup, and what a restore says when it must refuse.
+
+A backup names every symlink it passes below a directory it archives (#4015), prunes the loops'
+caches in the host's directories too (#4029), fails when a walked root goes away under it
+(#4014), and says of a dead link at the home's ``state/`` what it says of any other (#4016).
+A restore gives a way out when a link's target is gone (#4009), says what stays behind a link
+it asks to be moved (#4010), and says what to do about a live registry or job store it cannot
+read (#3994). Each piece of advice is followed here, to show that it works.
+"""
+from __future__ import annotations
+
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_backup as tb  # noqa: E402
+from diaktoros import cli, config, routes  # noqa: E402
+from diaktoros.cli import common as cli_common  # noqa: E402
+from diaktoros.cli import lifecycle  # noqa: E402
+from diaktoros.state import backup, backup_walk  # noqa: E402
+
+GONE = "which is not there (is its disk mounted?)"
+
+
+class Fixture(tb.Base):
+    def setUp(self):
+        super().setUp()
+        self.disk = self.root / "disk"
+        self.disk.mkdir()
+        self.out = self.root / "b.tar.gz"
+
+    def put(self, files: dict):
+        for path, text in files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    def add_loop(self, name: str, state: Path):
+        one = json.loads((config.config_dir() / "one.json").read_text())
+        (config.config_dir() / f"{name}.json").write_text(json.dumps(
+            {**one, "id": name, "repo": f"owner/{name}", "state_dir": str(state)}))
+
+    def moved(self, where: Path) -> Path:
+        """Move directory ``where`` to the other disk and link it back; where it went."""
+        where.mkdir(parents=True, exist_ok=True)
+        target = self.disk / where.name
+        shutil.move(str(where), str(target))
+        where.symlink_to(target, target_is_directory=True)
+        return target
+
+    def archived(self, out: Path) -> set[str]:
+        return {entry["path"] for entry in backup.read_manifest(out)["files"]}
+
+    def restore(self, archive: Path, dry_run: bool = False):
+        return self.run_cmd(cli.cmd_restore, file=str(archive), dry_run=dry_run, force=True)
+
+    def defaults(self) -> list[Path]:
+        return sorted(backup.default_out().parent.glob("diaktoros-*.tar.gz"))
+
+
+class LinksBelow(Fixture):
+    """#4015: a symlink below a directory the backup archives is named, and never followed."""
+
+    def test_each_kind_of_link_is_named_with_where_it_points_and_nothing_behind_it_is_taken(self):
+        self.put({self.disk / "d" / "r.json": "{}", self.disk / "f.json": "{}"})
+        links = {self.state / "artifacts": self.disk / "d",            # to a directory
+                 self.state / "one.json": self.disk / "f.json",        # to a file
+                 self.state / "logs": self.disk / "nowhere",           # to nothing
+                 config.host_path("gate_failures") / "old": self.disk / "d"}   # in a host directory
+        for link, target in links.items():
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target)
+        code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
+        self.assertEqual(code, 0, text)
+        named = sorted(f"{link} -> {target}" for link, target in links.items())
+        self.assertEqual(sorted(backup.read_manifest(self.out)["skipped"]), named)
+        said = [line for line in text.splitlines() if line.startswith("left out (")]
+        self.assertEqual(len(said), 1, text)
+        self.assertTrue(said[0].startswith("left out (4 symlink(s): a backup does not follow"), said)
+        for name in named:
+            self.assertIn(name, said[0])
+        held = self.archived(self.out)
+        self.assertFalse([path for path in held if str(self.disk) in path or "artifacts" in path])
+        self.assertEqual(backup.verify(self.out)[1], [])
+
+    def test_a_link_to_another_loops_state_directory_is_not_called_left_out(self):
+        """That loop's own walk archives it, however the loop file spells the directory."""
+        self.put({self.disk / "two" / "queue.json": "{}", self.disk / "three" / "queue.json": "{}"})
+        (self.state / "two").symlink_to(self.disk / "two")
+        (self.state / "three").symlink_to(self.disk / "three")
+        self.add_loop("two", self.state / "two")            # named through the link
+        self.add_loop("three", self.disk / "three")         # named directly
+        code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(backup.read_manifest(self.out)["skipped"], [])
+        self.assertNotIn("left out", text)
+        self.assertLessEqual({str(self.state / "two" / "queue.json"),
+                              str(self.disk / "three" / "queue.json")}, self.archived(self.out))
+
+    def test_a_linked_cache_directory_is_named_once_as_a_cache(self):
+        self.put({self.disk / "deps" / "c": "cache"})
+        (self.state / "deps").symlink_to(self.disk / "deps")
+        code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
+        self.assertEqual(backup.read_manifest(self.out)["skipped"], [f"{self.state / 'deps'}/"])
+        self.assertIn("left out (1 cache directory", text)
+        self.assertNotIn("symlink(s)", text)
+
+    def test_two_loops_with_one_state_directory_name_a_link_once(self):
+        (self.state / "logs").symlink_to(self.disk)
+        self.add_loop("two", self.state)
+        backup.create(self.out)
+        self.assertEqual(backup.read_manifest(self.out)["skipped"],
+                         [f"{self.state / 'logs'} -> {self.disk}"])
+
+    def test_each_kind_of_thing_left_out_has_a_line_of_its_own_after_the_callers_prefix(self):
+        self.put({self.state / "deps" / "c": "cache"})
+        (self.state / "logs").symlink_to(self.disk)
+        self.live_temp(self.state / ".queue.json.abcd1234.dktmp")
+        backup.create(self.out)
+        said = lifecycle._left_out(self.out, "backup: ").split("\nbackup: ")
+        self.assertEqual([line.split(":")[0].split(" ", 3)[3] for line in said],
+                         ["file(s)", "cache directory the host builds again)", "symlink(s)"])
+
+    def test_the_undo_backup_of_a_restore_names_the_link_and_the_restore_says_nothing_new(self):
+        """A restore never writes behind a link, so its undo backup loses nothing there."""
+        backup.create(self.out)
+        (self.state / "logs").symlink_to(self.disk)
+        for dry_run in (True, False):
+            code, text = self.restore(self.out, dry_run)
+            self.assertEqual(code, 0, text)
+            self.assertNotIn("left out", text)
+        undo = max(self.root.rglob("diaktoros-pre-restore-*.tar.gz"), key=lambda p: p.stat().st_mtime)
+        self.assertEqual(backup.read_manifest(undo)["skipped"], [f"{self.state / 'logs'} -> {self.disk}"])
+
+
+class CachesInAHostDirectory(Fixture):
+    def test_a_loops_caches_inside_the_gate_failure_ledger_are_left_out_of_that_walk_too(self):
+        """#4029: the output said they were left out while the host's walk archived them."""
+        ledger = config.host_path("gate_failures")
+        inner = ledger / "x"
+        self.put({inner / "deps" / "c": "cache", inner / "queue.json": "{}",
+                  ledger / "ci-cache" / "kept.json": "{}"})
+        self.add_loop("two", inner)
+        code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
+        self.assertEqual(code, 0, text)
+        held = self.archived(self.out)
+        self.assertNotIn(str(inner / "deps" / "c"), held)
+        self.assertIn(f"left out (1 cache directory the host builds again): {inner / 'deps'}/", text)
+        self.assertLessEqual({str(inner / "queue.json"), str(ledger / "ci-cache" / "kept.json")},
+                             held, "a ci-cache/ that is no loop's is state")
+
+
+class RootGoesAway(Fixture):
+    """#4014: a walked root that is gone by the walk, or by the read, fails the backup."""
+
+    def setUp(self):
+        super().setUp()
+        self.target = self.moved(self.state)
+        for _ in range(2):
+            self.assertEqual(self.run_cmd(cli.cmd_backup, out=None, keep=5)[0], 0)
+        self.before = self.defaults()
+        self.assertEqual(len(self.before), 2)
+
+    def refused(self, saying: str):
+        code, text = self.run_cmd(cli.cmd_backup, out=None, keep=1)
+        self.assertEqual(code, 2, text)
+        self.assertIn(saying, text)
+        self.assertEqual(self.defaults(), self.before, "the older archives are kept")
+
+    def at(self, function: str, then):
+        real = getattr(backup_walk, function)
+
+        def first(*args, **kwargs):
+            then(args)
+            return real(*args, **kwargs)
+        return mock.patch.object(backup_walk, function, first)
+
+    def test_the_disk_goes_before_the_walk_opens_the_root(self):
+        def unmount(args):
+            if args[0] == self.state and self.target.exists():
+                self.target.rename(self.disk / "unmounted")
+        with self.at("entries", unmount):
+            self.refused(f"cannot read {self.state}: it is a symlink to {self.target}, {GONE}")
+
+    def test_an_ordinary_root_removed_before_the_walk_opens_it(self):
+        self.state.unlink()
+        shutil.move(str(self.target), str(self.state))
+
+        def remove(args):
+            if args[0] == self.state and self.state.exists():
+                self.state.rename(self.disk / "removed")
+        with self.at("entries", remove):
+            self.refused(f"cannot read {self.state}: it was there a moment ago and is gone")
+
+    def test_the_disk_goes_before_the_files_are_read(self):
+        def unmount(args):
+            if self.state in Path(args[1]).parents and self.target.exists():
+                self.target.rename(self.disk / "unmounted")
+        with self.at("add", unmount):
+            self.refused(f"cannot read {self.state / 'queue.json'}: ")
+
+    def test_a_subdirectory_cleaned_up_before_its_files_are_read_is_still_passed_over(self):
+        self.put({self.target / "artifacts" / "7" / "turn.log": "a log"})
+
+        def clean(args):
+            shutil.rmtree(self.target / "artifacts", ignore_errors=True)
+        with self.at("add", clean):
+            code, text = self.run_cmd(cli.cmd_backup, out=None, keep=5)
+        self.assertEqual(code, 0, text)
+        self.assertIn(str(self.state / "artifacts" / "7" / "turn.log"), text)
+        self.assertEqual(len(self.defaults()), 3)
+
+
+class StateOfTheHome(Fixture):
+    def test_a_dead_link_at_the_homes_state_directory_reads_like_any_other_dead_link(self):
+        """#4016: it was a bare "[Errno 17] File exists". Mounting the disk is the way out."""
+        state = config.home() / "state"
+        target = self.moved(state)
+        for _ in range(2):
+            self.assertEqual(self.run_cmd(cli.cmd_backup, out=None, keep=5)[0], 0)
+        before = sorted(target.glob("**/diaktoros-2*.tar.gz")) or self.defaults()
+        target.rename(self.disk / "unmounted")
+        code, text = self.run_cmd(cli.cmd_backup, out=None, keep=1)
+        self.assertEqual((code, text.strip()), (2, f"cannot back up: cannot read {state}: it is a "
+                                                   f"symlink to {target}, {GONE}"))
+        (self.disk / "unmounted").rename(target)            # the disk is mounted again
+        self.assertEqual(before, sorted(target.glob("**/diaktoros-2*.tar.gz")) or self.defaults())
+        code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
+        self.assertEqual(code, 0, text)
+
+
+    def test_the_folder_of_the_copy_locks_is_examined_the_same_way(self):
+        """The other ``mkdir`` a backup makes before it looks at anything (#4016)."""
+        from diaktoros.state import backup_pause, migrate
+        folder = migrate.copy_locks()
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        folder.symlink_to(self.disk / "nowhere")
+        with self.assertRaises(backup.BackupError) as raised, backup_pause.copying():
+            pass
+        self.assertEqual(str(raised.exception), f"cannot read {folder}: it is a symlink to "
+                                                f"{self.disk / 'nowhere'}, {GONE}")
+
+
+class RestoreSaysWhatToDo(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.put({self.state / "artifacts" / "r.json": "{}",
+                  config.host_path("gate_failures") / "g.json": "{}"})
+        backup.create(self.out)
+
+    def follow(self, text: str):
+        """Run the ``mv`` a refusal gives, as printed."""
+        command = re.search(r"`(mv [^`]+)`", text).group(1)
+        subprocess.run(shlex.split(command), check=True)
+
+    def test_a_link_whose_target_is_gone_is_said_once_with_the_way_out(self):
+        """#4009: the disk failed and the archive is what is left."""
+        cases = {"a loop's state directory": self.state,
+                 "a directory below it": self.state / "artifacts",
+                 "the state root": config.host_path("state_root"),
+                 "the gate-failure ledger": config.host_path("gate_failures")}
+        for what, link in cases.items():
+            with self.subTest(what=what):
+                target = self.moved(link)
+                target.rename(self.disk / f"{link.name}.unmounted")
+                for dry_run in (True, False):
+                    code, text = self.restore(self.out, dry_run)
+                    self.assertEqual(code, 2, text)
+                    self.assertEqual(text.count("REFUSED"), 1, text)
+                    self.assertIn(f"restore: REFUSED — {link} is a symlink (to {target}, {GONE})", text)
+                    self.assertTrue(text.rstrip().endswith("nothing was written"), text)
+                self.follow(text)
+                self.assertTrue(Path(f"{link}.link").is_symlink())
+                code, text = self.restore(self.out)
+                self.assertEqual(code, 0, text)
+                self.assertFalse(link.is_symlink())
+                self.assertEqual((self.state / "artifacts" / "r.json").read_text(), "{}")
+
+    def test_a_link_to_a_single_file_is_not_promised_an_ordinary_directory(self):
+        self.moved(self.state).rename(self.disk / "aside")
+        (self.disk / self.state.name).write_text("a file")
+        for dry_run in (True, False):
+            code, text = self.restore(self.out, dry_run)
+            self.assertEqual(code, 2, text)
+            self.assertNotIn("ordinary directory", text)
+            self.assertNotIn("mv ", text)
+
+    def test_a_dead_link_where_a_file_goes_is_not_taken_for_a_moved_directory(self):
+        (self.state / "queue.json").unlink()
+        (self.state / "queue.json").symlink_to(self.disk / "nowhere")
+        for dry_run in (True, False):
+            code, text = self.restore(self.out, dry_run)
+            self.assertEqual(code, 2, text)
+            self.assertIn(f"({self.state / 'queue.json'} is a symlink)", text)
+            self.assertNotIn("mv ", text)
+
+    def test_a_dead_link_that_is_not_this_installs_gets_no_command(self):
+        """The archive is not trusted: a path it names outside the plugin's places is refused
+        as before, without a ``mv`` for somebody else's link."""
+        elsewhere = self.root / "elsewhere"
+        elsewhere.symlink_to(self.root / "nowhere")
+        aimed = self.root / "aimed.tar.gz"
+
+        def aim(manifest):
+            manifest["files"][0]["path"] = str(elsewhere / "x.json")
+        tb.rewrite_manifest(self.out, aimed, aim)
+        for dry_run in (True, False):
+            code, text = self.restore(aimed, dry_run)
+            self.assertEqual(code, 2, text)
+            self.assertNotIn("mv ", text)
+            self.assertIn(f"cannot read {elsewhere / 'x.json'}: {elsewhere} is a symlink to", text)
+
+    def test_the_advice_says_what_stays_behind_the_link_and_following_it_leaves_that_there(self):
+        """#4010: ``state/`` of the home holds more than the plugin's files."""
+        state = config.home() / "state"
+        target = self.moved(state)
+        (target / "other-tool.json").write_text("not the plugin's")
+        code, text = self.restore(self.out, dry_run=True)
+        self.assertEqual(code, 2, text)
+        self.assertIn("anything else in the directory stays where the link pointed", text)
+        self.assertIn("restore: will overwrite ", text)     # a live link: refused where it was
+        self.follow(text)
+        code, text = self.restore(self.out)
+        self.assertEqual(code, 0, text)
+        self.assertFalse((state / "other-tool.json").exists())
+        self.assertEqual((target / "other-tool.json").read_text(), "not the plugin's")
+        self.assertEqual((self.state / "queue.json").read_text(), '{"owner/one#7": {"head": "abc"}}')
+
+    def test_a_damaged_route_registry_is_refused_with_what_to_do_and_doing_it_works(self):
+        """#3994: a damaged registry is a reason to restore."""
+        registry = routes.subs_path()
+        registry.write_text(registry.read_text()[:40])
+        for dry_run in (True, False):
+            code, text = self.restore(self.out, dry_run)
+            self.assertEqual(code, 2, text)
+            self.assertIn(f"cannot restore: cannot read the route registry {registry}: it is not JSON",
+                          text)
+            self.assertIn(". Repair that file, or move it aside and restore again", text)
+            self.assertNotIn("job", text)
+        registry.rename(registry.with_name("subs.json.damaged"))
+        code, text = self.restore(self.out)
+        self.assertEqual(code, 0, text)
+        self.assertIn("one-review", json.loads(registry.read_text()))
+
+    def test_a_job_store_that_cannot_be_read_is_refused_with_what_moving_it_costs(self):
+        readable = []
+
+        def jobs(loop):
+            return (self.jobs, "") if readable else (None, "jobs.json is not JSON")
+        with mock.patch.object(cli_common, "_cron_jobs", jobs):
+            for dry_run in (True, False):
+                code, text = self.restore(self.out, dry_run)
+                self.assertEqual(code, 2, text)
+                self.assertIn("cannot restore: cannot read the scheduler's job store: jobs.json is "
+                              "not JSON. Repair that file, or move it aside and restore again; moving "
+                              "the job store takes every other scheduled job with it, so put those "
+                              "back afterwards", text)
+            readable.append(True)                           # repaired, or moved aside
+            code, text = self.restore(self.out)
+        self.assertEqual(code, 0, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

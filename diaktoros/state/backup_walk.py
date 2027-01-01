@@ -100,7 +100,13 @@ _ROOT = os.O_RDONLY | os.O_DIRECTORY                 # a walked root: its own na
 _roots: dict[pathlib.Path, tuple[int, int]] = {}
 
 
-def caches(state_dirs, error, wanted=()) -> set[tuple[int, int]]:
+class Pruned(set):
+    """``caches``' answer: the cache directories, and in ``roots`` the state directories asked
+    about, each as device and inode."""
+    roots: frozenset = frozenset()
+
+
+def caches(state_dirs, error, wanted=()) -> Pruned:
     """What the cache directories of these loop state directories are, each as its device and
     inode: ``hostdirs.CACHE_DIRS`` directly in one. By what it is, not by how it is spelled or
     where a walk meets it: one loop's state directory inside another's, or two loops sharing one,
@@ -110,13 +116,17 @@ def caches(state_dirs, error, wanted=()) -> set[tuple[int, int]]:
     Nor, for this call, is one with a ``wanted`` path below it (told by real path, whichever
     name reaches it): the undo backup of a restore takes the files that restore overwrites, and
     a restore writes whatever its archive holds, in a cache directory or not."""
-    found, above = set(), set()
+    found, above, roots = Pruned(), set(), set()
     for folder in {os.path.dirname(want) for want in wanted}:
         folder = os.path.realpath(folder)
         while folder not in above:
             above.add(folder)
             folder = os.path.dirname(folder)
     for root in state_dirs:
+        try:
+            roots.add(_same(root))
+        except OSError:                 # not there, or not to be examined: its walk says which
+            pass
         for name in sorted(hostdirs.CACHE_DIRS):
             path = pathlib.Path(root) / name
             try:
@@ -130,13 +140,16 @@ def caches(state_dirs, error, wanted=()) -> set[tuple[int, int]]:
             if not stat.S_ISREG(seen.st_mode):
                 if os.path.realpath(path) not in above:
                     found.add((seen.st_dev, seen.st_ino))
+    found.roots = frozenset(roots)
     return found
 
 
 def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Path]:
     """Every regular file under directory ``root``, sorted. A directory that cannot be listed,
     or an entry that cannot be examined, raises ``error``; one gone by its turn was cleaned up,
-    and is passed over. A symlink is neither entered nor taken.
+    and is passed over. A symlink is neither entered nor taken: it is added to ``pruned`` as
+    ``PATH -> TARGET``, so the archive says so (#4015), unless it leads to a loop's state
+    directory (``prune.roots``), which that loop's own walk takes.
 
     What a caller gets was a regular file when the walk held its directory open. Nothing here is
     for asking again by name: a name is resolved through directories that may have changed, and
@@ -161,6 +174,9 @@ def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Pa
         try:
             handle = os.open(name, _DIR if parent is not None else _ROOT, dir_fd=parent)
         except FileNotFoundError:
+            if parent is None:          # the root: a caller examined it a moment ago (#4014)
+                _dead_link(root, error)
+                raise error(f"cannot read {root}: it was there a moment ago and is gone") from None
             return
         except OSError as exc:
             raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
@@ -187,14 +203,28 @@ def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Pa
                     enter(name, folder / name, handle)
                 elif stat.S_ISREG(mode):
                     found.append(folder / name)
+                elif stat.S_ISLNK(mode) and pruned is not None:
+                    try:
+                        if _same(name, handle) in getattr(prune, "roots", ()):
+                            continue
+                    except OSError:     # dead, or not to be followed: named all the same
+                        pass
+                    try:
+                        link = f"{folder / name} -> {os.readlink(name, dir_fd=handle)}"
+                    except OSError:
+                        continue        # gone since
+                    if link not in pruned:
+                        pruned.append(link)
         finally:
             os.close(handle)
     enter(root, root, None)
     return sorted(found)
 
 
-def _same(handle: int) -> tuple[int, int]:
-    seen = os.fstat(handle)
+def _same(what, folder: int | None = None) -> tuple[int, int]:
+    """Device and inode of ``what``: an open descriptor, or a name (in ``folder`` when given),
+    a symlink followed."""
+    seen = os.stat(what, dir_fd=folder)
     return seen.st_dev, seen.st_ino
 
 
@@ -208,7 +238,10 @@ def _open(source: pathlib.Path) -> int:
         return os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     root = max(under, key=lambda found: len(found.parts))
     *folders, name = source.relative_to(root).parts
-    handle = os.open(root, _ROOT)
+    try:
+        handle = os.open(root, _ROOT)
+    except FileNotFoundError as exc:    # the walked root, not a file cleaned up below it (#4014)
+        raise OSError(errno.ESTALE, "is gone since it was listed", str(root)) from exc
     try:
         if _same(handle) != _roots[root]:
             raise OSError(errno.ESTALE, "is not the directory that was listed", str(root))

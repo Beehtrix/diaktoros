@@ -164,7 +164,8 @@ def field_problems(entry: dict, live, claims: list) -> list[str]:
 def _misplaced(target: pathlib.Path, linked: bool) -> str:
     """Why ``target`` is not written. ``target`` comes from the archive, which is not trusted, so
     what it says to do is decided by this install alone: a way out is offered only for the one
-    case it fits, a directory of the plugin's that was moved and linked back (#3961)."""
+    case it fits, a directory of the plugin's that was moved and linked back (#3961), its
+    target there or not (#4009)."""
     plain = (f"{target}: outside this plugin's places (the Hermes home, the loop files' "
              "directory and the archive's state directories) or behind a symlink")
     links = [step for step in [*reversed(target.parents), target] if os.path.islink(step)]
@@ -174,14 +175,52 @@ def _misplaced(target: pathlib.Path, linked: bool) -> str:
     home = pathlib.Path(os.path.abspath(config.home()))
     ours = home in link.parents or link in {pathlib.Path(os.path.abspath(config.state_dir(loop)))
                                             for loop in config.readable_loops()[0]}
-    if not ours or not os.path.isdir(link):     # the outermost link: moving it clears the path
-        return f"{plain} ({link} is a symlink)"
-    return (f"{link} is a symlink (to {os.path.realpath(link)}): a restore never writes to a "
+    gone = link != target and not os.path.exists(link)      # a directory's link, dead
+    if not ours or not (gone or os.path.isdir(link)):   # the outermost link: moving it clears
+        return f"{plain} ({link} is a symlink)"        # the path; one to a file is no directory
+    where = (f"{os.readlink(link)}, which is not there (is its disk mounted?)" if gone
+             else os.path.realpath(link))
+    return (f"{link} is a symlink (to {where}): a restore never writes to a "
             f"path behind a symlink, so nothing under it can be put back. Move the link aside "
             f"(`mv {shlex.quote(str(link))} {shlex.quote(f'{link}.link')}`) and restore again: "
             "the files this archive holds for that directory are written to an ordinary "
-            "directory at that path. To keep them where the link pointed, move that directory "
+            "directory at that path, and anything else in the directory stays where the link "
+            "pointed. To keep them where the link pointed, move that directory "
             "there afterwards and link it back")
+
+
+def gone_links(manifest: dict) -> list[str]:
+    """What to say, once for each link, when a symlink of this install's on the way to a file
+    the archive holds points to nothing (#4009): that is what a directory moved to another disk
+    looks like once the disk has failed, which is when a restore is wanted. Asked before
+    anything else is read, since every other look at such a path fails on the link."""
+    notes: list[str] = []
+    for entry in manifest["files"]:
+        target = pathlib.Path(entry["path"])
+        link = next((step for step in [*reversed(target.parents), target]
+                     if os.path.islink(step)), None)
+        if link is not None and not os.path.exists(link):
+            note = _misplaced(target, True)
+            if note.startswith(f"{link} ") and note not in notes:       # one of this install's
+                notes.append(note)
+    return notes
+
+
+def live_readable(manifest: dict) -> None:
+    """Raise ``BackupError`` when the live route registry, or the job store an archive with a
+    watchdog job is compared with, cannot be read, saying what to do about it (#3994): a
+    damaged one is a reason to restore."""
+    from . import backup, backup_reads
+    reads = [(backup_reads.all_routes, "")]
+    if manifest.get("cron"):
+        reads.append((backup_reads.watchdog_job, "; moving the job store takes every other "
+                      "scheduled job with it, so put those back afterwards"))
+    for read, cost in reads:
+        try:
+            read(backup.BackupError)
+        except backup.BackupError as exc:
+            raise backup.BackupError(f"{exc}. Repair that file, or move it aside and restore "
+                                     f"again{cost}") from exc
 
 
 def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:
