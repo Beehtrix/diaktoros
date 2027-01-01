@@ -361,10 +361,8 @@ def _listed_files(loops: list[dict], lock: bool = True, listed=None) -> tuple[
     state directory. The ledger is added later."""
     files: list[tuple[pathlib.Path, pathlib.Path | bytes | None, str]] = []
     files += _loop_files(lock, listed)
-    for key in backup_walk.HOST_FILES:
-        path = config.host_path(key)
-        if stat.S_ISREG(backup_walk.kind(path, BackupError) or 0):
-            files.append((path, path, "file"))
+    for path in backup_walk.host_files(BackupError):
+        files.append((path, path, "file"))
     skipped: list[str] = []
     for key in backup_walk.HOST_DIRS:
         for path in _regular_files(config.host_path(key), skipped):

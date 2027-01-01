@@ -253,6 +253,24 @@ class LinkToNothing(Fixture):
                 (disk / linked.name).rename(linked)
                 loop_file.write_text(usual)
 
+    def test_each_symlinked_host_file_stops_the_backup(self):
+        """#3993: a symlinked host file stops the backup, names the link, and keeps old archives."""
+        @contextlib.contextmanager
+        def linked(item: Path):
+            disk = self.moved(item)
+            try:
+                yield
+            finally:
+                item.unlink()
+                (disk / item.name).rename(item)
+
+        for key in backup_walk.HOST_FILES:
+            with self.subTest(host_file=key):
+                item = config.host_path(key)
+                item.parent.mkdir(parents=True, exist_ok=True)
+                item.write_text("{}")
+                self.refused(f"cannot back up symlinked host file {item}", linked(item))
+
     def test_a_path_that_is_really_not_there_is_still_absent(self):
         """Nothing on the way is a dead link: a missing directory, and one below a live link."""
         missing = self.root / "no" / "such" / "place"
