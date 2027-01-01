@@ -40,6 +40,7 @@ class FixerWrites:
         # Validation precedes consuming the capability, but no write can be replayed.
         safe_push._manifest(request["manifest"])
         self._used = True
+        self._push_wrote_nothing = False
         try:
             # Lock covers the final host policy read and the complete ref operation.
             # Disable cannot return while an authorized push is still in progress.
@@ -60,7 +61,13 @@ class FixerWrites:
                         self.scope.run_id, self.scope.repo, self.scope.number,
                         self.scope.head):
                     raise broker_ipc.ProtocolError('fixer push not authorized at run admission')
-                result = self._push_under_intent(supervisor, current_loop, request)
+                try:
+                    result = self._push_under_intent(supervisor, current_loop, request)
+                except (safe_push.scope_lock.ScopeHold, safe_push.PreWrite):
+                    # #4066: the push definitely wrote nothing and withdrew its intent;
+                    # the turn may still end with the decline its prompt asks for.
+                    self._push_wrote_nothing = True
+                    raise
         except (broker.BrokerDenied, broker_ipc.ProtocolError):
             raise
         except Exception:
@@ -69,6 +76,15 @@ class FixerWrites:
             raise
         self._pushed_head = result["new_head"]
         return result
+
+    def _capability_ok(self, operation: str, decline: str) -> bool:
+        """Whether the turn may still make this write (#4066: one decline after a push that
+        definitely wrote nothing: PreWrite or ScopeHold, never a PushFailure)."""
+        if self._used and not (operation == "request_review" and self._pushed_head):
+            if not (decline and getattr(self, "_push_wrote_nothing", False) and not self._pushed_head):
+                return False
+            self._push_wrote_nothing = False   # one decline per refused push
+        return True
 
     def _record_note(self, request: dict) -> dict:
         """Keep the fixer's note on the host (#2789, ``fixer_notes``) for the next fix turn at

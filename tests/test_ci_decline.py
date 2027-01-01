@@ -261,6 +261,43 @@ class ConflictDecline(Decline):
         self.assertEqual((self.declines(), self.notices), ([], []))
         self.assertEqual(self.person(), "")
 
+    def test_a_conflict_turn_can_decline_after_a_push_that_definitely_wrote_nothing(self):
+        # #4066: a push refused by PreWrite or a ScopeHold wrote nothing and withdrew its
+        # intent, so the conflict turn's prompt still reaches its decline comment.
+        for refusal in (base.safe_push.PreWrite("write denied: PR branch moved"),
+                        base.safe_push.scope_lock.ScopeHold("another turn holds this scope")):
+            with self.subTest(refusal=type(refusal).__name__):
+                self.setUp()
+                with mock.patch.object(base.safe_push, "push", side_effect=refusal), \
+                        self.serving() as server:
+                    self.assertFalse(self.send(server, {"operation": "push",
+                                                        "manifest": base.manifest()})["ok"])
+                    result = self.decline(server, "needs-a-person", CONFLICT_WHY)
+                    self.assertTrue(result["ok"], result)
+                    self.assertEqual(result["result"]["answers"], "posted")
+                    self.assertTrue(server.completed)
+                    self.assertFalse(self.decline(server, "needs-a-person", CONFLICT_WHY)["ok"])
+                posts = self.fake.posts()
+                self.assertEqual(len(posts), 1)
+                self.assertIn("Conflict resolution declined (needs-a-person): no push.",
+                              posts[0][1]["body"])
+                self.assertEqual([tuple(r) for r in self.declines()],
+                                 [(self.run_id, 7, HEAD, "needs-a-person", CONFLICT_WHY)])
+                self.assertIsNone(Supervisor(self.db).get("fix")["push_intent"])
+
+    def test_a_conflict_decline_is_refused_after_a_push_that_may_have_written(self):
+        # A PushFailure crossed the attempt boundary and may have written: never unspent.
+        with mock.patch.object(base.safe_push, "push",
+                               side_effect=base.safe_push.PushFailure("git push failed after the attempt began")), \
+                self.serving() as server:
+            self.assertFalse(self.send(server, {"operation": "push",
+                                                "manifest": base.manifest()})["ok"])
+            refused = self.decline(server, "needs-a-person", CONFLICT_WHY)
+            self.assertFalse(refused["ok"])
+            self.assertIn("every write from this turn is refused", refused["error"])
+        self.assertEqual((self.fake.posts(), self.declines(), self.notices), ([], [], []))
+        self.assertTrue(Supervisor(self.db).post_write_hold(REPO, 7))
+
     def test_the_conflict_prompt_says_to_decline_not_just_summarize(self):
         text = " ".join(prompts.ISOLATED_CONFLICT.split())
         self.assertIn("--decline needs-a-person`", text)

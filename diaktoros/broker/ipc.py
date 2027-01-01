@@ -619,7 +619,7 @@ class RunBroker(broker_issues.IssueWrites, fixer_writes.FixerWrites):
             raise ProtocolError("fixer must publish a confirmed push first")
         if not isinstance(verdict, str) or not isinstance(body, str) or len(body.encode()) > MAX_BODY:
             raise ProtocolError("invalid review fields")
-        if self._used and not (operation == "request_review" and self._pushed_head):
+        if not self._capability_ok(operation, decline):
             raise ProtocolError("run capability already used")
         answers = operation == "request_review" and body != ""
         if answers:
