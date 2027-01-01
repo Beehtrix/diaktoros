@@ -14,6 +14,8 @@ import pathlib
 import stat
 import tarfile
 
+from .. import hostdirs
+
 # The host's own files and directories (keys of ``config.HOST_FILES``) an archive holds, beside
 # the loop files, each loop's state directory and the ledger. The host notice destination and its
 # state were left out, so a restore came back with "not set" (#3540).
@@ -23,10 +25,52 @@ HOST_DIRS = ("gate_failures", "host_notice_state")
 
 def kind(path: pathlib.Path, error, follow: bool = False) -> int | None:
     """``path``'s own mode (a symlink's, not its target's, unless ``follow``); None when it is
-    not there. Anything else that keeps it from being examined raises ``error``."""
+    not there. Anything else that keeps it from being examined raises ``error``.
+
+    A symlink whose target is not there is not "not there": the link is, and what it stands for
+    cannot be read. It is what a directory moved to another disk looks like while that disk is
+    not mounted, and it raises (``_dead_link``), wherever on the path the link is."""
     try:
         return (path.stat() if follow else path.lstat()).st_mode
     except FileNotFoundError:
+        _dead_link(path, error)
+        return None
+    except OSError as exc:
+        raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
+
+
+def _dead_link(path: pathlib.Path, error) -> None:
+    """Raise ``error`` when ``path`` is not there because a symlink on the way to it, or ``path``
+    itself, points to nothing. Each name is looked at from the top down: the first that is
+    really not there ends the search, and everything above it was there."""
+    for step in [*reversed(path.parents), path]:
+        try:
+            if not stat.S_ISLNK(os.lstat(step).st_mode):
+                continue
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise error(f"cannot read {step}: {exc.strerror or exc}") from exc
+        try:
+            os.stat(step)
+        except FileNotFoundError:
+            try:
+                target = os.readlink(step)
+            except OSError:
+                target = "a place that cannot be read"
+            raise error(f"cannot read {path}: {'it' if step == path else step} is a symlink to "
+                        f"{target}, which is not there (is its disk mounted?)") from None
+        except OSError as exc:
+            raise error(f"cannot read {step}: {exc.strerror or exc}") from exc
+
+
+def size(path: pathlib.Path, error) -> int | None:
+    """The size of the file at ``path``; None when it is not there. Anything else that keeps it
+    from being examined raises ``error``: "could not look" is not "empty" (#3963)."""
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        _dead_link(path, error)
         return None
     except OSError as exc:
         raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
@@ -34,25 +78,62 @@ def kind(path: pathlib.Path, error, follow: bool = False) -> int | None:
 
 def named(folder: pathlib.Path, suffix: str, error) -> list[pathlib.Path]:
     """The entries of ``folder`` whose name ends with ``suffix``, sorted; none when ``folder`` is
-    not there or is no directory. A symlink to a directory is followed, as it always was.
+    not there. A symlink to a directory is followed, as it always was; one to nothing, or a
+    ``folder`` that is no directory, raises ``error`` (``kind``).
     ``Path.glob`` answers "nothing" for a directory that may not be listed: with the loop files'
     directory that was a backup with no loops in it, which verified and pruned (#3538)."""
     try:
         with os.scandir(folder) as listing:
             return sorted(folder / entry.name for entry in listing if entry.name.endswith(suffix))
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError:
+        kind(folder, error, follow=True)        # a link to nothing is there, and raises
         return []
     except OSError as exc:
         raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
 
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-# Every directory ``entries`` has walked, as it was spelled. A file under one is opened by ``add``
-# through it, a component at a time: what was listed below a root is read below that root.
-_roots: set[pathlib.Path] = set()
+_ROOT = os.O_RDONLY | os.O_DIRECTORY                 # a walked root: its own name may be a symlink
+# Every directory ``entries`` has walked, as it was spelled, with what it was then (device and
+# inode). A file under one is opened by ``add`` through it, a component at a time, and only when
+# the root is still that directory: what was listed below a root is read below that root.
+_roots: dict[pathlib.Path, tuple[int, int]] = {}
 
 
-def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
+def caches(state_dirs, error, wanted=()) -> set[tuple[int, int]]:
+    """What the cache directories of these loop state directories are, each as its device and
+    inode: ``hostdirs.CACHE_DIRS`` directly in one. By what it is, not by how it is spelled or
+    where a walk meets it: one loop's state directory inside another's, or two loops sharing one,
+    still name each cache once, and no walk takes what another left out (#4019). A regular file
+    of such a name is not a cache.
+
+    Nor, for this call, is one with a ``wanted`` path below it (told by real path, whichever
+    name reaches it): the undo backup of a restore takes the files that restore overwrites, and
+    a restore writes whatever its archive holds, in a cache directory or not."""
+    found, above = set(), set()
+    for folder in {os.path.dirname(want) for want in wanted}:
+        folder = os.path.realpath(folder)
+        while folder not in above:
+            above.add(folder)
+            folder = os.path.dirname(folder)
+    for root in state_dirs:
+        for name in sorted(hostdirs.CACHE_DIRS):
+            path = pathlib.Path(root) / name
+            try:
+                seen = os.lstat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                # No such cache, no state directory, or a file where it should be (#4023): the
+                # walk of that directory says which, and stops on a dead link.
+                continue
+            except OSError as exc:
+                raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
+            if not stat.S_ISREG(seen.st_mode):
+                if os.path.realpath(path) not in above:
+                    found.add((seen.st_dev, seen.st_ino))
+    return found
+
+
+def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Path]:
     """Every regular file under directory ``root``, sorted. A directory that cannot be listed,
     or an entry that cannot be examined, raises ``error``; one gone by its turn was cleaned up,
     and is passed over. A symlink is neither entered nor taken.
@@ -64,50 +145,73 @@ def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
     The walk holds each directory open and examines, lists and enters its entries through that
     handle, never following a symlink: a directory replaced by a symlink after it was examined is
     an error, not a way into another tree. Each entry is told from a directory by its own
-    ``lstat``; ``os.walk`` asks ``DirEntry.is_dir()`` and takes an error there for "a file"."""
+    ``lstat``; ``os.walk`` asks ``DirEntry.is_dir()`` and takes an error there for "a file".
+
+    ``root`` itself is opened by name, and a symlink to a directory is followed: a state
+    directory moved to another disk and linked back is backed up under its usual path (#3961).
+
+    An entry that is one of ``prune`` (device and inode: the loops' caches, ``caches``, #3612)
+    is passed over wherever the walk meets it: a directory is not entered, and a symlink to one,
+    which is never followed, is not taken either. Each is added to ``pruned`` when given, once,
+    with a trailing ``/``, so the archive says what it did not take. A directory that merely has
+    such a name, anywhere, is like any other."""
     found: list[pathlib.Path] = []
 
     def enter(name, folder: pathlib.Path, parent: int | None) -> None:
         try:
-            handle = os.open(name, _DIR, dir_fd=parent)
+            handle = os.open(name, _DIR if parent is not None else _ROOT, dir_fd=parent)
         except FileNotFoundError:
             return
         except OSError as exc:
             raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
         try:
+            if parent is None:
+                _roots[root] = _same(handle)
             try:
                 with os.scandir(handle) as listing:
-                    names = [entry.name for entry in listing]
+                    names = sorted(entry.name for entry in listing)
             except OSError as exc:
                 raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
             for name in names:
                 try:
-                    mode = os.lstat(name, dir_fd=handle).st_mode
+                    seen = os.lstat(name, dir_fd=handle)
                 except FileNotFoundError:
                     continue
                 except OSError as exc:
                     raise error(f"cannot read {folder / name}: {exc.strerror or exc}") from exc
-                if stat.S_ISDIR(mode):
+                mode = seen.st_mode
+                if (seen.st_dev, seen.st_ino) in prune:
+                    if pruned is not None and f"{folder / name}/" not in pruned:
+                        pruned.append(f"{folder / name}/")
+                elif stat.S_ISDIR(mode):
                     enter(name, folder / name, handle)
                 elif stat.S_ISREG(mode):
                     found.append(folder / name)
         finally:
             os.close(handle)
-    _roots.add(root)
     enter(root, root, None)
     return sorted(found)
 
 
+def _same(handle: int) -> tuple[int, int]:
+    seen = os.fstat(handle)
+    return seen.st_dev, seen.st_ino
+
+
 def _open(source: pathlib.Path) -> int:
     """A read-only descriptor on file ``source``, no symlink followed below the walked root it
-    is under (``_roots``; the deepest one), nor at the file itself."""
+    is under (``_roots``; the deepest one), nor at the file itself. The root must still be the
+    directory that was walked: with one walked root inside another, a symlink put between the two
+    after the walk leads the inner root's name elsewhere (#3962)."""
     under = [root for root in _roots if root in source.parents]
     if not under:
         return os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     root = max(under, key=lambda found: len(found.parts))
     *folders, name = source.relative_to(root).parts
-    handle = os.open(root, _DIR)
+    handle = os.open(root, _ROOT)
     try:
+        if _same(handle) != _roots[root]:
+            raise OSError(errno.ESTALE, "is not the directory that was listed", str(root))
         for folder in folders:
             deeper = os.open(folder, _DIR, dir_fd=handle)
             os.close(handle)

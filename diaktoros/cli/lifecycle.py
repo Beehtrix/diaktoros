@@ -498,7 +498,7 @@ def _migrate_steps(args, using: contextlib.ExitStack, left: dict | None = None) 
             print(f"cannot migrate: the backup before it failed ({exc}); nothing was moved")
             return 2
         print(f"backup: {archive} (restore with `hermes dk restore {shlex.quote(str(archive))}`)")
-        left_out = _left_out(archive)
+        left_out = _left_out(archive, "backup: ")
         if left_out:
             print(f"backup: {left_out}")
         print(f"backup: {backup.WARNING}")
@@ -610,17 +610,25 @@ def _record_future_dated(backup) -> None:
               + "; recorded, so doctor's backup:fresh will never count them as a recent backup")
 
 
-def _left_out(archive: pathlib.Path) -> str | None:
-    """The line ``backup`` and ``migrate``'s automatic backup both print for the files the archive
-    left out (its manifest's ``skipped``: a writer's in-progress temp files, and listed files that
-    were gone by the time they were read), or None when it left none out (#1694)."""
+def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
+    """What ``backup`` and ``migrate``'s automatic backup both print for what the archive left
+    out (its manifest's ``skipped``), or None when it left nothing out (#1694): a writer's
+    in-progress temp files and listed files that were gone by the time they were read; and, on a
+    line of their own, the cache directories it does not take (#3612; they end in ``/``)."""
     from ..state import backup
     left_out = backup.read_manifest(archive).get("skipped") or []
-    if not left_out:
-        return None
-    return (f"left out ({len(left_out)} file(s): a writer's in-progress temp files, or files "
-            "removed while the backup ran): "
-            + ", ".join(left_out[:5]) + (" ..." if len(left_out) > 5 else ""))
+    files = [name for name in left_out if not name.endswith("/")]
+    caches = [name for name in left_out if name.endswith("/")]
+    lines = []
+    if files:
+        lines.append(f"left out ({len(files)} file(s): a writer's in-progress temp files, or "
+                     "files removed while the backup ran): "
+                     + ", ".join(files[:5]) + (" ..." if len(files) > 5 else ""))
+    if caches:
+        lines.append(f"left out ({len(caches)} cache director{'y' if len(caches) == 1 else 'ies'} "
+                     "the host builds again): "
+                     + ", ".join(caches[:5]) + (" ..." if len(caches) > 5 else ""))
+    return f"\n{before}".join(lines) or None     # ``before``: what the caller prints first
 
 
 def _restore_cron(job: dict | None) -> list[str]:

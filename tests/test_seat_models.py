@@ -170,8 +170,28 @@ FAKE_HERMES = {
 }
 
 
+# What a turn on the Messages wire is built from (``HERMES_MESSAGES_NAMES``), where Hermes defines
+# each: doctor looks them up and calls none. A fixture with its own is left alone.
+FAKE_MESSAGES = {
+    "agent/__init__.py": "",
+    "agent/anthropic_credentials.py": "def anthropic_route_is_oauth(*a, **k): raise AssertionError\n",
+    "agent/anthropic_adapter.py": (
+        "_OAUTH_ONLY_BETAS = []\n"
+        "def _called(*a, **k): raise AssertionError('doctor must only look these up')\n"
+        "_common_betas_for_base_url = _get_claude_code_version = _called\n"
+        "_auth_style = _attribution_headers = _called\n"),
+    "agent/anthropic_endpoints.py": "def _is_nous_portal_endpoint(*a, **k): raise AssertionError\n",
+    "agent/anthropic_message_convert.py": "def normalize_model_name(*a, **k): raise AssertionError\n",
+}
+
+
 def add_wire_functions(source: pathlib.Path) -> None:
-    """Append the miniature wire functions to a fake Hermes's auth and runtime_provider."""
+    """Append the miniature wire functions to a fake Hermes's auth and runtime_provider, and give
+    it the Messages names it does not have."""
+    for name, body in FAKE_MESSAGES.items():
+        if not (source / name).exists():
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            (source / name).write_text(body)
     for name, extra in (("hermes_cli/auth.py", FAKE_WIRE_AUTH),
                         ("hermes_cli/runtime_provider.py", FAKE_WIRE_RUNTIME)):
         path = source / name
@@ -1288,8 +1308,32 @@ class ProviderExtras(Base):
                                                facts={"nous_anthropic_wire": "native"}), ([], []))
         self.assertEqual(seat_model.extras_for("kimi-coding", "", "", model="kimi-k2.6"),
                          ([], ["anthropic"]))
+        # A Kimi Code key is redirected whatever model.base_url says (review of #4008).
         self.assertEqual(seat_model.extras_for("kimi", "", "https://api.moonshot.ai/v1",
-                                               model="kimi-k2.6"), ([], []))
+                                               model="kimi-k2.6"), ([], ["anthropic"]))
+
+    def test_hermes_own_answer_for_a_built_in_beats_doctors_table(self):
+        # Review of #4008: the table did not know commandcode-anthropic, and put MiniMax on the
+        # Messages wire behind a proxy that Hermes speaks chat completions to.
+        def need(provider, wire, **k):
+            return seat_model.extras_for(provider, "chat_completions", k.pop("url", ""),
+                                         hermes={"url_wire": "", "wire": wire}, **k)
+        self.assertEqual(need("commandcode-anthropic", "anthropic_messages"), (["anthropic"], []))
+        self.assertEqual(need("opencode-go", "anthropic_messages", model="claude-x"), (["anthropic"], []))
+        self.assertEqual(need("minimax", "chat_completions", url="https://proxy.test/v1"), ([], []))
+        self.assertEqual(need("minimax", ""), (["anthropic"], []))          # Hermes could not say
+        self.assertEqual(need("routed", "by key", model="m"), ([], ["anthropic"]))
+        self.assertEqual(need("anthropic", "chat_completions"), (["anthropic"], []))        # pinned
+        self.assertEqual(need("kimi", "chat_completions", url="https://proxy.test/v1"), ([], ["anthropic"]))
+
+    def test_a_name_only_kimi_needs_is_missed_by_every_kimi_seat(self):
+        name = "agent.anthropic_adapter._attribution_headers"
+        for provider, url, told in (("moonshot", "", name), ("kimi-cn", "", name), ("minimax", "", ""),
+                                    ("custom:moon", "https://api.kimi.com/coding", name)):
+            with self.subTest(provider):
+                wire = {"api_mode": "anthropic_messages", "may_speak": "", "lacks": [name],
+                        "provider": provider}
+                self.assertEqual(seat_model._messages_drift(wire, url), told)
 
     def test_an_explicit_api_mode_beats_a_provider_or_host_match(self):
         # runtime_provider: a configured model.api_mode beats URL detection and the overlay's
@@ -1683,6 +1727,55 @@ try:
 except Exception as exc:
     print(json.dumps({"error": type(exc).__name__}))
 """
+# Every spelling of every built-in this Hermes signs in to with an API key, each with a few models
+# and URLs, and the API mode this Hermes resolves a turn on it to: one process for all of them.
+_EVERY_BUILT_IN = r"""
+import json, os, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+dummy, config = sys.argv[2], pathlib.Path(os.environ["HERMES_HOME"], "config.yaml")
+config.write_text("{}")
+from hermes_cli import auth, runtime_provider as rp
+rows = []
+for name in sorted({*auth.PROVIDER_REGISTRY, *auth._PROVIDER_ALIASES, *auth._plugin_aliases()}):
+    try:
+        known = auth.resolve_provider(name)
+    except Exception:
+        continue
+    row = auth.PROVIDER_REGISTRY.get(known)
+    if known == "minimax-oauth":            # a sign-in, which this process has not got
+        rows.append({"known": known, "model": {"provider": name, "default": "MiniMax-M2.7"},
+                     "mode": "anthropic_messages", "kimi_code": False})
+    if row is None or row.auth_type != "api_key":
+        continue
+    cases = [("claude-sonnet-4-6", "", "", dummy), ("some-model", "", "", dummy),
+             ("some-model", "https://proxy.test/v1", "", dummy),
+             ("some-model", "", "chat_completions", dummy), ("some-model", "", "anthropic_messages", dummy)]
+    if known.startswith("opencode"):        # a vendor prefix is repaired before the wire is picked
+        cases += [("anthropic/claude-opus-4.5", "", "", dummy), ("minimax/minimax-m2.7", "", "", dummy)]
+    if known.startswith("kimi"):
+        cases += [("kimi-k2.6", url, mode, "sk-kimi-" + dummy)
+                  for url in ("", "https://api.moonshot.ai/v1", "https://proxy.test/v1")
+                  for mode in ("", "chat_completions")]
+    for model, url, mode, key in cases:
+        block = {"provider": name, "default": model, **({"base_url": url} if url else {}),
+                 **({"api_mode": mode} if mode else {})}
+        config.write_text(json.dumps({"model": block, "n": len(rows)}))
+        for variable in row.api_key_env_vars:
+            os.environ[variable] = key
+        try:
+            runtime = rp.resolve_runtime_provider()
+            if known.startswith("opencode-"):       # as the turn's own resolution does
+                from hermes_cli.model_normalize import normalize_model_for_provider
+                sent = normalize_model_for_provider(model, known) or model
+                runtime = rp.resolve_runtime_provider(target_model=sent)
+            mode = str(runtime.get("api_mode"))
+        except Exception as exc:
+            mode = "error:" + type(exc).__name__
+        for variable in row.api_key_env_vars:
+            del os.environ[variable]
+        rows.append({"known": known, "model": block, "mode": mode, "kimi_code": key != dummy})
+print(json.dumps(rows))
+"""
 # A dummy, non-secret-shaped value for the placeholder credentials Hermes needs before it will
 # resolve a provider at all. It is never sent anywhere: nothing here makes a request.
 _DUMMY = "placeholder-value-0000111122223333"
@@ -1934,6 +2027,72 @@ class HermesAgreement(unittest.TestCase):
                     self.assertNotIn("anthropic", required)
                 if not possible:
                     self.assertEqual(mode, hermes)
+
+    def test_an_api_mode_the_turn_refuses_fails_under_every_spelling(self):
+        """Review of #4008: the turn refuses it as typed, also where Hermes would not go by it: an
+        alias, a named entry (#4025)."""
+        entry = {"acme": {"base_url": "https://gw.test/v1", "api_key": _DUMMY}}
+        for provider in ("anthropic", "claude", "kimi-coding", "kimi", "glm", "zen", "mini-max", "acme"):
+            for mode in ("bedrock_converse", "codex_app_server", "bedrock"):
+                with self.subTest(provider, mode=mode):
+                    write_profile(self.home, "refused", {"provider": provider, "default": "m",
+                                                         "api_mode": mode},
+                                  {f"{name}_API_KEY": _DUMMY for name in
+                                   ("ANTHROPIC", "KIMI", "GLM", "OPENCODE_ZEN", "MINIMAX")},
+                                  {"providers": entry})
+                    with self.assertRaisesRegex(seat_model.SeatModelError, "proxy cannot speak"):
+                        seat_model.resolve_profile("refused", "reviewer", self.settings)
+                    loop = {"id": "d", "seats": {"reviewer": {"profile": "refused"}}}
+                    status, detail, _ = seat_model.describe_seat(loop, "reviewer", self.settings)
+                    self.assertEqual(status, "fail", detail)
+                    self.assertIn("which the proxy cannot speak", detail)
+
+    def test_no_built_in_seat_on_the_messages_wire_is_verified_when_a_name_is_gone(self):
+        """#3990: for every API-key provider and alias this Hermes knows, with a name the Messages
+        wire needs gone, doctor verifies no seat this Hermes puts on that wire, and fails none it
+        puts elsewhere. Compared with Hermes itself, not with a list kept here: review of #4008
+        found four seats that doctor's list had missed."""
+        from concurrent.futures import ThreadPoolExecutor
+        from diaktoros import seat_resolver
+        user = self.root / "user-home"
+        user.mkdir()
+        run = subprocess.run([str(self.python), "-E", "-s", "-B", "-c", _EVERY_BUILT_IN,
+                              str(self.source), _DUMMY],
+                             env={"PATH": "/usr/bin:/bin", "HOME": str(user), "LANG": "C.UTF-8",
+                                  "HERMES_HOME": str(user)},
+                             capture_output=True, timeout=300, check=True)
+        cases, elsewhere = [], set()
+        for row in json.loads(run.stdout.decode().strip().splitlines()[-1]):
+            other = (row["known"], bool(row["model"].get("base_url")), row["model"].get("api_mode"))
+            # Every seat on the wire; of those that are not, one per provider, URL or not, and api_mode.
+            if row["mode"] == "anthropic_messages" or (row["mode"] == "chat_completions"
+                                                       and other not in elsewhere):
+                if row["mode"] == "chat_completions":
+                    elsewhere.add(other)
+                cases.append(row)
+
+        def describe(item):
+            number, row = item
+            write_profile(self.home, f"p{number}", row["model"])
+            loop = {"id": "d", "seats": {"reviewer": {"profile": f"p{number}"}}}
+            return row, seat_model.describe_seat(loop, "reviewer", self.settings)
+
+        here = '("agent.anthropic_message_convert", "normalize_model_name")'
+        self.assertIn(here, seat_resolver.RESOLVER)
+        moved = seat_resolver.RESOLVER.replace(here, '("agent.gone", "normalize_model_name")')
+        with mock.patch.object(seat_resolver, "RESOLVER", moved), ThreadPoolExecutor(4) as pool:
+            rows = list(pool.map(describe, enumerate(cases)))
+        speak = [row for row, _ in rows if row["mode"] == "anthropic_messages"]
+        self.assertGreater(len(speak), 30)
+        self.assertGreater(len(rows) - len(speak), 30)
+        self.assertTrue(any(row["kimi_code"] and row["model"].get("base_url") for row in speak))
+        for row, (status, detail, _) in rows:
+            with self.subTest(row["model"], mode=row["mode"], doctor=status):
+                if row["mode"] == "anthropic_messages":
+                    self.assertEqual(status, "warn" if row["kimi_code"] else "fail", detail)
+                    self.assertIn("agent.gone.normalize_model_name", detail)
+                else:
+                    self.assertNotEqual(status, "fail", detail)
 
     def test_a_seat_carries_what_the_profile_sets_for_its_provider(self):
         """#3635: the resolver asks this Hermes's own functions; a pin that moves one fails here."""

@@ -158,6 +158,48 @@ HERMES_WIRE_FUNCTIONS = (
 )
 
 
+# What a turn on the Messages wire is built from: the turn takes each one through ``messages_name``
+# and describe looks them all up the same way, so doctor cannot pass a seat the turn would refuse
+# because Hermes moved one (#3990).
+HERMES_MESSAGES_NAMES = (
+    ("agent.anthropic_credentials", "anthropic_route_is_oauth"),
+    ("agent.anthropic_adapter", "_common_betas_for_base_url"),
+    ("agent.anthropic_adapter", "_OAUTH_ONLY_BETAS"),
+    ("agent.anthropic_adapter", "_get_claude_code_version"),
+    ("agent.anthropic_adapter", "_auth_style"),
+    ("agent.anthropic_adapter", "_attribution_headers"),
+    ("agent.anthropic_endpoints", "_is_nous_portal_endpoint"),
+    ("agent.anthropic_message_convert", "normalize_model_name"),
+)
+
+
+class HermesDrift(Exception):
+    """This Hermes has no such name. Its text is an entry of the table above, never Hermes's own
+    words, so it may be shown even after a credential was read."""
+
+
+def messages_name(name):
+    import importlib
+    module = {n: m for m, n in HERMES_MESSAGES_NAMES}[name]
+    try:
+        return getattr(importlib.import_module(module), name)
+    except (ImportError, AttributeError):
+        raise HermesDrift(module + "." + name) from None
+
+
+def messages_lacks():
+    """The names of ``HERMES_MESSAGES_NAMES`` this Hermes does not have. Nothing is called."""
+    lacks = []
+    for _module, name in HERMES_MESSAGES_NAMES:
+        try:
+            messages_name(name)
+        except HermesDrift as exc:
+            lacks.append(str(exc))
+        except Exception as exc:        # the module is there and does not load
+            lacks.append(_module + "." + name + " (" + type(exc).__name__ + ")")
+    return lacks
+
+
 def hermes_facts(requested, block):
     """Hermes's own answers; ``{"unavailable": "missing"|"drift", "detail"}`` when Hermes could
     not be asked (not importable, or lacking a function doctor needs) — never a silent ``None``,
@@ -216,6 +258,42 @@ def profile_endpoint(name, block):
     return url if same and row.auth_type == "api_key" else ""
 
 
+def sent_model(model, provider):
+    """The id Hermes sends this provider (#3636): its agent repairs the configured one for the
+    provider it runs on (a vendor prefix, a retired alias, the case). The sandbox's Hermes cannot,
+    because the only provider it sees is the bridge, and the proxy forces the id it is given."""
+    try:
+        from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
+        if provider in _AGGREGATOR_PROVIDERS:       # AIAgent leaves these as typed
+            return model
+        return normalize_model_for_provider(model, provider) or model
+    except Exception:       # a Hermes that cannot say: as typed, which is what was always sent
+        return model
+
+
+def built_in_wire(name, block, endpoint):
+    """What Hermes makes of built-in provider ``name``, by the functions its turn is resolved with,
+    as facts: ``wire``, its API mode, and ``honoured``, the profile's own api_mode only when Hermes
+    goes by it (it does not under an alias it doesn't register: ``kimi``). ``endpoint`` is the
+    profile's URL when Hermes uses it. The wire is "by key" for a provider that picks per model with
+    its key, which is not read here (its hook may ask the provider). ``{}`` for one that signs in
+    in a way doctor's table knows. Raises when this Hermes cannot say."""
+    from hermes_cli import auth, runtime_provider as rp
+    known = auth.resolve_provider(name)
+    if known == "minimax-oauth":            # under any of its aliases
+        return {"wire": oauth_providers[known]}
+    row = auth.PROVIDER_REGISTRY.get(known)
+    if row is None or row.auth_type != "api_key":
+        return {}
+    model = str(block.get("default") or block.get("model") or "").strip()
+    if known.startswith("opencode-"):       # its model picks the wire, repaired as the turn's is
+        model = sent_model(model, known)
+    wire = "by key" if rp._per_model_profile(known) is not None else rp._api_key_provider_api_mode(
+        known, dict(block), "", endpoint or str(row.inference_base_url or ""), model,
+        opencode_by_model=True)
+    return {"wire": wire or "", "honoured": rp._configured_api_mode(known, dict(block)) or ""}
+
+
 def _hermes_facts(requested, block):
     """Hermes's OWN answers for the wire questions doctor needs. Read-only and credential-free:
     ``load_config`` only reads config.yaml, and the named-provider lookup's one secret read (a
@@ -266,6 +344,10 @@ def _hermes_facts(requested, block):
         except Exception as exc:    # a Hermes without one of these names: undecided, never "unused"
             facts["endpoint"] = str(block.get("base_url") or "")
             facts["endpoint_unknown"] = plain(exc)
+        try:
+            facts.update({} if name == "custom" else built_in_wire(name, block, facts["endpoint"]))
+        except Exception:           # a Hermes that cannot say: doctor's own table decides
+            pass
     return facts
 
 
@@ -313,6 +395,7 @@ if mode == "describe":             # read-only: the profile's config, no credent
          base_url=str(block.get("base_url") or ""),
          api_mode=str(block.get("api_mode") or "").strip().lower(),
          openai_runtime=str(block.get("openai_runtime") or "").strip().lower(),
+         messages_lacks=messages_lacks(),
          nous_anthropic_wire=str(nous.get("anthropic_wire") or "").strip().lower())
 try:
     from hermes_cli.env_loader import load_hermes_dotenv
@@ -454,23 +537,11 @@ for name in (routing_names(requested) if secrets is not None else ()):
     if name in secrets:
         os.environ[name] = secrets[name]
 
-def sent_model(provider):
-    """The id Hermes sends this provider (#3636): its agent repairs the configured one for the
-    provider it runs on (a vendor prefix, a retired alias, the case). The sandbox's Hermes cannot,
-    because the only provider it sees is the bridge, and the proxy forces the id it is given."""
-    try:
-        from hermes_cli.model_normalize import _AGGREGATOR_PROVIDERS, normalize_model_for_provider
-        if provider in _AGGREGATOR_PROVIDERS:       # AIAgent leaves these as typed
-            return model
-        return normalize_model_for_provider(model, provider) or model
-    except Exception:       # a Hermes that cannot say: as typed, which is what was always sent
-        return model
-
 def resolve():
     if requested == "claude-subscription-directsdk-experimental":
         os.environ["PATH"] = "/usr/local/bin:/usr/bin:/bin:" + os.path.join(os.environ["HOME"], ".local/bin")
     runtime = rp.resolve_runtime_provider()
-    sent = sent_model(str(runtime.get("provider") or ""))
+    sent = sent_model(model, str(runtime.get("provider") or ""))
     if sent != model and str(runtime.get("provider") or "").startswith("opencode-"):
         runtime = rp.resolve_runtime_provider(target_model=sent)      # its model picks the wire
     key = runtime.get("api_key")
@@ -518,28 +589,28 @@ if mode == "refresh" and stale and digest(key) == stale:
 base_url = str(runtime.get("base_url") or "")
 key = key if isinstance(key, str) else ""
 oauth = provider in oauth_providers or requested in oauth_providers
-scheme, headers, identity, wire_model = "bearer", {}, "", sent_model(provider)
+scheme, headers, identity, wire_model = "bearer", {}, "", sent_model(model, provider)
 if api_mode == "anthropic_messages":
     try:
-        from agent import anthropic_adapter as aa
-        from agent.anthropic_credentials import anthropic_route_is_oauth
-        from agent.anthropic_endpoints import _is_nous_portal_endpoint
-        from agent.anthropic_message_convert import normalize_model_name
-        if anthropic_route_is_oauth(base_url, key, provider=provider):
+        betas = messages_name("_common_betas_for_base_url")(base_url)
+        if messages_name("anthropic_route_is_oauth")(base_url, key, provider=provider):
             # A Claude subscription token: Bearer plus the Claude Code identity Hermes sends.
             oauth, identity = True, "claude_code"
-            headers = {"anthropic-beta": ",".join(aa._common_betas_for_base_url(base_url) + list(aa._OAUTH_ONLY_BETAS)),
-                       "user-agent": "claude-code/" + aa._get_claude_code_version() + " (external, cli)",
+            headers = {"anthropic-beta": ",".join(betas + list(messages_name("_OAUTH_ONLY_BETAS"))),
+                       "user-agent": "claude-code/" + messages_name("_get_claude_code_version")() + " (external, cli)",
                        "x-app": "cli"}
         else:
             import re
-            style = aa._auth_style(key, base_url, re.sub(r"/v1/?$", "", base_url.rstrip("/")))
+            style = messages_name("_auth_style")(key, base_url, re.sub(r"/v1/?$", "", base_url.rstrip("/")))
             scheme = "x-api-key" if style == "api_key" else "bearer"
-            headers = {"anthropic-beta": ",".join(aa._common_betas_for_base_url(base_url))}
+            headers = {"anthropic-beta": ",".join(betas)}
             if style == "kimi":
-                headers.update(aa._attribution_headers())
-        if not _is_nous_portal_endpoint(base_url):
-            wire_model = normalize_model_name(wire_model)
+                headers.update(messages_name("_attribution_headers")())
+        if not messages_name("_is_nous_portal_endpoint")(base_url):
+            wire_model = messages_name("normalize_model_name")(wire_model)
+    except HermesDrift as exc:
+        done(kind="drift", model=model, requested=requested,
+             error="cannot derive the Anthropic wire headers from this Hermes: it lacks " + str(exc))
     except Exception as exc:
         done(kind="unsupported", model=model, requested=requested,
              error="cannot derive the Anthropic wire headers from this Hermes (" + text(exc) + ")")

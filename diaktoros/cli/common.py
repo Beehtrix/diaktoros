@@ -668,10 +668,10 @@ def _cron_jobs(loop: dict) -> tuple[list[dict] | None, str]:
     (pre-#60) is returned too so it can be recognised and migrated.
     """
     path = doctor.cron_store()
-    if not path.exists():
-        return [], ""
     try:
         data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return [], ""
     except Exception as exc:
         return None, f"{path} is not readable JSON ({exc})"
     jobs = data.get("jobs", []) if isinstance(data, dict) else data
