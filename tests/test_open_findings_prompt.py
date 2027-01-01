@@ -1,6 +1,8 @@
 """Regression tests for showing open findings omitted from the PR record (#3979)."""
 from __future__ import annotations
 
+import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+
 import tempfile
 import unittest
 from pathlib import Path
