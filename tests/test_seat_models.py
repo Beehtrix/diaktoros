@@ -2028,6 +2028,25 @@ class HermesAgreement(unittest.TestCase):
                 if not possible:
                     self.assertEqual(mode, hermes)
 
+    def test_an_api_mode_the_turn_refuses_fails_under_every_spelling(self):
+        """Review of #4008: the turn refuses it as typed, also where Hermes would not go by it: an
+        alias, a named entry (#4025)."""
+        entry = {"acme": {"base_url": "https://gw.test/v1", "api_key": _DUMMY}}
+        for provider in ("anthropic", "claude", "kimi-coding", "kimi", "glm", "zen", "mini-max", "acme"):
+            for mode in ("bedrock_converse", "codex_app_server", "bedrock"):
+                with self.subTest(provider, mode=mode):
+                    write_profile(self.home, "refused", {"provider": provider, "default": "m",
+                                                         "api_mode": mode},
+                                  {f"{name}_API_KEY": _DUMMY for name in
+                                   ("ANTHROPIC", "KIMI", "GLM", "OPENCODE_ZEN", "MINIMAX")},
+                                  {"providers": entry})
+                    with self.assertRaisesRegex(seat_model.SeatModelError, "proxy cannot speak"):
+                        seat_model.resolve_profile("refused", "reviewer", self.settings)
+                    loop = {"id": "d", "seats": {"reviewer": {"profile": "refused"}}}
+                    status, detail, _ = seat_model.describe_seat(loop, "reviewer", self.settings)
+                    self.assertEqual(status, "fail", detail)
+                    self.assertIn("which the proxy cannot speak", detail)
+
     def test_no_built_in_seat_on_the_messages_wire_is_verified_when_a_name_is_gone(self):
         """#3990: for every API-key provider and alias this Hermes knows, with a name the Messages
         wire needs gone, doctor verifies no seat this Hermes puts on that wire, and fails none it

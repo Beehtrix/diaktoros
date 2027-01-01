@@ -1132,6 +1132,16 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
             "", wire)
 
 
+def _api_modes(answer: dict, hermes: dict | None, entry: dict | None) -> tuple[str, str]:
+    """The profile's ``model.api_mode`` as typed, every alias read by Hermes when it can be asked,
+    and as far as it decides the wire: not for a named custom provider, whose entry does, nor under
+    an alias Hermes does not go by it for (``honoured``). The turn refuses the typed one either way
+    (review of #4008)."""
+    typed = (hermes.get("configured", "") if hermes is not None
+             else _canonical_mode(str(answer.get("api_mode") or "")))
+    return typed, "" if entry else (hermes or {}).get("honoured", typed)
+
+
 def describe_seat_wire(loop: dict, seat: str,
                        settings: dict | None) -> tuple[str, str, str, dict | None]:
     """``describe_seat`` plus the wire the seat is expected to use — ``{"provider", "api_mode",
@@ -1162,10 +1172,7 @@ def describe_seat_wire(loop: dict, seat: str,
             not_asked = not_asked or "the describe step did not report Hermes's answers"
             hermes = None
         entry = (hermes or {}).get("entry") if isinstance((hermes or {}).get("entry"), dict) else None
-        # Hermes's own reading of model.api_mode when it can be asked (every alias included);
-        # a named custom provider ignores it — its entry decides.
-        configured = ("" if entry else (hermes or {}).get("configured", "")
-                      if hermes is not None else _canonical_mode(str(answer.get("api_mode") or "")))
+        typed, configured = _api_modes(answer, hermes, entry)
         entry_mode = _canonical_mode(str((entry or {}).get("api_mode") or ""))
         if entry and entry.get("model"):
             model = str(entry["model"])
@@ -1200,8 +1207,8 @@ def describe_seat_wire(loop: dict, seat: str,
         elif entry_mode in REFUSED_API_MODES:
             reason = (f"profile {profile}'s {entry.get('where')} sets api_mode {entry_mode}, "
                       "which the proxy cannot speak")
-        elif configured in REFUSED_API_MODES:
-            reason = f"profile {profile} sets api_mode {configured}, which the proxy cannot speak"
+        elif typed in REFUSED_API_MODES:
+            reason = f"profile {profile} sets api_mode {typed}, which the proxy cannot speak"
         elif not model:
             reason = f"profile {profile} has no model.default"
         else:

@@ -273,8 +273,8 @@ def sent_model(model, provider):
 
 def built_in_wire(name, block, endpoint):
     """What Hermes makes of built-in provider ``name``, by the functions its turn is resolved with,
-    as facts: ``wire``, its API mode, and ``configured``, the profile's own api_mode only when Hermes
-    honours it (it does not under an alias it doesn't register: ``kimi``). ``endpoint`` is the
+    as facts: ``wire``, its API mode, and ``honoured``, the profile's own api_mode only when Hermes
+    goes by it (it does not under an alias it doesn't register: ``kimi``). ``endpoint`` is the
     profile's URL when Hermes uses it. The wire is "by key" for a provider that picks per model with
     its key, which is not read here (its hook may ask the provider). ``{}`` for one that signs in
     in a way doctor's table knows. Raises when this Hermes cannot say."""
@@ -291,7 +291,7 @@ def built_in_wire(name, block, endpoint):
     wire = "by key" if rp._per_model_profile(known) is not None else rp._api_key_provider_api_mode(
         known, dict(block), "", endpoint or str(row.inference_base_url or ""), model,
         opencode_by_model=True)
-    return {"wire": wire or "", "configured": rp._configured_api_mode(known, dict(block)) or ""}
+    return {"wire": wire or "", "honoured": rp._configured_api_mode(known, dict(block)) or ""}
 
 
 def _hermes_facts(requested, block):
