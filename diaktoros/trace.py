@@ -51,10 +51,10 @@ def _loop_dirs() -> tuple[str, frozenset[str]]:
     for path in sorted(config.config_dir().glob("*.json")):
         try:
             state_dir = str(json.loads(path.read_text()).get("state_dir") or "")
-        except (OSError, ValueError, AttributeError):
-            continue
-        if state_dir:
-            named.add(os.path.realpath(os.path.expanduser(state_dir)))
+            if state_dir:
+                named.add(os.path.realpath(os.path.expanduser(state_dir)))
+        except (OSError, ValueError, AttributeError):      # not a loop file, or a NUL in the
+            continue                                       # path (#4027): no loop's directory
     return os.path.realpath(config.host_path("state_root")), frozenset(named)
 
 

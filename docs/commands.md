@@ -2129,6 +2129,9 @@ An archive made before v0.9.0 holds the caches a backup now leaves out. `restore
 them: it prints `left out N cache file(s)`, the same number in the dry run, and the caches on
 this host are neither overwritten nor removed. `backup --verify` still reads every member of such
 an archive. On a host that has none of those directories, the next turn makes them again.
+An archive made since holds no caches and says so, and `restore` writes all of it: what it holds
+below a directory of such a name is state. The backup `restore` takes first holds whatever was
+where it writes, in a cache directory or not, so that restore can be undone as well.
 
 Not restored, because the archive does not hold them: GitHub tokens (PATs) and App private keys,
 Hermes profiles, model logins, and the plugin's lock files and in-progress temp files (see

@@ -110,7 +110,12 @@ def caches(state_dirs, error, wanted=()) -> set[tuple[int, int]]:
     Nor, for this call, is one with a ``wanted`` path below it: a restore's look for what it
     overwrites has already dropped the cache files from those paths, so what is left there is
     state (another loop's state directory inside a cache directory), and must be found."""
-    found, entered = set(), set()
+    found, above = set(), set()
+    for folder in {os.path.dirname(want) for want in wanted}:
+        folder = os.path.realpath(folder)       # by where it is, whichever name reaches it
+        while folder not in above:
+            above.add(folder)
+            folder = os.path.dirname(folder)
     for root in state_dirs:
         for name in sorted(hostdirs.CACHE_DIRS):
             path = pathlib.Path(root) / name
@@ -123,9 +128,9 @@ def caches(state_dirs, error, wanted=()) -> set[tuple[int, int]]:
             except OSError as exc:
                 raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
             if not stat.S_ISREG(seen.st_mode):
-                below = any(path in pathlib.Path(want).parents for want in wanted)
-                (entered if below else found).add((seen.st_dev, seen.st_ino))
-    return found - entered
+                if os.path.realpath(path) not in above:
+                    found.add((seen.st_dev, seen.st_ino))
+    return found
 
 
 def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Path]:

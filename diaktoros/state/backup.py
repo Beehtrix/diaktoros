@@ -252,7 +252,7 @@ def _regular_files(root: pathlib.Path, skipped: list[str] | None = None,
     if stat.S_ISLNK(mode):  # a state directory moved elsewhere and linked back (#3961)
         mode = backup_walk.kind(root, BackupError, follow=True) or 0
     if not stat.S_ISDIR(mode):
-        return []           # not there, a link to nothing or to a file, or no file of ours
+        return []           # not there, a link to a file, or no file of ours
     from .. import app_tokens
     shared, real = app_tokens.directory().resolve(), root.resolve()
     found = []
@@ -305,7 +305,7 @@ def _open_new(out: pathlib.Path, chosen: bool) -> tuple[int, pathlib.Path]:
         except FileExistsError:
             if chosen:
                 raise BackupError(f"{out} already exists — pick another --out") from None
-            # A default name another run took after default_out() looked: pick the next free one.
+            # A default name another run took since: pick the next free one.
             if attempt < _DEFAULT_TRIES - 1:
                 out = default_out().absolute()
     else:
@@ -379,7 +379,7 @@ def _listed_files(loops: list[dict], lock: bool = True, listed=None) -> tuple[
 def _manifest(loops: list[dict], skipped: list[str], half_moved: dict | None) -> dict:
     """``create``'s manifest before any member is added; ``migrating`` is ``half_moved``."""
     return {"version": VERSION, "created": time.time(), "loops": [loop["id"] for loop in loops],
-            "files": [], "skipped": skipped,
+            "files": [], "skipped": skipped, "no_caches": True,
             "state_dirs": sorted({str(config.state_dir(loop)) for loop in loops}),
             "routes": {name: entry for name, entry in backup_reads.all_routes(BackupError).items()
                        if isinstance(entry, dict) and route_intent.owned(entry)},
