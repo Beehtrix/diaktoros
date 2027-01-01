@@ -556,8 +556,7 @@ def verify(archive: pathlib.Path, staging: bool = False) -> tuple[int, list[str]
     try:
         with backup_limits.opened(archive) as tar, tempfile.TemporaryDirectory() as scratch:
             names = backup_limits.names(tar)
-            backup_limits.members(names, manifest)
-            backup_limits.room(names, manifest, scratch, staging)
+            backup_limits.room(names, backup_limits.members(names, manifest), scratch, staging)
             for index, entry in enumerate(manifest["files"]):
                 member = names.get(entry["member"])
                 if member is None:
@@ -696,8 +695,7 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
     try:
         with nothing_written(), backup_limits.opened(archive) as tar:   # no live file swapped yet
             names = backup_limits.names(tar)
-            backup_limits.members(names, manifest)
-            backup_limits.room(names, manifest, None, True)
+            backup_limits.room(names, backup_limits.members(names, manifest), None, True)
             for entry in manifest["files"]:
                 member = names[entry["member"]]
                 if not member.isfile():

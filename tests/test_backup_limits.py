@@ -360,6 +360,23 @@ class WhatIsReadIntoMemory(Fixture):
                 odd = self.with_first("sparse.tar.gz", [(info, data or None)], tarfile.PAX_FORMAT)
                 self.every_path(odd, f"{odd} holds a sparse member, which no backup writes")
 
+    def test_a_global_pax_header_is_refused(self):
+        """Review of #4089, F8: its fields are copied into every member after it, so one header
+        within its limit cost gigabytes over a thousand members. ``backup`` writes none."""
+        odd = self.root / "global.tar.gz"
+        with tarfile.open(self.out) as source, \
+                tarfile.open(odd, "w:gz", format=tarfile.PAX_FORMAT, pax_headers={"key": "value"}) as tar:
+            for info in source.getmembers():
+                tar.addfile(info, source.extractfile(info))
+        with tarfile.open(odd) as tar:
+            self.assertEqual(tar.getmembers()[0].pax_headers.get("key"), "value", "it is there")
+        self.every_path(odd, f"{odd} holds a global pax header, which no backup writes")
+
+    def test_a_manifest_nested_too_deeply_is_refused_in_words(self):
+        """#4103: ``json`` recurses, and the ``RecursionError`` was nobody's to catch."""
+        deep = self.built("deep.tar.gz", [self.member(backup.MANIFEST, b"[" * 200_000)])
+        self.every_path(deep, f"{deep}: its manifest is nested too deeply to read")
+
     def test_more_headers_than_the_files_allowed_can_have_are_refused(self):
         """#4092: members the manifest does not name were kept, one ``TarInfo`` each."""
         count = len(backup.read_manifest(self.out)["files"])
@@ -520,6 +537,68 @@ class RoomOnTheDisk(Fixture):
         self.assertEqual(code, 2, text)
         self.assertIn("cannot restore: the restore stages ", text)
         self.assertEqual(self.queue.read_text(), '{"changed since": 1}')
+
+    def test_each_filesystem_is_asked_for_what_goes_to_it(self):
+        """Review of #4089, F10: two filesystems, and only one is short; either one, so that
+        whichever is met first, the other is asked too."""
+        from diaktoros.state import restore_checks
+        manifest = backup.read_manifest(self.out)
+        with tarfile.open(self.out) as tar:
+            sizes = {entry["path"]: tar.getmember(entry["member"]).size
+                     for entry in restore_checks.one_each(manifest)}
+        loops = sum(size for path, size in sizes.items() if Path(path).parent == config.config_dir())
+        rest = sum(sizes.values()) - loops
+        self.assertTrue(loops and rest)
+        free = {}
+
+        def stated(folder, known):
+            """The loop files' directory is a disk of its own."""
+            return (2, free["loops"]) if Path(folder) == config.config_dir() else (1, free["rest"])
+        patch = mock.patch.object(backup_limits, "_free", stated)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for short, needed in (("loops", loops), ("rest", rest)):
+            with self.subTest(short=short):
+                free.update(loops=loops, rest=rest)
+                code, text = self.run_cmd(cli.cmd_restore, file=str(self.out), dry_run=True, force=True)
+                self.assertEqual(code, 0, text)
+                free[short] -= 1
+                for dry_run in (True, False):
+                    code, text = self.run_cmd(cli.cmd_restore, file=str(self.out), dry_run=dry_run,
+                                              force=True)
+                    self.assertEqual(code, 2, text)
+                    self.assertIn(f"the restore stages {backup_limits.size(needed)} on the filesystem "
+                                  "of ", text)
+                    self.assertIn(f", which has {backup_limits.size(needed - 1)} free", text)
+        self.assertEqual(self.queue.read_text(), '{"changed since": 1}')
+
+    def test_a_file_two_loops_share_counts_once_as_the_restore_writes_it_once(self):
+        """Review of #4089, F9: a backup lists a file again for every loop whose state directory
+        holds it, and the restore stages one copy. Counted twice, a backup that restores was
+        refused for room it does not need, and for the total."""
+        from diaktoros.state import restore_checks
+        one = backup.json.loads((config.config_dir() / "one.json").read_text())
+        (config.config_dir() / "two.json").write_text(backup.json.dumps(
+            {**one, "id": "two", "repo": "owner/two"}))
+        (self.state / "big.bin").write_bytes(bytes(256 * 1024))
+        shared = self.root / "shared.tar.gz"
+        backup.create(shared)
+        manifest = backup.read_manifest(shared)
+        with tarfile.open(shared) as tar:
+            listed = sum(tar.getmember(entry["member"]).size for entry in manifest["files"])
+            staged = sum(tar.getmember(entry["member"]).size
+                         for entry in restore_checks.one_each(manifest))
+        self.assertGreater(listed, staged + 256 * 1024 - 1, "the shared file is listed twice")
+        self.low(TOTAL_MAX=staged)
+        self.assertEqual(backup.verify(shared)[1], [])
+        self.free(1 << 40, staged)
+        for dry_run in (True, False):
+            code, text = self.run_cmd(cli.cmd_restore, file=str(shared), dry_run=dry_run, force=True)
+            self.assertEqual(code, 0, text)
+        self.free(1 << 40, staged - 1)
+        code, text = self.run_cmd(cli.cmd_restore, file=str(shared), dry_run=True, force=True)
+        self.assertEqual(code, 2, text)
+        self.assertIn(f"the restore stages {backup_limits.size(staged)} on the filesystem of ", text)
 
     def test_the_free_space_is_that_of_the_directory_that_exists(self):
         device, free = backup_limits._free(str(self.root / "not" / "made" / "yet"), {})

@@ -80,7 +80,9 @@ def opened(archive: pathlib.Path) -> tarfile.TarFile:
       header and the archive's global one at most): ``tarfile`` recurses through a run, and a
       long one ended in a ``RecursionError`` (#4100);
     - no sparse member: its map is read into lists during the scan, and ``backup`` writes
-      none (#4099).
+      none (#4099);
+    - no global pax header: ``tarfile`` copies its fields into every member after it, so one
+      within its limit costs that much again for each member. ``backup`` writes none.
 
     ``TarInfo._proc_member`` is what ``tarfile`` calls for every header once it is decoded and
     before anything it announces is read, and the ``_proc_*sparse*`` methods are where a map
@@ -101,6 +103,9 @@ def opened(archive: pathlib.Path) -> tarfile.TarFile:
             if headers > 2 * FILES_MAX + 16:
                 raise backup.BackupError(f"{archive} has more than {2 * FILES_MAX + 16} headers: "
                                          f"over the limit of {FILES_MAX} files")
+            if self.type == tarfile.XGLTYPE:
+                raise backup.BackupError(f"{archive} holds a global pax header, which no backup "
+                                         "writes")
             if self.type not in _EXTENSIONS:
                 run = 0
                 return super()._proc_member(tar)
@@ -138,7 +143,10 @@ def manifest(tar: tarfile.TarFile, archive: pathlib.Path):
     ``MANIFEST_MAX``, and refused when it names more than ``FILES_MAX`` files."""
     from . import backup
     member = regular(names(tar), backup.MANIFEST, f"{archive}: its manifest", MANIFEST_MAX)
-    found = json.load(tar.extractfile(member))
+    try:
+        found = json.load(tar.extractfile(member))
+    except RecursionError:      # a RuntimeError, which no caller takes for a bad manifest (#4103)
+        raise backup.BackupError(f"{archive}: its manifest is nested too deeply to read") from None
     files = found.get("files") if isinstance(found, dict) else None
     if isinstance(files, list) and len(files) > FILES_MAX:
         raise backup.BackupError(f"{archive}: its manifest names {len(files)} files, over the "
@@ -158,15 +166,21 @@ def loop_file(path: str, place: str) -> bool:
     return path.endswith(".json") and os.path.dirname(backup._path_key(path)) == place
 
 
-def members(index: dict, manifest: dict) -> None:
+def members(index: dict, manifest: dict) -> list[dict]:
     """Refuse an archive that would expand too far, from its headers, before one byte is
     expanded: a member the manifest names over ``MEMBER_MAX`` (a loop file, over
     ``LOOP_FILE_MAX``), or all that a restore would write over ``TOTAL_MAX``. A member counts
-    once for every path that names it, since a restore stages one copy for each. A member that
-    is missing or no regular file is the caller's to report. The archive is not named: a
-    restore reads a private copy, and the caller says which archive it is."""
+    once for every path that names it, since a restore stages one copy for each; a path counts
+    once however often the manifest lists it, since a restore writes it once (a backup lists a
+    file again for every loop whose state directory holds it). A member that is missing or no
+    regular file is the caller's to report. The archive is not named: a restore reads a private
+    copy, and the caller says which archive it is.
+
+    Returns the entries a restore puts back (``restore_checks.one_each``), for ``room``."""
+    from . import restore_checks
     place, total = loop_files(), 0
-    for entry in manifest["files"]:
+    entries = restore_checks.one_each(manifest)
+    for entry in entries:
         member = index.get(entry["member"])
         if member is None or not member.isfile():
             continue
@@ -174,6 +188,7 @@ def members(index: dict, manifest: dict) -> None:
         within(f"{entry['path']}: member {entry['member']}", member.size, limit)
         total += member.size
         within("what the archive expands to", total, TOTAL_MAX)
+    return entries
 
 
 def _free(folder: str, known: dict) -> tuple[int, int]:
@@ -188,9 +203,10 @@ def _free(folder: str, known: dict) -> tuple[int, int]:
     return known[folder]
 
 
-def room(index: dict, manifest: dict, scratch: str | None, staging: bool) -> None:
+def room(index: dict, entries: list[dict], scratch: str | None, staging: bool) -> None:
     """Refuse when the disk has no room for what is about to be expanded (#4101), from the
-    headers, naming what is free and what is needed. Reading an archive back (``verify``)
+    headers, naming what is free and what is needed. ``entries`` are the ones a restore puts
+    back, as ``members`` returns them. Reading an archive back (``verify``)
     expands one member at a time into ``scratch``, so it needs room for the largest. A restore
     (``staging``) stages every file beside its target before it swaps any, so each filesystem
     needs room for all that goes to it. The limits above are ceilings; this is what keeps an
@@ -199,7 +215,7 @@ def room(index: dict, manifest: dict, scratch: str | None, staging: bool) -> Non
     known: dict = {}
     need: dict[int, list] = {}
     largest = 0
-    for entry in manifest["files"]:
+    for entry in entries:
         member = index.get(entry["member"])
         if member is None or not member.isfile():
             continue
