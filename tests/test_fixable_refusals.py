@@ -167,7 +167,7 @@ for _name in [n for n in dir(tif.BrokerWrite) if n.startswith("test_")]:
 
 class Instructions(unittest.TestCase):
     def test_every_fixer_prompt_tells_a_fixable_refusal_from_a_final_one(self):
-        for role in ("fixer", "issue_fixer", "ci_fix", "bounce"):
+        for role in ("fixer", "issue_fixer", "ci_fix", "bounce", "conflict"):
             text = " ".join(prompts.ISOLATED[role].split())
             with self.subTest(role):
                 self.assertIn(f'When it ends "{UNSPENT}", or the client says it refused before '
