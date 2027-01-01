@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
-from diaktoros import broker_client, fixer_answers, prompts, repro_proof, trusted_turn  # noqa: E402
+from diaktoros import (  # noqa: E402
+    broker_client, fixer_answers, fix_hold, prompts, repro_proof, run_supervisor, trusted_turn,
+)
 from diaktoros.broker import ipc as broker_ipc, issue_prs  # noqa: E402
 import test_issue_fix as tif  # noqa: E402
 
@@ -124,6 +126,39 @@ class OpenPr(tif.BrokerWrite):
             self.assertTrue(str(refused.exception).endswith(UNSPENT))
             self.assertFalse(self.server._used)
 
+    def test_closing_keyword_refusal_tells_the_agent_to_resubmit(self):
+        with self.assertRaises(broker_ipc.ProtocolError) as refused:
+            self.server._dispatch(self.open_pr(body="Fixed. Closes #99."))
+        said = str(refused.exception)
+        self.assertIn("closes #99", said)
+        self.assertTrue(said.endswith(UNSPENT), said)
+        self.assertFalse(self.server._used)
+        self.assertEqual((self.pushed, self.posts()), ([], []))
+        self.assertEqual(self.server._dispatch(self.open_pr(body="Fixed.")), {"accepted": True})
+
+    def test_plan_first_refusal_points_to_ask_plan_not_resubmit(self):
+        with mock.patch.object(fix_hold, "plan_required", return_value=True), \
+                self.assertRaises(broker_ipc.ProtocolError) as refused:
+            self.server._dispatch(self.open_pr())
+        said = str(refused.exception)
+        self.assertIn("this issue needs a plan first", said)
+        self.assertIn("issue_comment --ask plan", said)
+        self.assertFalse(said.endswith(UNSPENT), said)
+        self.assertTrue(said.endswith("nothing was written, your one write is unspent"), said)
+        self.assertFalse(self.server._used)
+
+    def test_failed_read_is_not_marked_for_resubmit_or_plan(self):
+        with mock.patch("diaktoros.run_supervisor.issue_inputs.issue_fix_issue",
+                        side_effect=run_supervisor.RetryableError("HTTP 403: API rate limit")), \
+                self.assertRaises(broker_ipc.ProtocolError) as refused:
+            self.server._dispatch(self.open_pr())
+        said = str(refused.exception)
+        self.assertFalse(said.endswith(UNSPENT), said)
+        self.assertNotIn("this issue needs a plan first", said)
+        self.assertTrue(said.endswith("nothing was written, your one write is unspent"), said)
+        self.assertFalse(self.server._used)
+        self.assertIn("rate limit", self.server.retry_reason)
+
 
 # Drop the inherited cases: they are test_issue_fix's.
 for _name in [n for n in dir(tif.BrokerWrite) if n.startswith("test_")]:
@@ -138,6 +173,10 @@ class Instructions(unittest.TestCase):
                 self.assertIn(f'When it ends "{UNSPENT}", or the client says it refused before '
                               "sending, the write is unspent: correct what the reply names and "
                               "send the request again", text)
+                self.assertIn('When it says "this issue needs a plan first", do not send the '
+                              "same request again: follow the reply and post the plan with "
+                              "`issue_comment --ask plan`.", text)
+                self.assertNotIn('"your one write is unspent"', text)
                 self.assertIn("Every other refusal is final: do not retry it", text)
                 self.assertIn("**uncertain** or **unknown** means the write may have been "
                               "published: do not retry it", text)
