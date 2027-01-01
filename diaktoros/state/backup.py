@@ -47,7 +47,6 @@ has to pass it to get a count other than ``DEFAULT_KEEP``. An output directory s
 from __future__ import annotations
 
 import contextlib
-import gzip
 import io
 import importlib
 import json
@@ -62,7 +61,7 @@ import tempfile
 import time
 import zlib
 
-from . import backup_reads, backup_walk
+from . import backup_limits, backup_reads, backup_walk
 from .ledger import read_only
 from ..config import credentials
 from ..config import install_marker
@@ -522,9 +521,8 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
 
 def read_manifest(archive: pathlib.Path) -> dict:
     try:
-        with tarfile.open(archive, "r:gz") as tar:
-            member = tar.getmember(MANIFEST)
-            manifest = json.load(tar.extractfile(member))
+        with backup_limits.opened(archive) as tar:
+            manifest = backup_limits.manifest(tar, archive)      # no larger than its limit
     except (OSError, EOFError, KeyError, ValueError, tarfile.TarError, zlib.error) as exc:
         raise BackupError(f"{archive} is not a diaktoros backup ({type(exc).__name__}: {exc})") from exc
     if not isinstance(manifest, dict) or manifest.get("version") != VERSION \
@@ -539,26 +537,15 @@ def read_manifest(archive: pathlib.Path) -> dict:
     return manifest
 
 
-def _read_stream_to_end(archive: pathlib.Path) -> None:
-    """Decompress the whole gzip stream of ``archive`` and throw the bytes away.
-
-    ``tarfile`` stops at the tar's own end-of-archive blocks, so the gzip trailer (CRC32 and
-    length) is never read by it: an archive cut or damaged after its last member still lists and
-    extracts. Reading to the end is what makes ``gzip`` check that trailer. Raises ``EOFError``
-    (stream cut short), ``gzip.BadGzipFile`` (an ``OSError``: bad CRC, length or header) or
-    ``zlib.error`` (corrupt deflate data)."""
-    with gzip.open(archive, "rb") as stream:
-        while stream.read(1 << 20):
-            pass
-
-
-def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
+def verify(archive: pathlib.Path, staging: bool = False) -> tuple[int, list[str]]:
     """Read a backup back as a restore would, writing nothing outside a temp directory (#1078).
 
-    Re-reads the manifest (``read_manifest``), reads every member the manifest names to its end,
-    reads the whole gzip stream to its end so the trailer is checked too (``_read_stream_to_end``:
-    a cut or damaged tail fails here even when every member reads) and opens each ledger snapshot
-    with SQLite's integrity check. Returns ``(members read, problems)``; no problems means the
+    Re-reads the manifest (``read_manifest``), asks what the archive would expand to and whether
+    the disk has room for it (for a restore's staging too when ``staging``) before it expands
+    anything (``backup_limits``, #3537), reads every member the manifest names to its
+    end, reads the whole gzip stream to its end so the trailer is checked too
+    (``backup_limits.stream``: a cut or damaged tail fails here even when every member reads)
+    and opens each ledger snapshot with SQLite's integrity check. Returns ``(members read, problems)``; no problems means the
     archive is restorable as far as its bytes go. Whether it is *safe* to restore here is
     ``restore_checks.unsafe``'s question. ``restore`` asks both, dry run or not. A manifest
     that does not read raises ``BackupError``."""
@@ -567,11 +554,13 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
     problems: list[str] = []
     read = 0
     try:
-        with tarfile.open(archive, "r:gz") as tar, tempfile.TemporaryDirectory() as scratch:
-            for index, entry in enumerate(manifest["files"]):
-                try:
-                    member = tar.getmember(entry["member"])
-                except KeyError:
+        with backup_limits.opened(archive) as tar, tempfile.TemporaryDirectory() as scratch:
+            names = backup_limits.names(tar)
+            entries = backup_limits.members(names, manifest)     # what a restore puts back:
+            backup_limits.room(names, entries, scratch, staging)    # only those were asked about,
+            for index, entry in enumerate(entries):                 # so only those are expanded
+                member = names.get(entry["member"])
+                if member is None:
                     problems.append(f"{entry['path']}: member {entry['member']} is missing")
                     continue
                 if not member.isfile():
@@ -588,9 +577,11 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
                     if why:
                         problems.append(f"{entry['path']}: {why}")
                 copy.unlink()        # one member's room at a time: every restore needs it (#3534)
-        _read_stream_to_end(archive)
+        backup_limits.stream(archive)
     except (OSError, EOFError, tarfile.TarError, zlib.error) as exc:
         problems.append(f"the archive cannot be read to its end ({type(exc).__name__}: {exc})")
+    except BackupError as exc:              # over a limit: named, with the size found
+        problems.append(str(exc))
     return read, problems
 
 
@@ -703,9 +694,11 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
     undo: list[tuple[pathlib.Path, pathlib.Path | None]] = []
     blanked: dict[pathlib.Path, tuple] = {}
     try:
-        with nothing_written(), tarfile.open(archive, "r:gz") as tar:   # no live file swapped yet
+        with nothing_written(), backup_limits.opened(archive) as tar:   # no live file swapped yet
+            names = backup_limits.names(tar)
+            backup_limits.room(names, backup_limits.members(names, manifest), None, True)
             for entry in manifest["files"]:
-                member = tar.getmember(entry["member"])
+                member = names[entry["member"]]
                 if not member.isfile():
                     raise BackupError(f"{archive}: {entry['member']} is not a regular file")
                 target = pathlib.Path(entry["path"])

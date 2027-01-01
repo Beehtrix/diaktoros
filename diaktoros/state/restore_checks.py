@@ -36,24 +36,27 @@ def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -
     and it still replaces the live loop file of that name, so that loop's claims do not count
     either (review on #917: a broken archived file borrowed the live loop's routes). It is named
     in ``problems``: the restore would stop over it half way (#3884)."""
-    from . import backup
+    from . import backup, backup_limits
     loops: dict = {}
     replaced: set[str] = set()
-    place = os.path.realpath(config.config_dir())
+    place = backup_limits.loop_files()
     writes = {backup._path_key(entry["path"]) for entry in manifest["files"]}
     new, old = (config.home() / name for name in config.HOST_FILES["runtime"])
     isolated = (backup._path_key(new) in writes          # as ``host_path`` will choose (#3890)
                 or backup._path_key(old) in writes and not os.path.lexists(new))
-    with tarfile.open(archive, "r:gz") as tar:
+    with backup_limits.opened(archive) as tar:
+        names = backup_limits.names(tar)
         for entry in manifest["files"]:
             target = pathlib.Path(entry["path"])
-            if not target.name.endswith(".json") or os.path.dirname(backup._path_key(target)) != place:
+            if not backup_limits.loop_file(entry["path"], place):
                 continue
             replaced.add(target.stem)        # a live loop's id is its file's stem
             try:
-                loop = config.load_file(target, tar.extractfile(tar.getmember(entry["member"])).read(),
-                                        isolated=isolated)
-            except (KeyError, OSError, AttributeError, tarfile.TarError, config.ConfigError) as exc:
+                member = backup_limits.regular(names, entry["member"], "it",
+                                               backup_limits.LOOP_FILE_MAX)
+                loop = config.load_file(target, tar.extractfile(member).read(), isolated=isolated)
+            except (KeyError, OSError, AttributeError, tarfile.TarError, config.ConfigError,
+                    backup.BackupError) as exc:
                 problems.append(f"{target}: the archive's loop file does not load ({exc})")
                 continue
             if loop["id"] == config.config_file_id(target.name):

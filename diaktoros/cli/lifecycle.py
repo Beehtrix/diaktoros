@@ -635,9 +635,14 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
     out (its manifest's ``skipped``), or None when it left nothing out (#1694): a writer's
     in-progress temp files and listed files that were gone by the time they were read; and, on a
     line of their own, the cache directories it does not take (#3612; they end in ``/``), and
-    on another the symlinks it does not follow (#4015; each a ``[path, target]`` pair)."""
-    from ..state import backup
-    left_out = backup.read_manifest(archive).get("skipped") or []
+    on another the symlinks it does not follow (#4015; each a ``[path, target]`` pair). Last,
+    a warning when the archive is over a limit a restore asks (``backup_limits``)."""
+    from ..state import backup, backup_limits
+    try:
+        manifest = backup.read_manifest(archive)
+    except backup.BackupError as exc:       # its manifest is over a limit (#4094): said, and the
+        return f"warning: `restore` would refuse this archive as it is: {exc}"     # run goes on
+    left_out = manifest.get("skipped") or []
     links = [" -> ".join(name) for name in left_out if isinstance(name, list)]
     names = [name for name in left_out if isinstance(name, str)]
     files = [name for name in names if not name.endswith("/")]
@@ -656,6 +661,9 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
                      "directory it archives, so back up what each points to yourself, unless "
                      "that is in the archive already): "
                      + ", ".join(links[:5]) + (" ..." if len(links) > 5 else ""))
+    why = backup_limits.over(archive, manifest)
+    if why:     # #4094: said now, not on the day the backup is needed
+        lines.append(f"warning: `restore` would refuse this archive as it is: {why}")
     return f"\n{before}".join(lines) or None     # ``before``: what the caller prints first
 
 
@@ -693,10 +701,15 @@ def _pre_restore_snapshot(left: dict | None = None,
     restore is about to write (``writes``) that vanishes while the snapshot reads it fails the
     snapshot, so the restore writes nothing: unlike a plain ``backup`` (#1694), the undo archive
     must hold every listed file the restore can overwrite (#2413)."""
-    from ..state import backup
+    from ..state import backup, backup_limits
     try:
-        return backup.create(backup.pre_restore_out(), held=True, half_moved=left,
+        made = backup.create(backup.pre_restore_out(), held=True, half_moved=left,
                              must_read=writes)
+        why = backup_limits.over(made)
+        if why:
+            print(f"restore: warning: `restore` would refuse the backup of the live install as "
+                  f"it is: {why}")
+        return made
     except (backup.BackupError, OSError, sqlite3.Error) as exc:
         print(f"cannot restore: the backup of the live install before it failed ({exc}); "
               "nothing was written — fix what it names and run restore again")
@@ -728,7 +741,7 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
     # restore's first write (#3534): what the preview refuses, the restore refuses.
     unwritten = "dry run: nothing was written" if args.dry_run else "nothing was written"
     with backup.nothing_written():
-        read, broken = backup.verify(archive)
+        read, broken = backup.verify(archive, staging=True)      # and room to stage it (#4101)
     if broken:
         print("\n".join(lines + [f"restore: NOT RESTORABLE — {p}" for p in broken[:20]] + [unwritten]))
         return 2
