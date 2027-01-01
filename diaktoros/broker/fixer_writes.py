@@ -63,10 +63,15 @@ class FixerWrites:
                     raise broker_ipc.ProtocolError('fixer push not authorized at run admission')
                 try:
                     result = self._push_under_intent(supervisor, current_loop, request)
-                except (safe_push.scope_lock.ScopeHold, safe_push.PreWrite):
+                except safe_push.scope_lock.ScopeHold:
                     # #4066: the push definitely wrote nothing and withdrew its intent;
                     # the turn may still end with the decline its prompt asks for.
                     self._push_wrote_nothing = True
+                    raise
+                except safe_push.PreWrite as exc:
+                    # #4088: a temporary failure (5xx, rate limit, timeout) is not a conflict
+                    # the turn may hand to a person; only a non-transient refusal opens it.
+                    self._push_wrote_nothing = not getattr(exc, "transient", False)
                     raise
         except (broker.BrokerDenied, broker_ipc.ProtocolError):
             raise
@@ -82,14 +87,15 @@ class FixerWrites:
         definitely wrote nothing: PreWrite or ScopeHold, never a PushFailure). Checks only:
         ``_consume_capability`` spends the fallback once the request has passed every check."""
         if self._used and not (operation == "request_review" and self._pushed_head):
-            return bool(decline and getattr(self, "_push_wrote_nothing", False) and not self._pushed_head)
+            return bool(self.scope.merge and decline
+                        and getattr(self, "_push_wrote_nothing", False) and not self._pushed_head)
         return True
 
     def _consume_capability(self, operation: str, decline: str) -> None:
         """Spend the fallback decline (#4066) where the turn's capability is consumed, after
         validation passed, so a refused decline body leaves it unspent."""
-        if (self._used and operation == "request_review" and decline and not self._pushed_head
-                and getattr(self, "_push_wrote_nothing", False)):
+        if (self._used and self.scope.merge and operation == "request_review" and decline
+                and not self._pushed_head and getattr(self, "_push_wrote_nothing", False)):
             self._push_wrote_nothing = False   # one decline per refused push
 
     def _record_note(self, request: dict) -> dict:
