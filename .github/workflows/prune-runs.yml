@@ -1,8 +1,8 @@
 name: Prune workflow runs
 
-# Keeps the Actions history bounded (#902): the newest 1,000 runs, about a week, plus every run whose commit is an open
-# PR's head or the default branch's head (the loop reads those runs' checks and logs), plus every
-# run still going. Deleting a run removes its logs and artifacts with it.
+# Keeps the Actions history bounded (#902): the newest 1,000 runs, about a week, plus every run whose
+# commit is an open PR's head or the default branch's head (the loop reads those runs' checks and
+# logs), plus every run still going. Deleting a run removes its logs and artifacts with it.
 on:
   schedule:
     # Every six hours: one prune deletes at most 400 (``DELETE_MAX``), and about 830 runs were made
