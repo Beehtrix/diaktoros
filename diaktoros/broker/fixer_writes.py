@@ -79,12 +79,18 @@ class FixerWrites:
 
     def _capability_ok(self, operation: str, decline: str) -> bool:
         """Whether the turn may still make this write (#4066: one decline after a push that
-        definitely wrote nothing: PreWrite or ScopeHold, never a PushFailure)."""
+        definitely wrote nothing: PreWrite or ScopeHold, never a PushFailure). Checks only:
+        ``_consume_capability`` spends the fallback once the request has passed every check."""
         if self._used and not (operation == "request_review" and self._pushed_head):
-            if not (decline and getattr(self, "_push_wrote_nothing", False) and not self._pushed_head):
-                return False
-            self._push_wrote_nothing = False   # one decline per refused push
+            return bool(decline and getattr(self, "_push_wrote_nothing", False) and not self._pushed_head)
         return True
+
+    def _consume_capability(self, operation: str, decline: str) -> None:
+        """Spend the fallback decline (#4066) where the turn's capability is consumed, after
+        validation passed, so a refused decline body leaves it unspent."""
+        if (self._used and operation == "request_review" and decline and not self._pushed_head
+                and getattr(self, "_push_wrote_nothing", False)):
+            self._push_wrote_nothing = False   # one decline per refused push
 
     def _record_note(self, request: dict) -> dict:
         """Keep the fixer's note on the host (#2789, ``fixer_notes``) for the next fix turn at

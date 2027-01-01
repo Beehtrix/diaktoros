@@ -285,6 +285,24 @@ class ConflictDecline(Decline):
                                  [(self.run_id, 7, HEAD, "needs-a-person", CONFLICT_WHY)])
                 self.assertIsNone(Supervisor(self.db).get("fix")["push_intent"])
 
+    def test_a_refused_decline_does_not_spend_the_fallback_after_a_push_that_wrote_nothing(self):
+        # #4066: the fallback is spent only when the request passes validation, so an invalid
+        # body leaves it available for the corrected decline.
+        with mock.patch.object(base.safe_push, "push",
+                               side_effect=base.safe_push.PreWrite("write denied: PR branch moved")), \
+                self.serving() as server:
+            self.assertFalse(self.send(server, {"operation": "push",
+                                                "manifest": base.manifest()})["ok"])
+            for bad in ("   \n", CONFLICT_WHY.replace("cannot tell", "cannot tell") + "\x00"):
+                with self.subTest(bad=bad[:6]):
+                    refused = self.decline(server, "needs-a-person", bad)
+                    self.assertFalse(refused["ok"])
+                    self.assertIn("nothing was written, resubmit", refused["error"])
+            result = self.decline(server, "needs-a-person", CONFLICT_WHY)
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(server.completed)
+        self.assertEqual(len(self.fake.posts()), 1)
+
     def test_a_conflict_decline_is_refused_after_a_push_that_may_have_written(self):
         # A PushFailure crossed the attempt boundary and may have written: never unspent.
         with mock.patch.object(base.safe_push, "push",
