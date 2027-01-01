@@ -1115,8 +1115,9 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
                 f"set it to one of {', '.join(REASONING_EFFORTS)} in {config_file}", wire)
     detail += f" · reasoning {effort or 'Hermes default (unset)'}"
     if lacks:
-        return ("warn", f"{detail}: this Hermes lacks {lacks}, and the {seat} turn will be held if it "
-                        f"goes over the Anthropic Messages API ({wire['may_speak']})",
+        reason = f"this Hermes lacks {lacks} ({wire['may_speak']})"
+        outcome = _describe_fallback(legacy, seat, reason, "")[1]
+        return ("warn", f"{detail}: if the turn goes over the Anthropic Messages API, {outcome}",
                 f"{DRIFT_FIX}; `hermes dk selftest` resolves the seat and settles it", wire)
     if not_asked:
         return ("warn", f"{detail} by doctor's own table, NOT by Hermes: {not_asked}",
