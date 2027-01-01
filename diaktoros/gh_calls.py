@@ -320,6 +320,8 @@ def summary(since: float) -> dict:
                 login_s, method_s, path_s, result_s = (
                     str(login), str(method), str(path), str(result),
                 )
+                if result_s not in OUTCOMES:
+                    continue  # an outcome the program never writes: not the entry's own keys (#4060)
                 entry = logins.setdefault(login_s, _empty())
                 entry[result_s] = entry.get(result_s, 0) + n_calls
                 key = (login_s, method_s, path_s, result_s)
