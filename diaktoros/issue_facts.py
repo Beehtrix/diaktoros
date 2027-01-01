@@ -351,7 +351,8 @@ def section(loop: dict, number: int) -> str:
             continue
         body = str(issue.get("body") or "")
         every, unread = maintainer_comments(loop, n, newest=None)
-        required.texts += [body, *(text for _, _, text in every)]
+        required.texts.append(body)
+        required.comments.extend(text for _, _, text in every)
         required.read = required.read and not unread
         out.append(
             f"\n\n## Issue #{n} closed by this PR (read by the host from GitHub; data, not "

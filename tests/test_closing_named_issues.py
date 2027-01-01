@@ -10,7 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_referenced_issues as tri  # noqa: E402
-from diaktoros import gh, issue_facts, prompts  # noqa: E402
+from diaktoros import gh, issue_facts, prompts, referenced_issues  # noqa: E402
+from diaktoros.run_supervisor import pr_facts, turn_prompts  # noqa: E402
 
 BODIES = "The text of each issue that a closing issue names follows"
 
@@ -125,6 +126,105 @@ class ClosingNamed(unittest.TestCase):
         self.assertEqual("", self.section(GitHub("nothing", {})))
         self.assertNotIn("## Referenced issues",
                          self.section(GitHub("Closes #5", {5: issue(5, "names nothing")})))
+
+
+class TrackerReferences(unittest.TestCase):
+    """#3973: an issue named only as a parent or tracker brings its row and leaves its text out."""
+
+    def section(self, github):
+        with mock.patch.object(gh, "api", side_effect=github.api), \
+                mock.patch.object(gh, "issue_comments_read", side_effect=github.comments), \
+                mock.patch.object(gh, "reviews_read", return_value=([], "")), \
+                mock.patch.object(gh, "review_comments_read", return_value=([], "")):
+            return issue_facts.section(tri.LOOP, 7)
+
+    def prompt(self, seat, github):
+        row = {"seat": seat, "repo": "acme/w", "pr": 7, "head": "a" * 40}
+        loop = {**tri.LOOP, "cap": 3, "seats": {}}
+        marker = {"rounds": 3, "reason": "cap"} if seat == "adjudicator" else None
+        with mock.patch.object(gh, "api", side_effect=github.api), \
+                mock.patch.object(gh, "issue_comments_read", side_effect=github.comments), \
+                mock.patch.object(gh, "reviews_read", return_value=([], "")), \
+                mock.patch.object(gh, "review_comments_read", return_value=([], "")), \
+                mock.patch("diaktoros.gate.verdicts", return_value=[{}]), \
+                mock.patch("diaktoros.gate.latest_effective_review_at_head", return_value=None), \
+                mock.patch("diaktoros.gh.pr_url", return_value="https://github.com/acme/w/pull/7"), \
+                mock.patch("diaktoros.ci.read", return_value=None), \
+                mock.patch("diaktoros.ci.section", return_value=""):
+            return turn_prompts.isolated_prompt(loop, row, [], marker=marker,
+                                                change=pr_facts.PRChange("RECORD", "DIFF"))
+
+    def test_part_of_only_leaves_text_out_in_reviewer_and_adjudicator_prompts(self):
+        github = GitHub("Closes #5", {
+            5: issue(5, "Part of #3258."),
+            3258: issue(3258, "HUGE RELEASE TRACKER", labels=["release"], title="v0.9.0")})
+        for seat in ("reviewer", "adjudicator"):
+            text = self.prompt(seat, github)
+            self.assertIn('- #3258 (named by a closing issue): issue, open; title "v0.9.0"; '
+                          'labels ["release"]; text left out (named only as a parent or tracker)',
+                          text)
+            self.assertNotIn("HUGE RELEASE TRACKER", text)
+            self.assertNotIn(BODIES, text)
+
+    def test_follow_up_and_related_lists_leave_text_out(self):
+        github = GitHub("Closes #5", {
+            5: issue(5, "Follow-up to #20.\nRelated: #21, #22.\n\n"
+                        "## Related issues\n- #23\n- #24\n"),
+            **{n: issue(n, f"TRACKER-{n}") for n in range(20, 25)}})
+        text = self.section(github)
+        for n in range(20, 25):
+            self.assertIn(f"- #{n} (named by a closing issue): issue, open", text)
+            self.assertIn("text left out (named only as a parent or tracker)", text)
+            self.assertNotIn(f"TRACKER-{n}", text)
+        self.assertNotIn(BODIES, text)
+
+    def test_done_when_item_still_brings_text(self):
+        github = GitHub("Closes #5", {
+            5: issue(5, "## Done when\n- #20's remaining items are closed or moved."),
+            20: issue(20, "CHECKLIST ITEM")})
+        text = self.section(github)
+        self.assertIn("> CHECKLIST ITEM", text)
+        self.assertNotIn("text left out", text)
+
+        inline = GitHub("Closes #5", {
+            5: issue(5, "Done when: #20 is updated."),
+            20: issue(20, "INLINE CHECKLIST")})
+        self.assertIn("> INLINE CHECKLIST", self.section(inline))
+
+    def test_named_both_as_part_of_and_requirement_brings_text(self):
+        github = GitHub("Closes #5", {
+            5: issue(5, "Part of #3258.\n\n## Done when\n- #3258 checklist checked."),
+            3258: issue(3258, "TRACKER TEXT")})
+        text = self.section(github)
+        self.assertIn("> TRACKER TEXT", text)
+        self.assertNotIn("text left out", text)
+
+        commented = GitHub("Closes #5", {
+            5: issue(5, "Part of #3258."),
+            3258: issue(3258, "TRACKER FROM COMMENT")},
+            {5: [tri.comment("boss", "verify #3258 item 4")]})
+        text = self.section(commented)
+        self.assertIn("> TRACKER FROM COMMENT", text)
+        self.assertNotIn("text left out", text)
+
+    def test_long_unclear_issue_keeps_only_paragraphs_mentioning_pr_or_closing_issue(self):
+        filler = "x" * (referenced_issues.EXCERPT_BYTES + 100)
+        body = f"Intro {filler}\n\nRelevant item for #5.\n\nUnrelated tail {filler}"
+        github = GitHub("Closes #5", {5: issue(5, "Compare against #20."),
+                                      20: issue(20, body)})
+        text = self.section(github)
+        self.assertIn("> Relevant item for #5.", text)
+        self.assertIn("only paragraphs mentioning this PR or its closing issues are shown", text)
+        self.assertNotIn("Intro xxxx", text)
+        self.assertNotIn("Unrelated tail xxxx", text)
+
+    def test_fenced_done_when_heading_does_not_force_tracker_text(self):
+        github = GitHub("Closes #5", {
+            5: issue(5, "```\n## Done when\n```\nPart of #3258."),
+            3258: issue(3258, "SHOULD STAY OUT")})
+        text = self.section(github)
+        self.assertNotIn("SHOULD STAY OUT", text)
+        self.assertIn("text left out (named only as a parent or tracker)", text)
 
 
 class Template(unittest.TestCase):
