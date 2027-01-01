@@ -1578,6 +1578,7 @@ class MigrateBacksUpFirst(Base):
     def test_migrates_backup_reports_what_it_left_out_like_backup_does(self):
         """#1694: migrate's automatic backup prints the same ``left out`` line as ``backup``."""
         temp = self.live_temp(self.state / ".queue.json.a1b2c3d4.dktmp")
+        (self.state / "deps").mkdir()
         with mock.patch.object(migrate, "settings_step", return_value=[]), \
                 mock.patch.object(migrate, "shim_step", return_value=[]), \
                 mock.patch.object(migrate, "files_step", return_value=[]), \
@@ -1589,6 +1590,12 @@ class MigrateBacksUpFirst(Base):
         self.assertIn(str(temp), line)
         _, direct = self.run_cmd(cli.cmd_backup, out=str(self.root / "b.tar.gz"))
         self.assertIn(line.removeprefix("backup: "), direct.splitlines())
+        said = [ln for ln in text.splitlines() if "left out" in ln]      # #4021: every such line
+        self.assertEqual(len(said), 2, text)
+        self.assertIn(f"{self.state / 'deps'}/", said[1])
+        for ln in said:
+            self.assertTrue(ln.startswith("backup: left out ("), ln)
+            self.assertIn(ln.removeprefix("backup: "), direct.splitlines())
 
 
 def swap_fails_once(target, failed):

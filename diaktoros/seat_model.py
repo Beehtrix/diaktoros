@@ -111,7 +111,7 @@ REFUSED_API_MODES = frozenset({"bedrock_converse", "codex_app_server"})
 # * ``possible`` — providers Hermes *can* put on that wire depending on what doctor does not read:
 #   ``models`` prefixes (empty: any model), ``required_if`` / ``possible_if`` the profile settings
 #   that make it certain / possible (neither matching: never), ``unless_configured`` when an
-#   explicit ``base_url`` or ``api_mode`` decides instead, ``ignores_api_mode`` when Hermes derives
+#   explicit ``api_mode`` decides instead, ``ignores_api_mode`` when Hermes derives
 #   the wire itself (``nous``: ``nous_api_mode``), and ``why``. Without the package such a
 #   seat is ⚠️, never ✅.
 #
@@ -138,7 +138,8 @@ HERMES_EXTRAS = {
                      "possible_if": {"nous_anthropic_wire": "auto"}, "ignores_api_mode": True,
                      "why": "when nous.anthropic_wire: auto promotes the session"},
             # hermes_cli/auth_zai_kimi.py _resolve_kimi_base_url: a Kimi Code (sk-kimi-) key is
-            # redirected to api.kimi.com/coding, which Hermes speaks on the Messages wire.
+            # redirected to api.kimi.com/coding, which Hermes speaks on the Messages wire, whatever
+            # model.base_url says.
             "kimi-coding": {"models": (), "unless_configured": True,
                             "why": "with a Kimi Code key (redirected to api.kimi.com/coding)"},
         },
@@ -271,6 +272,32 @@ def _named_entry_extras(provider: str, model: str, entry: dict,
     return required, possible
 
 
+def _sure_wire(spec: dict, wire: str, provider: str, model: str, bare: str, url: str, mode: str,
+               conf: str, hermes: dict | None) -> str:
+    """Why a built-in provider is certainly on the extra's ``wire``, or "". ``conf`` is the
+    profile's own api_mode, ``mode`` the expected one, ``hermes`` the describe step's answers. The
+    wire Hermes itself gives the provider decides when it could say (#3990); this table does not
+    know every provider, nor that some leave the wire on another host."""
+    if provider in spec["pinned"]:
+        return f"{provider} is always on {wire}"
+    said = str((hermes or {}).get("wire") or "")
+    if said and said != "by key":
+        return f"Hermes puts {provider} on {wire}" if said in spec["wires"] else ""
+    family = provider_family(provider)
+    overridden = bool(conf) and conf not in spec["wires"]
+    by_model = (family in spec["models"] and bare.startswith(spec["models"][family])
+                and (provider in spec["builtin_models"] or not overridden))
+    return (f"model.api_mode is {conf}" if conf in spec["wires"]
+            else f"{provider}/{model} is routed to {wire}" if by_model
+            else f"{provider} is on {mode}" if mode in spec["wires"]
+            else f"{provider}'s default wire is {wire}"
+            if provider in spec["providers"] and not overridden
+            else f"Hermes maps {url} to {wire}" if not overridden and (
+                hermes.get("url_wire") in spec["wires"] if hermes is not None
+                else _url_wire(spec, url))
+            else "")
+
+
 def extras_for(provider: str, api_mode: str = "", base_url: str = "", *, model: str = "",
                configured: str = "", facts: dict | None = None, entry: dict | None = None,
                hermes: dict | None = None, entry_hint: bool = False,
@@ -307,25 +334,15 @@ def extras_for(provider: str, api_mode: str = "", base_url: str = "", *, model: 
         wire = sorted(spec["wires"])[0]
         # Hermes derives some providers' wire itself (nous), whatever model.api_mode says.
         mode, conf = ("", "") if maybe and maybe.get("ignores_api_mode") else (api_mode, configured)
-        overridden = bool(conf) and conf not in spec["wires"]
-        by_model = (family in spec["models"] and bare.startswith(spec["models"][family])
-                    and (provider in spec["builtin_models"] or not overridden))
-        reason = (f"{provider} is always on {wire}" if provider in spec["pinned"]
-                  else f"model.api_mode is {conf}" if conf in spec["wires"]
-                  else f"{provider}/{model} is routed to {wire}" if by_model
-                  else f"{provider} is on {mode}" if mode in spec["wires"]
-                  else f"{provider}'s default wire is {wire}"
-                  if provider in spec["providers"] and not overridden
-                  else f"Hermes maps {url} to {wire}" if not overridden and (
-                      hermes.get("url_wire") in spec["wires"] if hermes is not None
-                      else _url_wire(spec, url))
-                  else "")
+        reason = _sure_wire(spec, wire, provider, model, bare, url, mode, conf, hermes)
         if reason:
             required.append(extra)
             explain[extra], explain["wire"] = reason, wire
             continue
+        if not maybe and (hermes or {}).get("wire") == "by key":
+            maybe = {"models": (), "why": f"when {provider} picks it for {model}, with its key"}
         if (not maybe or (maybe["models"] and not bare.startswith(maybe["models"]))
-                or (maybe.get("unless_configured") and (url or overridden))):
+                or (maybe.get("unless_configured") and conf and conf not in spec["wires"])):
             continue
         if _matches(facts, maybe.get("required_if") or {}):
             required.append(extra)
@@ -868,11 +885,17 @@ def _expiry(raw: object) -> float | None:
     return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
 
 
+# Hermes moved or removed something a turn is built from: nothing in the profile is wrong (#3990).
+DRIFT_FIX = ("update Diaktoros to a version that knows this Hermes, or point source/venv in the "
+             "runtime file at the Hermes this one was tested with")
+
+
 def _refused(answer: dict, where: str, fixes: dict, key: str) -> SeatModelError:
     """The resolver's own refusal, with what to change."""
     kind = str(answer.get("kind") or "")
     error = ProviderSettingsError if kind == "settings" else SeatModelError
-    return error(f"{where}: {_redact(answer['error'], key)} — {fixes.get(kind, 'see above')}")
+    fix = DRIFT_FIX if kind == "drift" else fixes.get(kind, "see above")
+    return error(f"{where}: {_redact(answer['error'], key)} — {fix}")
 
 
 def resolve_profile(profile: str, seat: str, settings: dict | None, *,
@@ -1024,11 +1047,14 @@ def _profile_wire(answer: dict, requested: str, model: str, configured: str, ent
     wire = {"provider": requested, "api_mode": mode, "base_url": base,
             "model": model, "configured": configured, "entry": entry, "hermes": hermes,
             "entry_hint": bool(answer.get("entry_hint")), "not_asked": not_asked,
+            "lacks": [str(name) for name in answer.get("messages_lacks") or []],
             "facts": {"nous_anthropic_wire": str(answer.get("nous_anthropic_wire") or "")}}
     explain: dict = {}
-    extras_for(requested, mode, base, model=model, configured=configured,
-               facts=wire["facts"], entry=entry, hermes=hermes,
-               entry_hint=wire["entry_hint"], explain=explain)
+    _, possible = extras_for(requested, mode, base, model=model, configured=configured,
+                             facts=wire["facts"], entry=entry, hermes=hermes,
+                             entry_hint=wire["entry_hint"], explain=explain)
+    # Why the turn may be on the Messages wire though this one is expected, or "" (#3990).
+    wire["may_speak"] = explain["anthropic"] if "anthropic" in possible else ""
     # The wire Hermes will use, when decided — not the profile's own spelling.
     wire["api_mode"] = explain.get("wire") or mode
     return wire
@@ -1049,6 +1075,15 @@ def _endpoint_problem(profile: str, wire: dict) -> str:
     return ""
 
 
+def _messages_drift(wire: dict, url: str) -> str:
+    """The Hermes names a turn on the Messages wire would miss, or "", for a seat that is on that
+    wire or may be. One of them is only for Kimi: by the provider, or by the ``url`` it uses."""
+    if wire["api_mode"] != "anthropic_messages" and not wire["may_speak"]:
+        return ""
+    kimi = provider_family(wire["provider"]) == "kimi-coding" or "kimi" in url.lower()
+    return ", ".join(name for name in wire["lacks"] if "._attribution_headers" not in name or kimi)
+
+
 def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
                       legacy: dict | None) -> tuple[str, str, str, dict | None]:
     """``describe_seat_wire`` for a seat whose profile names a provider and model the proxy can
@@ -1064,6 +1099,11 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
         return _describe_fallback(legacy, seat, refused, fix_url)
     label = "API key" if entry else expected_wire(requested, wire["configured"])[1]
     shown = (entry or {}).get("url") or wire["base_url"]
+    lacks = _messages_drift(wire, shown)
+    if lacks and mode == "anthropic_messages":
+        return _describe_fallback(legacy, seat, f"profile {profile}: {requested} speaks the Anthropic "
+                                  f"Messages API, and this Hermes lacks {lacks}, which a turn on it "
+                                  "needs", DRIFT_FIX)
     detail = (f"profile {profile}: {requested} / {wire['model']}"
               + (f" via {urlsplit(shown).hostname}" if shown else "")
               + f" [{mode}, {label}]")
@@ -1074,6 +1114,10 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
                         f"accepts; the {seat} turn will be held",
                 f"set it to one of {', '.join(REASONING_EFFORTS)} in {config_file}", wire)
     detail += f" · reasoning {effort or 'Hermes default (unset)'}"
+    if lacks:
+        return ("warn", f"{detail}: this Hermes lacks {lacks}, and the {seat} turn will be held if it "
+                        f"goes over the Anthropic Messages API ({wire['may_speak']})",
+                f"{DRIFT_FIX}; `hermes dk selftest` resolves the seat and settles it", wire)
     if not_asked:
         return ("warn", f"{detail} by doctor's own table, NOT by Hermes: {not_asked}",
                 "point source/venv in the runtime file at the Hermes install the turn runs "
@@ -1086,6 +1130,16 @@ def _describe_profile(answer: dict, wire: dict, profile: str, seat: str,
     return ("ok", detail + " (the configured model, not necessarily the one a turn "
                            "resolves; credential and resolved model checked by selftest)",
             "", wire)
+
+
+def _api_modes(answer: dict, hermes: dict | None, entry: dict | None) -> tuple[str, str]:
+    """The profile's ``model.api_mode`` as typed, every alias read by Hermes when it can be asked,
+    and as far as it decides the wire: not for a named custom provider, whose entry does, nor under
+    an alias Hermes does not go by it for (``honoured``). The turn refuses the typed one either way
+    (review of #4008)."""
+    typed = (hermes.get("configured", "") if hermes is not None
+             else _canonical_mode(str(answer.get("api_mode") or "")))
+    return typed, "" if entry else (hermes or {}).get("honoured", typed)
 
 
 def describe_seat_wire(loop: dict, seat: str,
@@ -1118,10 +1172,7 @@ def describe_seat_wire(loop: dict, seat: str,
             not_asked = not_asked or "the describe step did not report Hermes's answers"
             hermes = None
         entry = (hermes or {}).get("entry") if isinstance((hermes or {}).get("entry"), dict) else None
-        # Hermes's own reading of model.api_mode when it can be asked (every alias included);
-        # a named custom provider ignores it — its entry decides.
-        configured = ("" if entry else (hermes or {}).get("configured", "")
-                      if hermes is not None else _canonical_mode(str(answer.get("api_mode") or "")))
+        typed, configured = _api_modes(answer, hermes, entry)
         entry_mode = _canonical_mode(str((entry or {}).get("api_mode") or ""))
         if entry and entry.get("model"):
             model = str(entry["model"])
@@ -1156,8 +1207,8 @@ def describe_seat_wire(loop: dict, seat: str,
         elif entry_mode in REFUSED_API_MODES:
             reason = (f"profile {profile}'s {entry.get('where')} sets api_mode {entry_mode}, "
                       "which the proxy cannot speak")
-        elif configured in REFUSED_API_MODES:
-            reason = f"profile {profile} sets api_mode {configured}, which the proxy cannot speak"
+        elif typed in REFUSED_API_MODES:
+            reason = f"profile {profile} sets api_mode {typed}, which the proxy cannot speak"
         elif not model:
             reason = f"profile {profile} has no model.default"
         else:

@@ -6,7 +6,9 @@ from the real Hermes source) resolves them — including a fake Codex-style ``au
 refresh token that rotates under a fake ``auth.lock`` — and every upstream is a local HTTP fake.
 """
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import ast
 import base64
+import contextlib
 import http.client
 import http.server
 import json
@@ -25,7 +27,8 @@ from unittest import mock
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
-from diaktoros import contained, doctor, inference_proxy, seat_model, trusted_turn  # noqa: E402
+from diaktoros import (contained, doctor, inference_proxy, seat_model, seat_resolver,  # noqa: E402
+                       trusted_turn)
 from diaktoros.broker import ipc as broker_ipc  # noqa: E402
 from diaktoros.doctor import seat_checks  # noqa: E402
 from diaktoros.inference_proxy import (CONTRACTS, Credential, InferenceCapability,  # noqa: E402
@@ -536,6 +539,13 @@ OAUTH_HERMES = {
                     return {"provider": "nous", "api_mode": "chat_completions",
                             "base_url": "https://inference.nous.test/v1", "api_key": "NOUS-JWT",
                             "expires_at": "2030-01-01T00:00:00+00:00"}
+                if provider == "kimi-coding":       # a Kimi Code key is sent to another endpoint
+                    key = os.environ.get("KIMI_API_KEY", "")
+                    code = key.startswith("sk-kimi-")
+                    return {"provider": provider, "api_key": key,
+                            "api_mode": "anthropic_messages" if code else "chat_completions",
+                            "base_url": "https://api.kimi.com/coding" if code
+                                        else "https://api.moonshot.test/v1"}
                 raise RuntimeError("Unknown provider " + provider)
             finally:
                 _log("end %f" % time.time())
@@ -552,7 +562,7 @@ OAUTH_HERMES = {
         def _get_claude_code_version():
             return "9.9.9"
         def _auth_style(key, base_url, normalized):
-            return "api_key"
+            return "kimi" if "api.kimi.com" in base_url else "api_key"
         def _attribution_headers():
             return {}
     """,
@@ -578,6 +588,14 @@ OAUTH_HERMES = {
             return model.removesuffix("-900k")
     """,
 }
+
+
+def messages_names() -> list[tuple[str, str]]:
+    """``HERMES_MESSAGES_NAMES`` as the resolver's program has it."""
+    for node in ast.parse(seat_resolver.RESOLVER).body:
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "HERMES_MESSAGES_NAMES":
+            return list(ast.literal_eval(node.value))
+    raise AssertionError("no HERMES_MESSAGES_NAMES in the resolver")
 
 
 class OAuthBase(tsm.Base):
@@ -638,6 +656,98 @@ class OAuthResolution(OAuthBase):
         seat = self.seat("claude")
         self.assertEqual((seat.auth, seat.scheme, seat.client_identity), ("api_key", "x-api-key", ""))
         self.assertIn("[anthropic_messages, API key]", seat.describe())
+
+    @contextlib.contextmanager
+    def without(self, module: str, name: str):
+        """This fake Hermes no longer has ``name`` in ``module``: moved, as #3989's two were."""
+        path = pathlib.Path(self.settings["source"]) / (module.replace(".", "/") + ".py")
+        kept = path.read_text()
+        path.write_text(kept + f"\ndel {name}\n")
+        try:
+            yield
+        finally:
+            path.write_text(kept)
+
+    def described(self, profile, settings=None):
+        """Doctor's answer for the reviewer seat on ``profile``: (status, detail, fix)."""
+        loop = {**self.loop, "seats": {**self.loop["seats"], "reviewer": {"profile": profile}}}
+        return seat_model.describe_seat(loop, "reviewer", settings or self.settings)
+
+    def test_doctor_fails_a_claude_seat_the_turn_would_refuse_over_a_moved_name(self):
+        # #3990: on 2026-12-31 every Claude turn was refused, and doctor verified those seats.
+        path = tsm.write_profile(self.home, "claude", {"default": "claude-sonnet-4.5",
+                                                       "provider": "anthropic"})
+        names = messages_names()
+        self.assertGreaterEqual(len(names), 8)
+        for module, name in names:
+            with self.subTest(name), self.without(module, name):
+                refused = []
+                for key in ("sk-ant-oat01-FAKE-SUBSCRIPTION", "sk-ant-api03-FAKE-CONSOLE-KEY"):
+                    (path / ".env").write_text(f"ANTHROPIC_TOKEN={key}\n")
+                    try:
+                        self.seat("claude")
+                    except seat_model.SeatModelError as exc:
+                        refused.append(str(exc))
+                status, detail, fix = self.described("claude")
+                if name == "_attribution_headers":       # only a Kimi turn is built from it
+                    self.assertEqual((refused, status), ([], "ok"))
+                    continue
+                self.assertTrue(refused)
+                self.assertEqual(status, "fail")
+                for said in (*refused, detail):
+                    self.assertIn(f"{module}.{name}", said)
+                    self.assertNotIn("FAKE-", said)
+                for said in (*refused, fix):
+                    self.assertIn("update Diaktoros", said)
+        self.assertEqual(self.described("claude")[0], "ok")
+
+    def test_doctor_does_not_verify_a_seat_that_may_speak_messages_over_a_moved_name(self):
+        # Review of #4008, F1: the key decides a built-in Kimi seat's wire, and doctor reads none.
+        path = tsm.write_profile(self.home, "kimi", {"default": "kimi-k2.6", "provider": "kimi-coding"})
+        env, spoken = path / ".env", 0
+        env.write_text("KIMI_API_KEY=sk-kimi-FAKE\n")
+        self.assertEqual(self.seat("kimi").api_mode, "anthropic_messages")
+        self.assertEqual(self.described("kimi")[0], "ok")
+        for module, name in messages_names():
+            with self.subTest(name), self.without(module, name):
+                status, detail, fix = self.described("kimi")
+                self.assertEqual(status, "warn")
+                for said in (f"{module}.{name}", "with a Kimi Code key", "will be held"):
+                    self.assertIn(said, detail)
+                self.assertIn("update Diaktoros", fix)
+                self.assertNotIn("FAKE", detail + fix)
+                try:
+                    self.seat("kimi")
+                except seat_model.SeatModelError as exc:
+                    spoken += 1
+                    self.assertIn(f"{module}.{name}", str(exc))
+        self.assertEqual(spoken, 6)         # all but a Claude subscription's two
+        # A plain key stays on chat completions: that turn runs, so doctor may not fail the seat.
+        env.write_text("KIMI_API_KEY=sk-plain-FAKE\n")
+        with self.without("agent.anthropic_message_convert", "normalize_model_name"):
+            self.assertEqual(self.seat("kimi").api_mode, "chat_completions")
+            self.assertEqual(self.described("kimi")[0], "warn")
+
+    def test_a_moved_name_is_weighed_by_the_seat_that_needs_it(self):
+        kimi = {"name": "Moon", "base_url": "https://api.kimi.com/coding", "api_key": "k-FAKE",
+                "api_mode": "anthropic_messages"}
+        tsm.write_profile(self.home, "kimi", {"default": "kimi-x", "provider": "custom:moon"},
+                          extra={"custom_providers": [kimi]})
+        with self.without("agent.anthropic_adapter", "_attribution_headers"):
+            self.assertEqual(self.described("kimi")[0], "fail")
+        with self.without("agent.anthropic_message_convert", "normalize_model_name"):
+            self.assertEqual(self.described("codex")[0], "ok")        # not on the Messages wire
+            self.assertEqual(self.described("rev")[0], "ok")
+            # With a legacy model the turn runs on that one, and doctor says so.
+            tsm.write_profile(self.home, "claude", {"default": "claude-x", "provider": "anthropic"})
+            key = self.root / "legacy-key"
+            key.write_text("legacy-key-FAKE")
+            key.chmod(0o600)
+            legacy = {**self.settings, "model": "fallback-model", "key_file": str(key),
+                      "upstream": "https://legacy.test/v1/chat/completions"}
+            status, detail, _ = self.described("claude", legacy)
+            self.assertEqual(status, "warn")
+            self.assertIn("LEGACY runtime model fallback-model", detail)
 
     def test_the_expiry_hermes_states_is_the_refresh_schedule(self):
         from datetime import datetime, timezone
