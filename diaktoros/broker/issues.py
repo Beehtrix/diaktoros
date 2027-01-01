@@ -197,7 +197,18 @@ class IssueWrites:
         resubmit = False
         try:
             if kind:
-                fix_hold.check_ask(st, number)         # one open ask; the asks are capped
+                try:
+                    fix_hold.check_ask(st, number)     # one open ask; the asks are capped
+                except ValueError as spent:
+                    if "used its" not in str(spent):
+                        raise
+                    resubmit = True                    # a plain comment is still taken
+                    try:                               # on a plan-first issue "fix it" loops
+                        plan_first = fix_hold.plan_required(
+                            st, number, issue_inputs.issue_fix_issue(loop, number))
+                    except run_supervisor.RetryableError:
+                        plan_first = False
+                    fix_hold.check_ask(st, number, plan_first)
             elif operation == "open_pr" and fix_hold.plan_required(
                     st, number, issue_inputs.issue_fix_issue(loop, number)):
                 raise ValueError("this issue needs a plan first: post it with issue_comment "

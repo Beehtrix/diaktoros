@@ -21,6 +21,7 @@ from diaktoros import (  # noqa: E402
     broker_client, fixer_answers, fix_hold, prompts, repro_proof, run_supervisor, trusted_turn,
 )
 from diaktoros.broker import ipc as broker_ipc, issue_prs  # noqa: E402
+from diaktoros.state import fix_asks  # noqa: E402
 import test_issue_fix as tif  # noqa: E402
 
 IDS = [f"tests.test_x.Case.test_{n}" for n in range(repro_proof.IDS_MAX + 1)]
@@ -146,6 +147,35 @@ class OpenPr(tif.BrokerWrite):
         self.assertFalse(said.endswith(UNSPENT), said)
         self.assertTrue(said.endswith("nothing was written, your one write is unspent"), said)
         self.assertFalse(self.server._used)
+
+    def ask(self, kind="plan"):
+        return json.dumps({"operation": "issue_comment", "body": "Plan.", "kind": kind}).encode()
+
+    def refusal_of(self, request):
+        with self.assertRaises(broker_ipc.ProtocolError) as refused:
+            self.server._dispatch(request)
+        self.assertFalse(self.server._used)
+        return str(refused.exception)
+
+    def test_asks_used_up_tells_the_agent_to_resubmit_a_plain_comment(self):
+        with mock.patch.object(fix_hold, "ASK_MAX", 0):
+            said = self.refusal_of(self.ask())
+        self.assertIn("used its 0 questions/plans; fix it, or say it cannot be fixed", said)
+        self.assertTrue(said.endswith(UNSPENT), said)
+
+    def test_asks_used_up_on_a_plan_first_issue_does_not_say_fix_it(self):
+        with mock.patch.object(fix_hold, "ASK_MAX", 0), \
+                mock.patch.object(fix_hold, "plan_required", return_value=True):
+            said = self.refusal_of(self.ask())
+        self.assertIn("say it cannot be fixed with a plain issue_comment", said)
+        self.assertNotIn("fix it", said)
+        self.assertTrue(said.endswith(UNSPENT), said)
+
+    def test_an_ask_already_open_stays_final(self):
+        with mock.patch.object(fix_asks.FixAsks, "fix_ask_open", return_value={12}):
+            said = self.refusal_of(self.ask())
+        self.assertIn("already has an open question or plan", said)
+        self.assertTrue(said.endswith("nothing was written, your one write is unspent"), said)
 
     def test_failed_read_is_not_marked_for_resubmit_or_plan(self):
         with mock.patch("diaktoros.run_supervisor.issue_inputs.issue_fix_issue",
