@@ -151,6 +151,35 @@ class Review(Base):
         self.assertTrue(findings.record_once(self.loop, 7, HEAD, CLEAN, 43))
         self.assertEqual(self.item()["state"], "accepted")
 
+    def test_a_ruled_review_recorded_after_accept_settles_its_finding_3984(self):
+        """A review whose first record write was lost is recorded by the sweep after ACCEPT."""
+        self.ruled(launched=300, landed=200)
+        submitted = time.time() - 600
+        self.assertTrue(findings.record_once(
+            self.loop, 7, OLD, f"F1 {CLAIM}\nNot verified: nothing", 41, at=submitted))
+        self.assertEqual((self.item()["state"], self.item()["accepted_at"]), ("accepted", OLD))
+        self.assertEqual(findings.open_ids(self.st.findings_get(7)), [])
+        self.assertEqual(self.post(CLEAN), {"ok": True, "result": {"accepted": True}})
+
+    def test_a_review_recorded_with_time_after_accept_stays_open_3984(self):
+        self.ruled(launched=300, landed=200)
+        submitted = time.time() - 30
+        self.assertTrue(findings.record_once(
+            self.loop, 7, HEAD, f"F1 {DEFECT}\nNot verified: nothing", 44, at=submitted))
+        self.assertEqual(self.item()["state"], "open")
+        self.assertEqual(findings.open_ids(self.st.findings_get(7)), ["F1"])
+        answer = self.post(CLEAN)
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn("cannot APPROVE with open finding(s) F1", answer["error"])
+
+    def test_a_ruled_review_recorded_after_reject_stays_open_3984(self):
+        self.ruled("REJECT", launched=300, landed=200)
+        submitted = time.time() - 600
+        self.assertTrue(findings.record_once(
+            self.loop, 7, OLD, f"F1 {CLAIM}\nNot verified: nothing", 41, at=submitted))
+        self.assertEqual(self.item()["state"], "open")
+        self.assertEqual(findings.open_ids(self.st.findings_get(7)), ["F1"])
+
 
 class NextStep(te.Base):
     """Who a review after the ruling goes to, whether or not the broker has recorded it yet: the

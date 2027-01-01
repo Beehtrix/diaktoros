@@ -265,6 +265,8 @@ class ConflictDecline(Decline):
         text = " ".join(prompts.ISOLATED_CONFLICT.split())
         self.assertIn("--decline needs-a-person`", text)
         self.assertNotIn("do not push: say so in your summary", text)
+        self.assertIn("when nothing was pushed, write why to `/tmp/why.md` and decline", text)
+        self.assertNotIn("say plainly in your summary that nothing was published", text)
 
 
 class Client(unittest.TestCase):
