@@ -2106,6 +2106,12 @@ bytes are restorable, not that restoring is safe here (paths, routes, secrets): 
 --dry-run` does both. It cannot check that the token files exist, since they are not in the
 archive; `restore` lists those.
 
+An archive is also refused for how much it holds, before it is expanded, by `--verify`, the dry
+run and the restore alike. The refusal names the limit and the size found. The limits are far
+above any real backup (one made before v0.9.0 holds caches of several GiB a loop, and still
+restores): 64 GiB for everything it expands to, 16 GiB for one file, a million files, 256 MiB
+for the manifest, and 1 MiB for a loop file.
+
 <!-- flags:backup -->
 | flag | value | default | what it does |
 | --- | --- | --- | --- |

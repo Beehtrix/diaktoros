@@ -36,7 +36,7 @@ def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -
     and it still replaces the live loop file of that name, so that loop's claims do not count
     either (review on #917: a broken archived file borrowed the live loop's routes). It is named
     in ``problems``: the restore would stop over it half way (#3884)."""
-    from . import backup
+    from . import backup, backup_limits
     loops: dict = {}
     replaced: set[str] = set()
     place = os.path.realpath(config.config_dir())
@@ -51,9 +51,11 @@ def archived_loops(archive: pathlib.Path, manifest: dict, problems: list[str]) -
                 continue
             replaced.add(target.stem)        # a live loop's id is its file's stem
             try:
-                loop = config.load_file(target, tar.extractfile(tar.getmember(entry["member"])).read(),
-                                        isolated=isolated)
-            except (KeyError, OSError, AttributeError, tarfile.TarError, config.ConfigError) as exc:
+                member = tar.getmember(entry["member"])
+                backup_limits.within("it", member.size, backup_limits.LOOP_FILE_MAX)
+                loop = config.load_file(target, tar.extractfile(member).read(), isolated=isolated)
+            except (KeyError, OSError, AttributeError, tarfile.TarError, config.ConfigError,
+                    backup.BackupError) as exc:
                 problems.append(f"{target}: the archive's loop file does not load ({exc})")
                 continue
             if loop["id"] == config.config_file_id(target.name):
