@@ -212,10 +212,13 @@ def gone_links(manifest: dict) -> list[str]:
     disk looks like once the disk has failed, which is when a restore is wanted. Asked before
     anything else is read or made, since every other look at such a path fails on the link.
     ``_misplaced`` decides what is gone and whose the link is; only its way out is kept here."""
+    from . import migrate
     asked: dict = {}
     paths = [(pathlib.Path(entry["path"]), False) for entry in manifest["files"]]
     paths += [(pathlib.Path(os.path.abspath(raw)), True) for raw in manifest.get("state_dirs") or []
               if isinstance(raw, str) and pathlib.PurePath(raw).is_absolute()]    # else: refused later
+    # The folder a restore makes before anything else, for its marker (``migrate.hold``).
+    paths.append((pathlib.Path(os.path.abspath(migrate.marker_path().parent)), True))
     for target, folder in paths:
         # Files of one directory share their answer: a file's own name, if it is a link, is
         # no directory's, and adds nothing here.
@@ -239,8 +242,7 @@ def live_readable(manifest: dict) -> None:
         except backup.BackupError as exc:
             raise backup.BackupError(
                 f"{exc}. Repair that file, or move it aside and restore again; moving {cost} "
-                "with it (the archive does not hold those), so put them back afterwards; "
-                "nothing was written") from exc
+                "with it (the archive does not hold those), so put them back afterwards") from exc
     read(backup_reads.all_routes, "the registry takes every route that is not this plugin's")
     if manifest.get("cron") or backup.existing(manifest):
         read(backup_reads.watchdog_job, "the job store takes every other scheduled job")

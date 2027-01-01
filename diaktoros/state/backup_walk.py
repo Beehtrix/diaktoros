@@ -170,6 +170,7 @@ def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Pa
     with a trailing ``/``, so the archive says what it did not take. A directory that merely has
     such a name, anywhere, is like any other."""
     found: list[pathlib.Path] = []
+    named = {tuple(link) for link in pruned or () if isinstance(link, list)}    # to look up (#4050)
 
     def enter(name, folder: pathlib.Path, parent: int | None) -> None:
         try:
@@ -214,7 +215,8 @@ def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Pa
                         link = [str(folder / name), os.readlink(name, dir_fd=handle)]
                     except OSError:
                         continue        # gone since
-                    if link not in pruned:
+                    if tuple(link) not in named:
+                        named.add(tuple(link))
                         pruned.append(link)
         finally:
             os.close(handle)

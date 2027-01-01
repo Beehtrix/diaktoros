@@ -10,6 +10,7 @@ read (#3994). Each piece of advice is followed here, to show that it works.
 from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
+import io
 import json
 import os
 import re
@@ -29,6 +30,17 @@ from diaktoros.cli import lifecycle  # noqa: E402
 from diaktoros.state import backup, backup_walk  # noqa: E402
 
 GONE = "which is not there (is its disk mounted?)"
+
+
+class Strict(io.TextIOWrapper):
+    """A stdout that refuses what it cannot encode, as Python's is under ``en_US.UTF-8``. The
+    ``StringIO`` the fixture prints into accepts anything."""
+
+    def __init__(self):
+        super().__init__(io.BytesIO(), encoding="utf-8", errors="strict", write_through=True)
+
+    def getvalue(self) -> str:
+        return self.buffer.getvalue().decode()
 
 
 class Fixture(tb.Base):
@@ -130,6 +142,28 @@ class LinksBelow(Fixture):
                       f"while the backup ran): {odd / '.queue.json.abcd1234.dktmp'}\n", text)
         self.assertIn(f"already): {odd / 'logs'} -> {self.disk}\n", text)
         self.assertIn(str(odd / "x -> y.json"), self.archived(self.out))
+
+    def test_a_link_that_is_not_text_is_printed_escaped_and_nothing_stays_paused(self):
+        """Review of #4031, F2: the raw target went to ``print``, a strict stdout refused it
+        after the archive was written, and ``migrate`` was left holding its pause."""
+        from diaktoros.state import migrate
+        os.symlink(b"/mnt/caf\xe9", os.fsencode(self.state / "logs"))
+        os.symlink(b"/mnt/x", os.fsencode(self.state) + b"/na\xefve")
+        with mock.patch.object(tb.io, "StringIO", Strict):
+            code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
+            self.assertEqual(code, 0, text)
+            self.assertIn(f"{self.state / 'logs'} -> /mnt/caf\\xe9", text)
+            self.assertIn(f"{self.state}/na\\xefve -> /mnt/x", text)
+            with mock.patch.object(migrate, "settings_step", return_value=[]), \
+                    mock.patch.object(migrate, "shim_step", return_value=[]), \
+                    mock.patch.object(migrate, "files_step", return_value=[]), \
+                    mock.patch.object(migrate, "repo_step", return_value=[]), \
+                    mock.patch.object(lifecycle, "_move_watchdog_job", return_value=[]):
+                code, text = self.run_cmd(cli.cmd_migrate, dry_run=False)
+        self.assertEqual(code, 0, text)
+        self.assertIn("backup: left out (2 symlink(s)", text)
+        self.assertIsNone(migrate.migrating(), "the install is not left paused")
+        self.assertEqual(backup.verify(self.out)[1], [])
 
     def test_two_loops_with_one_state_directory_name_a_link_once(self):
         (self.state / "logs").symlink_to(self.disk)
@@ -316,6 +350,21 @@ class RestoreSaysWhatToDo(Fixture):
             self.assertIn("Too many levels of symbolic links", text)
             self.assertNotIn("which is not there", text)
             self.assertNotIn("mv ", text)
+            # #4051: the real restore says that nothing was written, with or without a job.
+            self.assertEqual(text.rstrip().endswith("; nothing was written"), not dry_run, text)
+        self.jobs.clear()
+        (self.disk / "round").unlink()
+        self.state.unlink()
+        self.put({self.state / "queue.json": "{}"})
+        plain = self.root / "no-job.tar.gz"
+        backup.create(plain)
+        shutil.rmtree(self.state)
+        self.state.symlink_to(self.disk / "round")
+        (self.disk / "round").symlink_to(self.disk / "round")
+        code, text = self.restore(plain)
+        self.assertEqual(code, 2, text)
+        self.assertIn("Too many levels of symbolic links", text)
+        self.assertTrue(text.rstrip().endswith("; nothing was written"), text)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads through any permission")
     def test_a_target_behind_a_directory_without_permission_is_refused_for_that(self):
@@ -359,6 +408,57 @@ class RestoreSaysWhatToDo(Fixture):
                 code, text = self.restore(bare)
                 self.assertEqual(code, 0, text)
                 self.assertTrue(self.state.is_dir() and not link.is_symlink())
+
+    def test_the_homes_state_directory_dead_with_nothing_of_the_archive_below_it(self):
+        """Review of #4031, F4 (#4033's third case as it really is): the archive names nothing
+        below ``state/``, and the restore itself makes a folder there first."""
+        elsewhere = self.root / "elsewhere.tar.gz"
+        state = config.home() / "state"
+
+        def away(manifest):
+            manifest["files"] = [entry for entry in manifest["files"]
+                                 if state not in Path(entry["path"]).parents]
+            manifest["state_dirs"] = []
+        tb.rewrite_manifest(self.out, elsewhere, away)
+        target = self.moved(state)
+        target.rename(self.disk / "unmounted")
+        for dry_run in (True, False):
+            code, text = self.restore(elsewhere, dry_run)
+            self.assertEqual(code, 2, text)
+            self.assertIn(f"restore: REFUSED — {state} is a symlink (to {target}, {GONE})", text)
+        self.follow(text)
+        code, text = self.restore(elsewhere)
+        self.assertEqual(code, 0, text)
+
+    def test_a_dead_link_is_answered_before_the_live_files_are_read(self):
+        """With no watchdog job in the archive the job-store check looks at the files first,
+        and would stop on the link with no way out."""
+        self.jobs.clear()
+        plain = self.root / "no-job.tar.gz"
+        backup.create(plain)
+        target = self.moved(self.state)
+        target.rename(self.disk / "unmounted")
+        for dry_run in (True, False):
+            code, text = self.restore(plain, dry_run)
+            self.assertEqual(code, 2, text)
+            self.assertIn(f"restore: REFUSED — {self.state} is a symlink (to {target}, {GONE})", text)
+
+    def test_a_manifest_that_is_not_what_it_should_be_is_refused_in_words(self):
+        """Review of #4031, F3: these reads ran outside the guard that puts an error in words."""
+        self.jobs.clear()
+        plain = self.root / "no-job.tar.gz"
+        backup.create(plain)
+        for change in ({"state_dirs": 7}, {"routes": 7}):
+            with self.subTest(change=change):
+                damaged = self.root / "damaged.tar.gz"
+                tb.rewrite_manifest(plain, damaged, lambda m, change=change: m.update(change))
+                for dry_run in (True, False):
+                    code, text = self.restore(damaged, dry_run)
+                    self.assertEqual(code, 2, text)
+                    self.assertTrue(text.startswith("cannot restore: "), text)
+                    self.assertIn("'int' object is not iterable", text)
+                    self.assertEqual(text.rstrip().endswith("; nothing was written"), not dry_run)
+                damaged.unlink()
 
     def test_a_dead_link_behind_a_live_one_is_named_and_one_move_clears_both(self):
         """#4033, 2: only the outermost link was looked at."""
@@ -439,8 +539,8 @@ class RestoreSaysWhatToDo(Fixture):
                           text)
             self.assertIn(". Repair that file, or move it aside and restore again; moving the "
                           "registry takes every route that is not this plugin's with it (the "
-                          "archive does not hold those), so put them back afterwards; nothing was "
-                          "written", text)
+                          "archive does not hold those), so put them back afterwards", text)
+            self.assertEqual(text.rstrip().endswith("; nothing was written"), not dry_run, text)
             self.assertNotIn("job", text)
         registry.rename(registry.with_name("subs.json.damaged"))
         code, text = self.restore(self.out)
@@ -478,8 +578,7 @@ class RestoreSaysWhatToDo(Fixture):
                 self.assertIn("cannot restore: cannot read the scheduler's job store: jobs.json is "
                               "not JSON. Repair that file, or move it aside and restore again; moving "
                               "the job store takes every other scheduled job with it (the archive "
-                              "does not hold those), so put them back afterwards; nothing was "
-                              "written", text)
+                              "does not hold those), so put them back afterwards", text)
             readable.append(True)                           # repaired, or moved aside
             code, text = self.restore(self.out)
         self.assertEqual(code, 0, text)

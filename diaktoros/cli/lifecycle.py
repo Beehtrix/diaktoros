@@ -618,8 +618,12 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
     on another the symlinks it does not follow (#4015; each a ``[path, target]`` pair)."""
     from ..state import backup
     left_out = backup.read_manifest(archive).get("skipped") or []
-    links = [" -> ".join(name) for name in left_out if isinstance(name, list)]
-    names = [name for name in left_out if isinstance(name, str)]
+    def shown(name: str) -> str:
+        """``name`` as it can be printed anywhere: a file name need not be text, and a strict
+        stdout refuses what it cannot encode, after the archive is written."""
+        return os.fsencode(name).decode("utf-8", "backslashreplace")
+    links = [shown(" -> ".join(name)) for name in left_out if isinstance(name, list)]
+    names = [shown(name) for name in left_out if isinstance(name, str)]
     files = [name for name in names if not name.endswith("/")]
     caches = [name for name in names if name.endswith("/")]
     lines = []
@@ -807,11 +811,17 @@ def _restore_from(args, archive: pathlib.Path) -> int:
     try:
         manifest = backup.read_manifest(archive)
         manifest["files"] = restore_checks.one_each(manifest)
-        gone = restore_checks.gone_links(manifest)
+        try:
+            with backup.nothing_written():      # reads: whatever goes wrong is said in words
+                gone = restore_checks.gone_links(manifest)
+                if not gone:
+                    restore_checks.live_readable(manifest)
+        except backup.NothingWritten as exc:
+            print(f"cannot restore: {exc}" + ("" if args.dry_run else "; nothing was written"))
+            return 2
         if gone:
             print("\n".join([f"restore: REFUSED — {note}" for note in gone] + ["nothing was written"]))
             return 2
-        restore_checks.live_readable(manifest)
         if args.dry_run:
             return _restore(args, manifest, archive)
         with migrate.hold() as left:
