@@ -148,8 +148,9 @@ def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Pa
     """Every regular file under directory ``root``, sorted. A directory that cannot be listed,
     or an entry that cannot be examined, raises ``error``; one gone by its turn was cleaned up,
     and is passed over. A symlink is neither entered nor taken: it is added to ``pruned`` as
-    ``PATH -> TARGET``, so the archive says so (#4015), unless it leads to a loop's state
-    directory (``prune.roots``), which that loop's own walk takes.
+    the pair ``[path, target]`` (no path is taken for one, #4034), so the archive says so
+    (#4015), unless it leads to a loop's state directory (``prune.roots``), which that loop's
+    own walk takes.
 
     What a caller gets was a regular file when the walk held its directory open. Nothing here is
     for asking again by name: a name is resolved through directories that may have changed, and
@@ -210,7 +211,7 @@ def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Pa
                     except OSError:     # dead, or not to be followed: named all the same
                         pass
                     try:
-                        link = f"{folder / name} -> {os.readlink(name, dir_fd=handle)}"
+                        link = [str(folder / name), os.readlink(name, dir_fd=handle)]
                     except OSError:
                         continue        # gone since
                     if link not in pruned:

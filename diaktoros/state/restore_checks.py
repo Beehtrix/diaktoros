@@ -174,11 +174,12 @@ def _gone(link) -> bool:
     return False
 
 
-def _misplaced(target: pathlib.Path, linked: bool) -> str:
-    """Why ``target`` is not written. ``target`` comes from the archive, which is not trusted, so
-    what it says to do is decided by this install alone: a way out is offered only for the one
-    case it fits, a directory of the plugin's that was moved and linked back (#3961), its
-    target there or not (#4009)."""
+def _misplaced(target: pathlib.Path, linked: bool, folder: bool = False) -> str:
+    """Why ``target`` (a directory when ``folder``) is not written. ``target`` comes from the
+    archive, which is not trusted, so what it says to do is decided by this install alone: a way
+    out is offered only for the one case it fits, a directory of the plugin's that was moved and
+    linked back (#3961), its target there or not (#4009). The way out is always to move the
+    outermost link aside, which clears the whole path, a dead link further down included."""
     plain = (f"{target}: outside this plugin's places (the Hermes home, the loop files' "
              "directory and the archive's state directories) or behind a symlink")
     links = [step for step in [*reversed(target.parents), target] if os.path.islink(step)]
@@ -188,11 +189,14 @@ def _misplaced(target: pathlib.Path, linked: bool) -> str:
     home = pathlib.Path(os.path.abspath(config.home()))
     ours = home in link.parents or link in {pathlib.Path(os.path.abspath(config.state_dir(loop)))
                                             for loop in config.readable_loops()[0]}
-    gone = link != target and _gone(link)      # a directory's link, dead
-    if not ours or not (gone or os.path.isdir(link)):   # the outermost link: moving it clears
-        return f"{plain} ({link} is a symlink)"        # the path; one to a file is no directory
-    where = (f"{os.readlink(link)}, which is not there (is its disk mounted?)" if gone
-             else os.path.realpath(link))
+    # The first link on the path that stands for a directory and points to nothing.
+    dead = next((step for step in links if (folder or step != target) and _gone(step)), None)
+    if not ours or not (dead or os.path.isdir(link)):   # one to a single file is no directory
+        return f"{plain} ({link} is a symlink)"
+    gone = "which is not there (is its disk mounted?)"
+    where = f"{os.readlink(link)}, {gone}" if dead == link else os.path.realpath(link)
+    if dead not in (None, link):
+        where += f"; below it {dead} is a symlink to {os.readlink(dead)}, {gone}"
     return (f"{link} is a symlink (to {where}): a restore never writes to a "
             f"path behind a symlink, so nothing under it can be put back. Move the link aside "
             f"(`mv {shlex.quote(str(link))} {shlex.quote(f'{link}.link')}`) and restore again: "
@@ -203,41 +207,43 @@ def _misplaced(target: pathlib.Path, linked: bool) -> str:
 
 
 def gone_links(manifest: dict) -> list[str]:
-    """What to say, once for each link, when a symlink of this install's on the way to a file
-    the archive holds points to nothing (#4009): that is what a directory moved to another disk
-    looks like once the disk has failed, which is when a restore is wanted. Asked before
-    anything else is read, since every other look at such a path fails on the link."""
-    notes: list[str] = []
-    seen = set()
-    for entry in manifest["files"]:
-        target = pathlib.Path(entry["path"])
-        link = next((step for step in [*reversed(target.parents), target]
-                     if os.path.islink(step)), None)
-        if link is None or link in seen:
-            continue
-        seen.add(link)
-        note = _misplaced(target, True)         # it decides whether the target is gone
-        if "which is not there" in note:
-            notes.append(note)
-    return notes
+    """What to say, once for each link, when a symlink on the way to a file or a state directory
+    of the archive points to nothing (#4009, #4033): that is what a directory moved to another
+    disk looks like once the disk has failed, which is when a restore is wanted. Asked before
+    anything else is read or made, since every other look at such a path fails on the link.
+    ``_misplaced`` decides what is gone and whose the link is; only its way out is kept here."""
+    asked: dict = {}
+    paths = [(pathlib.Path(entry["path"]), False) for entry in manifest["files"]]
+    paths += [(pathlib.Path(os.path.abspath(raw)), True) for raw in manifest.get("state_dirs") or []
+              if isinstance(raw, str) and pathlib.PurePath(raw).is_absolute()]    # else: refused later
+    for target, folder in paths:
+        # Files of one directory share their answer: a file's own name, if it is a link, is
+        # no directory's, and adds nothing here.
+        key = (target, folder) if folder else target.parent
+        if key not in asked:
+            asked[key] = _misplaced(target, True, folder)
+    return list(dict.fromkeys(note for note in asked.values() if "which is not there" in note))
 
 
 def live_readable(manifest: dict) -> None:
-    """Raise ``BackupError`` when the live route registry, or the job store an archive with a
-    watchdog job is compared with, cannot be read, saying what to do about it (#3994): a
-    damaged one is a reason to restore."""
+    """Raise ``BackupError`` when the live route registry or the scheduler's job store cannot be
+    read, saying what to do about it (#3994): a damaged one is a reason to restore. The job
+    store is read when the archive has a watchdog job to compare, and by the undo backup, which
+    a restore takes when it overwrites anything (#4032): asked here, the dry run and the restore
+    refuse alike."""
     from . import backup, backup_reads
-    reads = [(backup_reads.all_routes, "the registry takes every route that is not this plugin's")]
-    if manifest.get("cron"):
-        reads.append((backup_reads.watchdog_job, "the job store takes every other scheduled job"))
-    for read, cost in reads:
+
+    def read(what, cost):
         try:
-            read(backup.BackupError)
+            what(backup.BackupError)
         except backup.BackupError as exc:
             raise backup.BackupError(
                 f"{exc}. Repair that file, or move it aside and restore again; moving {cost} "
                 "with it (the archive does not hold those), so put them back afterwards; "
                 "nothing was written") from exc
+    read(backup_reads.all_routes, "the registry takes every route that is not this plugin's")
+    if manifest.get("cron") or backup.existing(manifest):
+        read(backup_reads.watchdog_job, "the job store takes every other scheduled job")
 
 
 def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:

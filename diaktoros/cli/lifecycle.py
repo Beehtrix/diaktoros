@@ -615,12 +615,13 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
     out (its manifest's ``skipped``), or None when it left nothing out (#1694): a writer's
     in-progress temp files and listed files that were gone by the time they were read; and, on a
     line of their own, the cache directories it does not take (#3612; they end in ``/``), and
-    on another the symlinks it does not follow (#4015; ``PATH -> TARGET``)."""
+    on another the symlinks it does not follow (#4015; each a ``[path, target]`` pair)."""
     from ..state import backup
     left_out = backup.read_manifest(archive).get("skipped") or []
-    links = [name for name in left_out if " -> " in name]
-    files = [name for name in left_out if not name.endswith("/") and name not in links]
-    caches = [name for name in left_out if name.endswith("/") and name not in links]
+    links = [" -> ".join(name) for name in left_out if isinstance(name, list)]
+    names = [name for name in left_out if isinstance(name, str)]
+    files = [name for name in names if not name.endswith("/")]
+    caches = [name for name in names if name.endswith("/")]
     lines = []
     if files:
         lines.append(f"left out ({len(files)} file(s): a writer's in-progress temp files, or "

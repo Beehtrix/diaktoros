@@ -2055,7 +2055,7 @@ and a cache directory that is itself a symlink is named and not followed.
 A symlink below a directory the backup archives is not followed either, whatever it points to,
 so what is behind it is not in the archive unless the backup reaches it another way. Each one
 is named, with where it points: `backup` prints a `left out (N symlink(s) ...)` line and the
-manifest lists it as `PATH -> TARGET`. Back up what it points to yourself, unless that is in the
+manifest lists it as a `[path, target]` pair. Back up what it points to yourself, unless that is in the
 archive already. The one link that is not named is one that leads to another loop's state
 directory, which is archived as that loop's.
 
@@ -2192,13 +2192,15 @@ An archive is treated as outside input. `restore` refuses it (exit `2`, nothing 
   directory, or a directory below the Hermes home) it says so once, with where the link points
   and what to do: move the link aside and restore again, which writes the archive's files for
   that directory to an ordinary directory there. Anything else that was in the directory stays
-  where the link pointed. When the link's target is not there (its disk is gone), it says that
-  too, and the same way out holds; a target that is there and cannot be reached (no permission)
-  is refused with that reason instead. No such advice is given for any other link, the Hermes home
+  where the link pointed. When the link's target is not there (its disk is gone), or a link
+  further down the path points to nothing, it says that too, and the same way out holds: moving
+  the outermost link aside clears the whole path. A target that is there and cannot be reached
+  (no permission) is refused with that reason instead. No such advice is given for any other link, the Hermes home
   itself included, nor for a link to a single file. On a machine without the link a restore
   makes the ordinary directory by itself;
 - the live route registry, or the scheduler's job store, is there and cannot be read (not
-  JSON, no permission). Repair the file, or move it aside and restore again; with the registry
+  JSON, no permission). The job store is read whenever the archive has a watchdog job or the
+  restore overwrites anything, in the dry run as in the restore. Repair the file, or move it aside and restore again; with the registry
   moved aside, the restore writes its routes into a new one. Moving either aside has a cost the
   message names: the registry also holds the routes that are not this plugin's, and the job
   store every other scheduled job on the host. The archive holds neither, so put them back
