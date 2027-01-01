@@ -36,11 +36,11 @@ class Strict(io.TextIOWrapper):
     """A stdout that refuses what it cannot encode, as Python's is under ``en_US.UTF-8``. The
     ``StringIO`` the fixture prints into accepts anything."""
 
-    def __init__(self):
-        super().__init__(io.BytesIO(), encoding="utf-8", errors="strict", write_through=True)
+    def __init__(self, how: str = "strict"):
+        super().__init__(io.BytesIO(), encoding="utf-8", errors=how, write_through=True)
 
     def getvalue(self) -> str:
-        return self.buffer.getvalue().decode()
+        return self.buffer.getvalue().decode("utf-8", "surrogateescape")    # the bytes, as a str
 
 
 class Fixture(tb.Base):
@@ -375,6 +375,40 @@ class NamesThatAreNotText(Fixture):
             self.assertEqual(code, 2, text)
             self.assertIn(f"restore: REFUSED — {state} is a symlink (to {self.disk}/caf\\udce9): "
                           "a restore never writes", text)
+
+    def test_a_stdout_that_writes_the_real_bytes_is_left_alone_and_its_commands_work(self):
+        """Review of #4031, F9: under ``C.UTF-8`` and ``POSIX`` stdout is ``surrogateescape``
+        and prints any path exactly. Changed to escape, the ``mv`` and ``--allow-state-dir``
+        that a restore prints named a path that is not there."""
+        outside = os.fsencode(self.root) + b"/ext\xe9"
+        if not self.odd(lambda: os.mkdir(outside)):
+            self.skipTest("this filesystem makes no name that is not text")
+        loop = Path(os.fsdecode(outside))
+        (loop / "queue.json").write_text("{}")
+        self.add_loop("two", loop)
+        backup.create(self.out)
+
+        def printed(**args) -> bytes:
+            with mock.patch.object(tb.io, "StringIO", lambda: Strict("surrogateescape")):
+                code, text = self.run_cmd(cli.cmd_restore, file=str(self.out), force=True, **args)
+            self.assertEqual(code, 2, text)
+            said = text.encode("utf-8", "surrogateescape")      # what was printed, byte for byte
+            self.assertNotIn(b"\\udc", said)
+            return said
+        for dry_run in (True, False):
+            self.assertIn(b"--allow-state-dir '" + outside + b"' to write it",
+                          printed(dry_run=dry_run))
+        os.rename(outside, os.fsencode(self.disk) + b"/two")
+        os.symlink(os.fsencode(self.disk) + b"/two", outside)
+        for dry_run in (True, False):
+            said = printed(dry_run=dry_run, allow_state_dir=[str(loop)])
+            self.assertIn(b"`mv '" + outside + b"' '" + outside + b".link'`", said)
+        subprocess.run([b"sh", b"-c", re.search(rb"`(mv [^`]+)`", said).group(1)], check=True)
+        self.assertTrue(os.path.islink(outside + b".link") and not os.path.lexists(outside))
+        code, text = self.run_cmd(cli.cmd_restore, file=str(self.out), force=True,
+                                  dry_run=False, allow_state_dir=[str(loop)])
+        self.assertEqual(code, 0, text)
+        self.assertTrue(os.path.isfile(outside + b"/queue.json"))
 
     def test_a_stdout_that_cannot_be_changed_is_left_alone(self):
         lifecycle._printable()              # whatever stdout the test runner has

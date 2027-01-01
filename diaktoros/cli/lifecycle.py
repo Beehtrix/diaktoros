@@ -449,9 +449,15 @@ def _printable() -> None:
     and a strict stdout (Python's under ``en_US.UTF-8``) raises on one it cannot encode: after
     a backup is written, or inside migrate's or restore's pause, which the error then left
     held. Every message of ``backup``, ``migrate`` and ``restore`` may carry a path, so this is
-    set once for the command and no message is escaped by itself (#4056)."""
+    set once for the command and no message is escaped by itself (#4056).
+
+    Only a stdout that refuses is changed. Under ``C.UTF-8`` and ``POSIX`` Python's stdout is
+    ``surrogateescape``: it never refused such a name and writes its real bytes, which the
+    commands these messages print (``mv``, ``--allow-state-dir``, ``hermes dk restore``) need
+    in order to work when they are run. Escaped there, ``0xe9`` became the six characters
+    ``\\udce9`` inside a quoted path."""
     reconfigure = getattr(sys.stdout, "reconfigure", None)      # a ``StringIO`` has none
-    if reconfigure is not None:
+    if reconfigure is not None and sys.stdout.errors == "strict":
         with contextlib.suppress(ValueError, OSError):          # closed, or detached
             reconfigure(errors="backslashreplace")
 
