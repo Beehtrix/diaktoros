@@ -457,8 +457,8 @@ class Setup(unittest.TestCase):
         self.died()
         real = backup._listed_files
 
-        def listed_then_finished(loops):
-            files = real(loops)
+        def listed_then_finished(loops, **how):
+            files = real(loops, **how)
             install_marker.path(LOOP_ID).unlink()        # the installer finishes, just now
             return files
         with tempfile.TemporaryDirectory() as temp:
@@ -591,8 +591,8 @@ class Setup(unittest.TestCase):
         finished = LOOP_FILE.read_bytes()
         real = backup._listed_files
 
-        def listed_then_replaced(loops):
-            files = real(loops)
+        def listed_then_replaced(loops, **how):
+            files = real(loops, **how)
             t.run_cli(t.parser_for(None).parse_args(["uninstall", "--loop", LOOP_ID]))
             LOOP_FILE.write_text("{}")                 # a new install that stopped partway
             install_marker.path(LOOP_ID).touch()

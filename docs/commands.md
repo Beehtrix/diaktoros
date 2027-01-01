@@ -2044,12 +2044,24 @@ The archive holds the routes' HMAC secrets, so restored hooks keep working; the 
 about that, and the secrets are never printed. It leaves out GitHub tokens (PATs), Hermes
 profiles and model logins.
 
+It leaves out the caches the host builds again: `deps/`, `isolated-runs/` and `ci-cache/`
+directly in a loop's state directory. They can be gigabytes, and every gate and sweep waits while
+a backup copies. A directory of one of those names anywhere else, or deeper in a state
+directory, is state and is archived, and so is a regular file of such a name. Each cache
+directory left out is named: `backup` prints a `left out (N cache directories ...)` line, and
+the manifest lists them with a trailing `/`. A symlink in such a directory is never reached,
+and a cache directory that is itself a symlink is named and not followed.
+
 It also leaves out the plugin's empty lock files directly in a state directory and the temp files
 a writer holds open (see the `*.lock` row in [State files](configuration.md#state-files)). A file
 that is listed but removed before it is read (for example under a loop's `artifacts/<n>/` by
 cleanup) is left out too instead of failing the backup. A file or directory that is there and
 cannot be read (no permission, an I/O error) fails the backup before anything is written or
-pruned. Two names of one file (a hard link) are each stored with their own copy of the bytes. The manifest lists each temp and vanished
+pruned. That covers the loop files, the ledger, the route registry and the scheduler's job store
+as well: only one that is not there counts as missing, and a registry or job store that is not
+valid JSON fails the backup too. A loop's state directory that is a symlink (moved to another
+disk and linked back) is backed up under its usual path. A symlink whose target is not there (the
+disk is not mounted) is not "not there": it fails the backup, naming the link. Two names of one file (a hard link) are each stored with their own copy of the bytes. The manifest lists each temp and vanished
 file it skipped, and both `backup` and `migrate`'s automatic backup print a `left out` line with
 their count and the first five names; the manifest has the rest. The empty lock files are
 not listed. None of these are restored.
@@ -2113,6 +2125,12 @@ It reads the archive back like `backup --verify` before it writes anything, with
 in the system's temporary directory, so what it checked is what it puts back. Exit `1` means a step
 is not finished or `doctor` listed a check that is not verified.
 
+`restore` writes everything the archive holds. An archive made before v0.9.0 holds the caches a
+backup now leaves out, and they are written like any other file. An archive made since does not
+hold them; the caches on this host stay as they are, and on a host that has none of those
+directories the next turn makes them again. The backup `restore` takes first leaves the caches
+out too, except the files this restore overwrites, so the restore can be undone.
+
 Not restored, because the archive does not hold them: GitHub tokens (PATs) and App private keys,
 Hermes profiles, model logins, and the plugin's lock files and in-progress temp files (see
 `backup`; the manifest lists the skipped temp names).
@@ -2162,7 +2180,13 @@ the pre-restore archive.
 
 An archive is treated as outside input. `restore` refuses it (exit `2`, nothing written) when:
 - a file would land outside this plugin's places (the Hermes home, the loop files'
-  directory and the state directories the archive declares) or behind a symlink;
+  directory and the state directories the archive declares) or behind a symlink, and it names
+  the first symlink on the path. When that link is a directory of this install's (a loop's state
+  directory, or a directory below the Hermes home) it says so once, with where the link points
+  and what to do: move the link aside and restore again, which writes the archive's files for
+  that directory to an ordinary directory there. No such advice is given for any other link,
+  the Hermes home itself included: an archive does not hold what else is behind it. On a machine
+  without the link a restore makes the ordinary directory by itself;
 - a loop's state directory lies outside the Hermes home (a custom `state_dir`) and you did not
   name it with `--allow-state-dir DIR`. **The directory comes from the archive**, not from this
   machine, so check it in the dry run before you allow it. Only the exact directory you name is

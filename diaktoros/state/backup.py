@@ -62,11 +62,11 @@ import tempfile
 import time
 import zlib
 
-from . import backup_walk
+from . import backup_reads, backup_walk
 from .ledger import read_only
 from ..config import credentials
 from ..config import install_marker
-from .. import config, route_intent, routes, run_supervisor, token_store, util
+from .. import config, route_intent, run_supervisor, token_store, util
 
 VERSION = 1
 MANIFEST = "manifest.json"
@@ -236,15 +236,12 @@ def _transient(path: pathlib.Path, root: pathlib.Path) -> bool:
     if path.parent != root:
         return False
     if path.name in _LOCK_NAMES:
-        try:
-            return path.stat().st_size == 0
-        except OSError:
-            return True      # gone between the listing and now: nothing to archive
+        return not backup_walk.size(path, BackupError)   # empty, or gone since the listing
     return util.is_temp_name(path.name) and util.temp_in_use(path)
 
 
 def _regular_files(root: pathlib.Path, skipped: list[str] | None = None,
-                   keep: frozenset[str] = frozenset()) -> list[pathlib.Path]:
+                   keep: frozenset[str] = frozenset(), prune=()) -> list[pathlib.Path]:
     """The regular files to archive under ``root``. Each temp-shaped name left out is appended to
     ``skipped`` when given, so the archive says what it did not take. Scaffolding whose
     ``_path_key`` is in ``keep`` is taken too: a restore overwrites it (#3535). A file or
@@ -252,12 +249,14 @@ def _regular_files(root: pathlib.Path, skipped: list[str] | None = None,
     mode = backup_walk.kind(root, BackupError) or 0
     if stat.S_ISREG(mode):
         return [root]
+    if stat.S_ISLNK(mode):  # a state directory moved elsewhere and linked back (#3961)
+        mode = backup_walk.kind(root, BackupError, follow=True) or 0
     if not stat.S_ISDIR(mode):
-        return []           # not there, a symlink, or no file of ours
+        return []           # not there, a link to nothing or to a file, or no file of ours
     from .. import app_tokens
     shared, real = app_tokens.directory().resolve(), root.resolve()
     found = []
-    for path in backup_walk.entries(root, BackupError):     # regular files, told through handles
+    for path in backup_walk.entries(root, BackupError, prune, skipped):
         if (real / path.relative_to(root)).is_relative_to(shared):  # no symlink is below ``root``
             continue        # live App tokens (#1780), even under a state_dir set to state/ itself
         if _transient(path, root) and _path_key(path) not in keep:
@@ -279,18 +278,6 @@ def _snapshot_ledger(src: pathlib.Path, dest: pathlib.Path) -> None:
             target.close()
     finally:
         source.close()
-
-
-def watchdog_job() -> dict | None:
-    """The shared watchdog job's schedule and delivery target, as the scheduler stores them."""
-    from .. import doctor
-    from ..cli import common as cli_common  # noqa: PLC0415 - heavy modules
-    jobs, _ = cli_common._cron_jobs({"id": ""})
-    for job in jobs or []:
-        if str(job.get("name") or "").strip() in cli_common.SHARED_JOB_NAMES:
-            return {"name": str(job["name"]).strip(), "schedule": doctor._job_schedule(job),
-                    "deliver": doctor._job_deliver(job)}
-    return None
 
 
 def token_paths(loop: dict) -> dict[str, str]:
@@ -329,7 +316,7 @@ def _open_new(out: pathlib.Path, chosen: bool) -> tuple[int, pathlib.Path]:
     return fd, out
 
 
-def _loop_files(lock: bool = True) -> list[tuple[pathlib.Path, bytes, str]]:
+def _loop_files(lock: bool = True, listed=None) -> list[tuple[pathlib.Path, bytes, str]]:
     """Every loop's config, and the marker of one whose install has not finished (#2923), as
     ``(target, its bytes, "file")``: the marker first, so a restore never has a config in
     place without it.
@@ -342,12 +329,11 @@ def _loop_files(lock: bool = True) -> list[tuple[pathlib.Path, bytes, str]]:
     it marks by being there, and what is on disk is never opened. Not ``lock``: only look, for a
     dry run, which must not make the lock's file either (#3861)."""
     files: list[tuple[pathlib.Path, bytes, str]] = []
-    cfg = config.config_dir()
     with _loops_at_rest() if lock else contextlib.nullcontext():
-        for path in backup_walk.named(cfg, ".json", BackupError):
+        for path in backup_reads.loop_files(BackupError) if listed is None else listed:
             if stat.S_ISREG(backup_walk.kind(path, BackupError) or 0):
                 data = path.read_bytes()
-                if install_marker.state(path.stem):
+                if backup_walk.kind(install_marker.path(path.stem), BackupError) is not None:
                     files.append((install_marker.path(path.stem), b"", "file"))
                 files.append((path, data, "file"))
     return files
@@ -367,14 +353,14 @@ def _loops_at_rest():
         raise BackupError(f"cannot read the loop files: {exc}") from exc
 
 
-def _listed_files(loops: list[dict], lock: bool = True) -> tuple[
+def _listed_files(loops: list[dict], lock: bool = True, listed=None) -> tuple[
         list[tuple[pathlib.Path, pathlib.Path | None, str]], list[str]]:
-    """The files ``create`` archives, as ``(target, source, kind)``, and the temp-shaped names it
-    leaves out (``skipped``; the manifest lists them, with any listed file that is gone by the
-    time ``create`` reads it): the loop files, the host's own files and
-    directories (``backup_walk``), and each loop's state directory. The ledger is added later."""
+    """The files ``create`` archives, as ``(target, source, kind)``, and what it leaves out
+    (``skipped``: temp-shaped names and the loops' cache directories; the manifest lists them):
+    the loop files, the host's own files and directories (``backup_walk``), and each loop's
+    state directory. The ledger is added later."""
     files: list[tuple[pathlib.Path, pathlib.Path | bytes | None, str]] = []
-    files += _loop_files(lock)
+    files += _loop_files(lock, listed)
     for key in backup_walk.HOST_FILES:
         path = config.host_path(key)
         if stat.S_ISREG(backup_walk.kind(path, BackupError) or 0):
@@ -383,8 +369,9 @@ def _listed_files(loops: list[dict], lock: bool = True) -> tuple[
     for key in backup_walk.HOST_DIRS:
         for path in _regular_files(config.host_path(key), skipped):
             files.append((path, path, "file"))
+    prune = backup_walk.caches(map(config.state_dir, loops), BackupError)
     for loop in loops:
-        for path in _regular_files(config.state_dir(loop), skipped):
+        for path in _regular_files(config.state_dir(loop), skipped, prune=prune):
             files.append((path, path, "file"))
     return files, skipped
 
@@ -394,9 +381,9 @@ def _manifest(loops: list[dict], skipped: list[str], half_moved: dict | None) ->
     return {"version": VERSION, "created": time.time(), "loops": [loop["id"] for loop in loops],
             "files": [], "skipped": skipped,
             "state_dirs": sorted({str(config.state_dir(loop)) for loop in loops}),
-            "routes": {name: entry for name, entry in routes.all_routes().items()
+            "routes": {name: entry for name, entry in backup_reads.all_routes(BackupError).items()
                        if isinstance(entry, dict) and route_intent.owned(entry)},
-            "cron": watchdog_job(),
+            "cron": backup_reads.watchdog_job(BackupError),
             "tokens": {loop["id"]: token_paths(loop) for loop in loops}, "migrating": half_moved}
 
 
@@ -501,8 +488,9 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
     still held on ``fd``. On failure the archive is removed and ``fd`` closed."""
     from . import restore_checks  # noqa: PLC0415 - imports the gates
     with _loops_at_rest():
-        loops = config.all_loops()
-        files, skipped = _listed_files(loops)
+        listed = backup_reads.loop_files(BackupError)    # once: the loops and their files (#3986)
+        loops = backup_reads.loops(listed)
+        files, skipped = _listed_files(loops, listed=listed)
         files += [(path, path, "file")
                   for path in restore_checks.unlisted_state(must_read, files, loops)]
         manifest = _manifest(loops, skipped, half_moved)
@@ -613,12 +601,12 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
 
 def existing(manifest: dict) -> list[str]:
     """What a restore would overwrite: files, route entries and the watchdog job."""
-    found = [e["path"] for e in manifest["files"] if os.path.lexists(e["path"])]
-    live = routes.all_routes()
+    found = [e["path"] for e in manifest["files"]
+             if backup_walk.kind(pathlib.Path(e["path"]), BackupError) is not None]
+    live = backup_reads.all_routes(BackupError)
     found += [f"route {name}" for name in manifest.get("routes") or {} if name in live]
-    if manifest.get("cron"):
-        if watchdog_job():
-            found.append("the watchdog cron job")
+    if manifest.get("cron") and backup_reads.watchdog_job(BackupError):
+        found.append("the watchdog cron job")
     return found
 
 
