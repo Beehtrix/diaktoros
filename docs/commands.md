@@ -2110,7 +2110,8 @@ An archive is also refused for how much it holds, before it is expanded, by `--v
 run and the restore alike. The refusal names the limit and the size found. The limits are far
 above any real backup (one made before v0.9.0 holds caches of several GiB a loop, and still
 restores): 64 GiB for everything a restore would write (a file counts once for each path the
-archive gives it), 16 GiB for one file, a million files, 256 MiB for the manifest, 1 MiB for a
+archive gives it), 16 GiB for one file, a million files, 256 MiB for the manifest (and no more
+values in it than that many files need), 1 MiB for a
 loop file, and 1 MiB for a tar header that carries a long name (256 MiB for all of them, and no
 more than four in a row). The manifest and the loop files must be regular files in the archive,
 not links, and a sparse member or a global pax header is refused (`backup` writes neither). `backup` itself warns, naming the file or the limit,

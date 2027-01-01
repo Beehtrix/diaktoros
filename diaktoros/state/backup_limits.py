@@ -15,7 +15,10 @@ since v0.9.0 holds no caches and is megabytes. One made before holds each loop's
 - ``MEMBER_MAX``, 16 GiB: twice the largest whole cache measured, for any one file.
 - ``FILES_MAX``, a million: a cache of 240 MiB was 7,206 files, so 8 GiB is about a quarter
   of a million, and a few loops of them fit.
-- ``MANIFEST_MAX``, 256 MiB: a million entries at some 250 bytes each. It is parsed in memory.
+- ``MANIFEST_MAX``, 256 MiB: a million entries at some 250 bytes each. It is parsed in memory,
+  where a small JSON value costs far more than its text, so its values are counted first
+  (``values_max``): an entry is an object of three fields, four values with the comma after it,
+  and twice that is allowed for each of ``FILES_MAX`` files.
 - the decompressed stream (``stream_max``): all of the above at once, with tar's headers and
   padding for every file.
 - ``LOOP_FILE_MAX``, 1 MiB: a loop file is a page of JSON (the Desktop page reads no more).
@@ -138,13 +141,28 @@ def regular(index: dict, name: str, what: str, limit: int) -> tarfile.TarInfo:
     return member
 
 
+def values_max() -> int:
+    """The most ``{``, ``[`` and ``,`` a manifest may hold: eight for each file it may name,
+    and some for the rest of it. These are what ``json`` turns into objects (#4104)."""
+    return 8 * FILES_MAX + 65536
+
+
 def manifest(tar: tarfile.TarFile, archive: pathlib.Path):
     """The archive's manifest, parsed: read only when it is a regular file no larger than
-    ``MANIFEST_MAX``, and refused when it names more than ``FILES_MAX`` files."""
+    ``MANIFEST_MAX``, parsed only when it holds no more values than ``values_max`` (counted as
+    it is read, so one that does is dropped part way), and refused when it names more than
+    ``FILES_MAX`` files."""
     from . import backup
     member = regular(names(tar), backup.MANIFEST, f"{archive}: its manifest", MANIFEST_MAX)
+    source, text, values = tar.extractfile(member), [], 0
+    while chunk := source.read(MIB):
+        values += chunk.count(b"{") + chunk.count(b"[") + chunk.count(b",")
+        if values > values_max():
+            raise backup.BackupError(f"{archive}: its manifest holds more than {values_max()} "
+                                     f"values: over the limit of {FILES_MAX} files")
+        text.append(chunk)
     try:
-        found = json.load(tar.extractfile(member))
+        found = json.loads(b"".join(text))
     except RecursionError:      # a RuntimeError, which no caller takes for a bad manifest (#4103)
         raise backup.BackupError(f"{archive}: its manifest is nested too deeply to read") from None
     files = found.get("files") if isinstance(found, dict) else None

@@ -109,7 +109,7 @@ class TheManifest(Fixture):
         with tarfile.open(self.out) as tar:
             held = tar.getmember(backup.MANIFEST).size
         self.low(MANIFEST_MAX=held - 1)
-        with mock.patch.object(backup_limits.json, "load", side_effect=AssertionError("parsed")):
+        with mock.patch.object(backup_limits.json, "loads", side_effect=AssertionError("parsed")):
             self.every_path(self.out, f"{self.out}: its manifest is {backup_limits.size(held)}, over "
                                       f"the limit of {backup_limits.size(held - 1)}")
 
@@ -117,6 +117,29 @@ class TheManifest(Fixture):
         with tarfile.open(self.out) as tar:
             self.low(MANIFEST_MAX=tar.getmember(backup.MANIFEST).size)
         self.assertEqual(self.run_cmd(cli.cmd_backup, out=None, verify=str(self.out))[0], 0)
+
+    def test_a_manifest_with_more_values_than_its_files_need_is_refused_before_it_is_parsed(self):
+        """#4104: small JSON values cost far more as objects than as text. 80 million empty
+        lists in 229 MiB of manifest took 6 GiB to parse."""
+        manifest = backup.read_manifest(self.out)
+        self.low(FILES_MAX=len(manifest["files"]))
+        limit = backup_limits.values_max()
+        self.assertEqual(limit, 8 * len(manifest["files"]) + 65536)
+
+        def padded(numbers: int) -> Path:
+            """The fixture's manifest with a list of ``numbers`` zeros beside it: a ``,`` for
+            the new key, a ``[``, and a ``,`` between each two."""
+            data = backup.json.dumps({**manifest, "x": [0] * numbers}).encode()
+            return self.built("padded.tar.gz", [self.member(backup.MANIFEST, data)])
+        own = backup.json.dumps(manifest).encode()
+        held = sum(own.count(mark) for mark in (b"{", b"[", b","))
+        most = limit - held - 1                     # exactly the limit
+        self.low(MIB=4096)                          # read in many pieces, as a large one is
+        self.assertEqual(len(backup.read_manifest(padded(most))["x"]), most, "at the limit, read")
+        over = padded(most + 1)
+        with mock.patch.object(backup_limits.json, "loads", side_effect=AssertionError("parsed")):
+            self.every_path(over, f"{over}: its manifest holds more than {limit} values: over the "
+                                  f"limit of {len(manifest['files'])} files")
 
     def test_a_manifest_that_names_too_many_files_is_refused(self):
         count = len(backup.read_manifest(self.out)["files"])
@@ -182,6 +205,52 @@ class WhatItExpandsTo(Fixture):
                                                 for number, path in enumerate(paths)])
         self.nothing_expanded()
         self.every_path(less, f"{paths[3]}: member files/3 states a size below zero (-9999 bytes)")
+
+    def expanded(self) -> list[int]:
+        """The sizes of the members read out of an archive, as they are read."""
+        sizes: list[int] = []
+        real = backup.shutil.copyfileobj
+
+        def recording(source, out, *more):
+            data = source.read()
+            sizes.append(len(data))
+            return real(io.BytesIO(data), out, *more)
+        patch = mock.patch.object(backup.shutil, "copyfileobj", recording)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return sizes
+
+    def test_an_entry_a_restore_drops_is_not_expanded(self):
+        """Review of #4089, F11: the limits and the room check ask only about the entries a
+        restore puts back, so only those may be expanded. A path listed twice, the first time
+        with a member over the limit; one path listed 50 times; a large member at the pause's
+        own marker."""
+        from diaktoros.state import migrate
+        self.low(MEMBER_MAX=16 * 1024, TOTAL_MAX=256 * 1024)
+        big, small = self.member("files/big", bytes(64 * 1024)), self.member("files/small", b"{}")
+        cases = {
+            "the first of a path": ([self.entry(self.queue, "files/big"),
+                                     self.entry(self.queue, "files/small")], [2]),
+            "one path fifty times": ([self.entry(self.queue, "files/small")] * 50, [2]),
+            "the pause's marker": ([self.entry(migrate.marker_path(), "files/big"),
+                                    self.entry(self.queue, "files/small")], [2]),
+        }
+        sizes = self.expanded()
+        for case, (files, read) in cases.items():
+            with self.subTest(case=case):
+                odd = self.built("odd.tar.gz", [big, small], files)
+                sizes.clear()
+                code, text = self.run_cmd(cli.cmd_backup, out=None, verify=str(odd))
+                self.assertEqual(code, 0, text)
+                self.assertEqual(sizes, read, "only what a restore puts back is expanded")
+                for dry_run in (True, False):
+                    sizes.clear()
+                    code, text = self.run_cmd(cli.cmd_restore, file=str(odd), dry_run=dry_run,
+                                              force=True)
+                    self.assertEqual(code, 0, text)
+                    self.assertNotIn(64 * 1024, sizes)
+                self.assertEqual(self.queue.read_text(), "{}")
+                self.queue.write_text('{"changed since": 1}')
 
     def test_the_restores_own_staging_asks_too(self):
         """The restore reads the archive back first (``verify``); its staging does not rely on
@@ -252,7 +321,7 @@ class WhatIsReadIntoMemory(Fixture):
         for kind in (tarfile.LNKTYPE, tarfile.SYMTYPE):
             with self.subTest(kind=kind):
                 odd = self.built("odd.tar.gz", self.linked(backup.MANIFEST, kind))
-                with mock.patch.object(backup_limits.json, "load", side_effect=AssertionError("read")):
+                with mock.patch.object(backup_limits.json, "loads", side_effect=AssertionError("read")):
                     self.every_path(odd, f"{odd}: its manifest is not a regular file in the archive")
 
     def test_a_loop_file_that_is_a_link_is_refused_before_it_is_read(self):

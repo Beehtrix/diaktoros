@@ -556,8 +556,9 @@ def verify(archive: pathlib.Path, staging: bool = False) -> tuple[int, list[str]
     try:
         with backup_limits.opened(archive) as tar, tempfile.TemporaryDirectory() as scratch:
             names = backup_limits.names(tar)
-            backup_limits.room(names, backup_limits.members(names, manifest), scratch, staging)
-            for index, entry in enumerate(manifest["files"]):
+            entries = backup_limits.members(names, manifest)     # what a restore puts back:
+            backup_limits.room(names, entries, scratch, staging)    # only those were asked about,
+            for index, entry in enumerate(entries):                 # so only those are expanded
                 member = names.get(entry["member"])
                 if member is None:
                     problems.append(f"{entry['path']}: member {entry['member']} is missing")
