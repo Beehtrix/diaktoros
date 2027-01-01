@@ -89,7 +89,7 @@ class Fixture(tb.Base):
         info.size = len(data)
         for key, value in how.items():
             setattr(info, key, value)
-        return info, (data if info.isfile() else None)
+        return info, (data if info.isfile() or data else None)
 
     def entry(self, path, member: str = "files/0") -> dict:
         return {"path": str(path), "member": member, "kind": "file"}
@@ -176,7 +176,7 @@ class WhatItExpandsTo(Fixture):
     def test_a_size_below_zero_is_refused_and_takes_nothing_off_the_total(self):
         """F1: a pax header can state one; four members then passed a total one would fill."""
         held = [self.member(f"files/{number}", bytes(8 * 1024)) for number in range(3)]
-        held.append(self.member("files/3", bytes(8 * 1024), pax_headers={"GNU.sparse.size": "-9999"}))
+        held.append(self.member("files/3", bytes(8 * 1024), pax_headers={"GNU.sparse.realsize": "-9999"}))
         paths = [self.state / f"copy{number}.json" for number in range(4)]
         less = self.built("less.tar.gz", held, [self.entry(path, f"files/{number}")
                                                 for number, path in enumerate(paths)])
@@ -311,6 +311,55 @@ class WhatIsReadIntoMemory(Fixture):
         self.assertIn(saying, str(loops.exception))
         self.assertEqual(self.queue.read_text(), '{"changed since": 1}')
 
+    def with_first(self, name: str, first: list, form=tarfile.GNU_FORMAT) -> Path:
+        """The fixture's archive with ``first`` (``TarInfo`` and bytes) before its members."""
+        out = self.root / name
+        with tarfile.open(self.out) as source, tarfile.open(out, "w:gz", format=form) as tar:
+            for info, data in first:
+                tar.addfile(info, None if data is None else io.BytesIO(data))
+            for info in source.getmembers():
+                tar.addfile(info, source.extractfile(info))
+        return out
+
+    def test_the_headers_that_carry_names_are_bounded_together(self):
+        """Review of #4089, F7: each was within its limit and a thousand of them were not."""
+        many = self.with_first("many.tar.gz", [self.member("files/" + f"{number:04}" * 250)
+                                               for number in range(8)])
+        self.assertEqual(backup.verify(many)[1], [])
+        self.low(MANIFEST_MAX=8 * 1007 - 1)       # eight names of 1,006 characters and a NUL
+        self.every_path(many, f"{many}: its headers that carry names, together is 7.9 KiB "
+                              "(8056 bytes), over the limit of 7.9 KiB (8055 bytes)")
+
+    def test_a_long_run_of_name_headers_is_refused_in_words(self):
+        """#4100: ``tarfile`` recurses through a run; 3,000 ended in a ``RecursionError``."""
+        def run(count: int) -> list:
+            return [self.member("././@LongLink", b"x" * 10, type=tarfile.GNUTYPE_LONGLINK)
+                    for _ in range(count)]
+        self.every_path(self.with_first("run.tar.gz", run(3000)),
+                        "has more than 4 headers that carry a name in a row")
+        self.every_path(self.with_first("five.tar.gz", run(5)),
+                        "has more than 4 headers that carry a name in a row")
+        four = self.with_first("four.tar.gz", [*run(4), self.member("files/after")])
+        self.assertEqual(backup.verify(four)[1], [])
+
+    def test_a_sparse_member_is_refused_before_its_map_is_read(self):
+        """#4099: the map is member data, read into lists during the scan, named or not."""
+        kinds = {
+            "old GNU": self.member("unnamed", type=tarfile.GNUTYPE_SPARSE),
+            "pax 1.0": self.member("unnamed", (b"1\n0\n0\n").ljust(512, b"\0"), pax_headers={
+                "GNU.sparse.major": "1", "GNU.sparse.minor": "0", "GNU.sparse.name": "unnamed",
+                "GNU.sparse.realsize": "0"}),
+            "pax 0.1": self.member("unnamed", pax_headers={"GNU.sparse.map": "0,0",
+                                                           "GNU.sparse.size": "0"}),
+            "pax 0.0": self.member("unnamed", pax_headers={"GNU.sparse.size": "0",
+                                                           "GNU.sparse.numblocks": "0"}),
+        }
+        for kind, member in kinds.items():
+            with self.subTest(kind=kind):
+                info, data = member
+                odd = self.with_first("sparse.tar.gz", [(info, data or None)], tarfile.PAX_FORMAT)
+                self.every_path(odd, f"{odd} holds a sparse member, which no backup writes")
+
     def test_more_headers_than_the_files_allowed_can_have_are_refused(self):
         """#4092: members the manifest does not name were kept, one ``TarInfo`` each."""
         count = len(backup.read_manifest(self.out)["files"])
@@ -360,6 +409,38 @@ class WhatBackupWrites(Fixture):
         self.assertIn(f"\nwarning: `restore` would refuse this archive as it is: {path}: member ", text)
         self.assertIn(f"is {backup_limits.size(member.size)}, over the limit of", text)
 
+    def test_an_archive_whose_manifest_is_over_a_limit_is_warned_about_not_raised(self):
+        """Review of #4089, F6: the manifest's two limits stopped ``backup`` and ``migrate`` with
+        an error after the archive was written, and left ``migrate``'s pause held."""
+        from diaktoros.cli import lifecycle
+        from diaktoros.state import migrate
+        count = len(backup.read_manifest(self.out)["files"])
+        for limit, value, saying in (("FILES_MAX", count - 1, f"its manifest names {count} files, "
+                                      f"over the limit of {count - 1}"),
+                                     ("MANIFEST_MAX", 100, ", over the limit of 100 bytes")):
+            with self.subTest(limit=limit):
+                patch = mock.patch.object(backup_limits, limit, value)
+                patch.start()
+                self.addCleanup(patch.stop)
+                written = self.root / f"{limit}.tar.gz"
+                code, text = self.run_cmd(cli.cmd_backup, out=str(written))
+                self.assertEqual(code, 0, text)
+                self.assertTrue(written.is_file())
+                self.assertIn("\nwarning: `restore` would refuse this archive as it is: ", text)
+                self.assertIn(saying, text)
+                patch.stop()
+        steps = [mock.patch.object(migrate, name, return_value=[])
+                 for name in ("settings_step", "shim_step", "files_step", "repo_step")]
+        steps.append(mock.patch.object(lifecycle, "_move_watchdog_job", return_value=[]))
+        for step in steps:
+            step.start()
+            self.addCleanup(step.stop)
+        self.low(FILES_MAX=count - 1)
+        code, text = self.run_cmd(cli.cmd_migrate, dry_run=False)
+        self.assertEqual(code, 0, text)
+        self.assertIn("backup: warning: `restore` would refuse this archive as it is: ", text)
+        self.assertIsNone(migrate.migrating(), "the pause is cleared")
+
     def test_the_backup_a_restore_takes_first_is_warned_about_too(self):
         path, member = self.largest()
         with mock.patch.object(backup, "verify", return_value=backup.verify(self.out)), \
@@ -368,6 +449,83 @@ class WhatBackupWrites(Fixture):
             code, text = self.run_cmd(cli.cmd_restore, file=str(self.out), dry_run=False, force=True)
         self.assertIn("restore: warning: `restore` would refuse the backup of the live install as "
                       f"it is: {path}: member ", text)
+
+
+class RoomOnTheDisk(Fixture):
+    """#4101: the limits are ceilings; an archive within them is refused when the disk has no
+    room for what is about to be expanded, with both figures."""
+
+    def free(self, scratch: int, elsewhere: int):
+        """Report ``scratch`` bytes free where an archive is read back and ``elsewhere`` bytes
+        on every other filesystem."""
+        real = backup_limits._free
+
+        def stated(folder, known):
+            device, _ = real(folder, {})
+            temp = str(folder).startswith(backup.tempfile.gettempdir()) and "/home/" not in str(
+                folder) and "/cfg" not in str(folder)
+            return device, scratch if temp else elsewhere
+        patch = mock.patch.object(backup_limits, "_free", stated)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def sizes(self) -> list[int]:
+        manifest = backup.read_manifest(self.out)
+        with tarfile.open(self.out) as tar:
+            return [tar.getmember(entry["member"]).size for entry in manifest["files"]]
+
+    def test_reading_back_needs_room_for_the_largest_member(self):
+        largest = max(self.sizes())
+        self.free(largest - 1, 1 << 40)
+        self.nothing_expanded()
+        self.every_path(self.out, f"reading the archive back needs {backup_limits.size(largest)} in ")
+        read, problems = backup.verify(self.out)
+        self.assertTrue(problems[0].endswith(f", which has {backup_limits.size(largest - 1)} free"),
+                        problems)
+
+    def test_the_largest_member_need_not_be_the_last(self):
+        first = self.built("first.tar.gz", [self.member("files/0", bytes(4096)),
+                                            self.member("files/1", b"{}")],
+                           [self.entry(self.queue), self.entry(self.state / "b.json", "files/1")])
+        self.free(4095, 1 << 40)
+        self.assertIn("reading the archive back needs 4.0 KiB (4096 bytes) in ",
+                      backup.verify(first)[1][0])
+
+    def test_with_room_for_the_largest_it_reads_back(self):
+        self.free(max(self.sizes()), 1 << 40)
+        self.assertEqual(backup.verify(self.out)[1], [])
+
+    def test_a_restore_needs_room_for_all_it_stages_and_verify_alone_does_not(self):
+        total = sum(self.sizes())
+        self.free(1 << 40, total - 1)
+        code, text = self.run_cmd(cli.cmd_backup, out=None, verify=str(self.out))
+        self.assertEqual(code, 0, "an archive may be read back on a host it is not restored on")
+        for dry_run in (True, False):
+            code, text = self.run_cmd(cli.cmd_restore, file=str(self.out), dry_run=dry_run, force=True)
+            self.assertEqual(code, 2, text)
+            self.assertIn(f"the restore stages {backup_limits.size(total)} on the filesystem of ", text)
+            self.assertIn(f", which has {backup_limits.size(total - 1)} free", text)
+        self.assertEqual(self.queue.read_text(), '{"changed since": 1}')
+
+    def test_with_room_for_all_of_it_the_restore_goes_through(self):
+        self.free(1 << 40, sum(self.sizes()))
+        code, text = self.run_cmd(cli.cmd_restore, file=str(self.out), dry_run=False, force=True)
+        self.assertEqual(code, 0, text)
+
+    def test_the_restores_own_staging_asks_for_room_too(self):
+        read = backup.verify(self.out)
+        self.free(1 << 40, 1)
+        with mock.patch.object(backup, "verify", return_value=read):
+            code, text = self.run_cmd(cli.cmd_restore, file=str(self.out), dry_run=False, force=True)
+        self.assertEqual(code, 2, text)
+        self.assertIn("cannot restore: the restore stages ", text)
+        self.assertEqual(self.queue.read_text(), '{"changed since": 1}')
+
+    def test_the_free_space_is_that_of_the_directory_that_exists(self):
+        device, free = backup_limits._free(str(self.root / "not" / "made" / "yet"), {})
+        seen = backup_limits.os.statvfs(self.root)
+        self.assertEqual(device, backup_limits.os.stat(self.root).st_dev)
+        self.assertAlmostEqual(free, seen.f_bavail * seen.f_frsize, delta=64 * backup_limits.MIB)
 
 
 class ALoopFile(Fixture):
@@ -391,6 +549,28 @@ class ALoopFile(Fixture):
                     lambda: self.run_cmd(cli.cmd_restore, file=str(self.out), dry_run=True, force=True)):
             code, text = run()
             self.assertEqual(code, 0, text)
+
+    def test_a_loop_file_named_with_a_trailing_slash_is_still_a_loop_file(self):
+        """Review of #4089, F5: the path is written as ``one.json`` whatever follows it, so it
+        is judged as that. A broken one is refused before anything is written (#3884)."""
+        loop_file = config.config_dir() / "one.json"
+        before = loop_file.read_text()
+        for tail in ("/", "/.", "//"):
+            with self.subTest(tail=tail):
+                broken = self.built("broken.tar.gz", [self.member("files/0", b"{ not json")],
+                                    [self.entry(f"{loop_file}{tail}")])
+                for dry_run in (True, False):
+                    code, text = self.run_cmd(cli.cmd_restore, file=str(broken), dry_run=dry_run,
+                                              force=True)
+                    self.assertEqual(code, 2, text)
+                    self.assertIn("the archive's loop file does not load", text)
+                self.assertEqual(loop_file.read_text(), before)
+                large = self.built("large.tar.gz", [self.member("files/0", b" " * 64)],
+                                   [self.entry(f"{loop_file}{tail}")])
+                self.low(LOOP_FILE_MAX=63)
+                self.assertIn("member files/0 is 64 bytes, over the limit of 63 bytes",
+                              backup.verify(large)[1][0])
+                self.low(LOOP_FILE_MAX=backup_limits.MIB)
 
     def test_a_file_of_the_same_name_elsewhere_keeps_the_ordinary_limit(self):
         """Only ``*.json`` directly in the loop files' directory is a loop file."""

@@ -638,7 +638,10 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
     on another the symlinks it does not follow (#4015; each a ``[path, target]`` pair). Last,
     a warning when the archive is over a limit a restore asks (``backup_limits``)."""
     from ..state import backup, backup_limits
-    manifest = backup.read_manifest(archive)
+    try:
+        manifest = backup.read_manifest(archive)
+    except backup.BackupError as exc:       # its manifest is over a limit (#4094): said, and the
+        return f"warning: `restore` would refuse this archive as it is: {exc}"     # run goes on
     left_out = manifest.get("skipped") or []
     links = [" -> ".join(name) for name in left_out if isinstance(name, list)]
     names = [name for name in left_out if isinstance(name, str)]
@@ -738,7 +741,7 @@ def _restore(args, manifest: dict, archive: pathlib.Path, left: dict | None = No
     # restore's first write (#3534): what the preview refuses, the restore refuses.
     unwritten = "dry run: nothing was written" if args.dry_run else "nothing was written"
     with backup.nothing_written():
-        read, broken = backup.verify(archive)
+        read, broken = backup.verify(archive, staging=True)      # and room to stage it (#4101)
     if broken:
         print("\n".join(lines + [f"restore: NOT RESTORABLE — {p}" for p in broken[:20]] + [unwritten]))
         return 2

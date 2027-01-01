@@ -537,11 +537,12 @@ def read_manifest(archive: pathlib.Path) -> dict:
     return manifest
 
 
-def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
+def verify(archive: pathlib.Path, staging: bool = False) -> tuple[int, list[str]]:
     """Read a backup back as a restore would, writing nothing outside a temp directory (#1078).
 
-    Re-reads the manifest (``read_manifest``), asks what the archive would expand to before it
-    expands anything (``backup_limits``, #3537), reads every member the manifest names to its
+    Re-reads the manifest (``read_manifest``), asks what the archive would expand to and whether
+    the disk has room for it (for a restore's staging too when ``staging``) before it expands
+    anything (``backup_limits``, #3537), reads every member the manifest names to its
     end, reads the whole gzip stream to its end so the trailer is checked too
     (``backup_limits.stream``: a cut or damaged tail fails here even when every member reads)
     and opens each ledger snapshot with SQLite's integrity check. Returns ``(members read, problems)``; no problems means the
@@ -556,6 +557,7 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
         with backup_limits.opened(archive) as tar, tempfile.TemporaryDirectory() as scratch:
             names = backup_limits.names(tar)
             backup_limits.members(names, manifest)
+            backup_limits.room(names, manifest, scratch, staging)
             for index, entry in enumerate(manifest["files"]):
                 member = names.get(entry["member"])
                 if member is None:
@@ -695,6 +697,7 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
         with nothing_written(), backup_limits.opened(archive) as tar:   # no live file swapped yet
             names = backup_limits.names(tar)
             backup_limits.members(names, manifest)
+            backup_limits.room(names, manifest, None, True)
             for entry in manifest["files"]:
                 member = names[entry["member"]]
                 if not member.isfile():

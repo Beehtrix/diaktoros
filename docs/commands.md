@@ -2111,9 +2111,14 @@ run and the restore alike. The refusal names the limit and the size found. The l
 above any real backup (one made before v0.9.0 holds caches of several GiB a loop, and still
 restores): 64 GiB for everything a restore would write (a file counts once for each path the
 archive gives it), 16 GiB for one file, a million files, 256 MiB for the manifest, 1 MiB for a
-loop file, and 1 MiB for a tar header that carries a long name. The manifest and the loop files
-must be regular files in the archive, not links. `backup` itself warns, naming the file, when
-what it has just written is over one of these.
+loop file, and 1 MiB for a tar header that carries a long name (256 MiB for all of them, and no
+more than four in a row). The manifest and the loop files must be regular files in the archive,
+not links, and a sparse member is refused. `backup` itself warns, naming the file or the limit,
+when what it has just written is over one of these.
+
+Within those limits, an archive is still refused when the disk has no room for it, with what is
+free and what is needed: `--verify` needs room for its largest file in the temp directory, and
+a restore (the dry run too) needs room on each filesystem for all the files it stages there.
 
 <!-- flags:backup -->
 | flag | value | default | what it does |

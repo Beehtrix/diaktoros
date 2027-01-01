@@ -68,27 +68,49 @@ def within(what: str, found: int, limit: int) -> None:
 
 
 def opened(archive: pathlib.Path) -> tarfile.TarFile:
-    """``archive`` opened for reading, with its headers bounded as ``tarfile`` scans them
-    (#4092): a header that carries a long name or pax fields no larger than ``EXTENSION_MAX``
-    (it is read whole into memory), and no more headers than ``FILES_MAX`` files can have, each
-    with one such header of its own.
+    """``archive`` opened for reading, with what ``tarfile`` reads into memory as it scans
+    bounded (#4092). It scans every header before the first member can be looked up, named by
+    the manifest or not:
+
+    - a header that carries a long name or pax fields is read whole: each is at most
+      ``EXTENSION_MAX``, and all of them together ``MANIFEST_MAX`` (the manifest holds every
+      path too, so names cannot need more than it may be);
+    - no more headers than ``FILES_MAX`` files can have, each with one such header of its own;
+    - no more than four such headers in a row (a member has a long name, a long link, a pax
+      header and the archive's global one at most): ``tarfile`` recurses through a run, and a
+      long one ended in a ``RecursionError`` (#4100);
+    - no sparse member: its map is read into lists during the scan, and ``backup`` writes
+      none (#4099).
 
     ``TarInfo._proc_member`` is what ``tarfile`` calls for every header once it is decoded and
-    before anything it announces is read. It is not public, and no public hook comes that
-    early (``frombuf`` is passed over by newer versions); the tests fail on a Python where it
-    is no longer called."""
+    before anything it announces is read, and the ``_proc_*sparse*`` methods are where a map
+    is read. They are not public, and no public hook comes that early (``frombuf`` is passed
+    over by newer versions); the tests fail on a Python where they are no longer called."""
     from . import backup
-    headers = 0
+    headers = carried = run = 0
+
+    def sparse(*args):
+        raise backup.BackupError(f"{archive} holds a sparse member, which no backup writes")
 
     class Bounded(tarfile.TarInfo):
+        _proc_sparse = _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = sparse
+
         def _proc_member(self, tar):
-            nonlocal headers
+            nonlocal headers, carried, run
             headers += 1
             if headers > 2 * FILES_MAX + 16:
                 raise backup.BackupError(f"{archive} has more than {2 * FILES_MAX + 16} headers: "
                                          f"over the limit of {FILES_MAX} files")
-            if self.type in _EXTENSIONS:
-                within(f"{archive}: a header that carries a name", self.size, EXTENSION_MAX)
+            if self.type not in _EXTENSIONS:
+                run = 0
+                return super()._proc_member(tar)
+            run += 1
+            if run > 4:
+                raise backup.BackupError(f"{archive} has more than 4 headers that carry a name "
+                                         "in a row")
+            within(f"{archive}: a header that carries a name", self.size, EXTENSION_MAX)
+            carried += self.size
+            within(f"{archive}: its headers that carry names, together", carried, MANIFEST_MAX)
             return super()._proc_member(tar)
     return tarfile.open(archive, "r:gz", tarinfo=Bounded)
 
@@ -132,6 +154,7 @@ def loop_files() -> str:
 def loop_file(path: str, place: str) -> bool:
     """Whether a restore loads ``path`` as a loop file (``restore_checks.archived_loops``)."""
     from . import backup
+    path = os.path.normpath(path)       # as it is written: ``one.json/`` is ``one.json``
     return path.endswith(".json") and os.path.dirname(backup._path_key(path)) == place
 
 
@@ -151,6 +174,47 @@ def members(index: dict, manifest: dict) -> None:
         within(f"{entry['path']}: member {entry['member']}", member.size, limit)
         total += member.size
         within("what the archive expands to", total, TOTAL_MAX)
+
+
+def _free(folder: str, known: dict) -> tuple[int, int]:
+    """The filesystem that holds ``folder``, or will once it is made, and the bytes free on it
+    for this user."""
+    if folder not in known:
+        there = pathlib.Path(folder)
+        while not there.is_dir():
+            there = there.parent
+        seen = os.statvfs(there)
+        known[folder] = os.stat(there).st_dev, seen.f_bavail * seen.f_frsize
+    return known[folder]
+
+
+def room(index: dict, manifest: dict, scratch: str | None, staging: bool) -> None:
+    """Refuse when the disk has no room for what is about to be expanded (#4101), from the
+    headers, naming what is free and what is needed. Reading an archive back (``verify``)
+    expands one member at a time into ``scratch``, so it needs room for the largest. A restore
+    (``staging``) stages every file beside its target before it swaps any, so each filesystem
+    needs room for all that goes to it. The limits above are ceilings; this is what keeps an
+    archive within them from filling a smaller disk part way."""
+    from . import backup
+    known: dict = {}
+    need: dict[int, list] = {}
+    largest = 0
+    for entry in manifest["files"]:
+        member = index.get(entry["member"])
+        if member is None or not member.isfile():
+            continue
+        largest = max(largest, member.size)
+        if staging:
+            device, free = _free(os.path.dirname(entry["path"]), known)
+            need.setdefault(device, [0, free, os.path.dirname(entry["path"])])[0] += member.size
+    found = [(wanted, free, f"the restore stages {size(wanted)} on the filesystem of {where}")
+             for wanted, free, where in need.values()]
+    if scratch is not None:
+        found.append((largest, _free(scratch, known)[1], "reading the archive back needs "
+                      f"{size(largest)} in {scratch}"))
+    for wanted, free, what in found:
+        if wanted > free:
+            raise backup.BackupError(f"{what}, which has {size(free)} free")
 
 
 def over(archive: pathlib.Path, manifest: dict | None = None) -> str | None:
