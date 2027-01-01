@@ -22,7 +22,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_ready_reads_shared as shared  # noqa: E402
-from diaktoros import merge_check  # noqa: E402
+from diaktoros import merge_check, ready  # noqa: E402
 
 HEAD, PUSHED = shared.head(7), shared.head(7, 1)
 
@@ -130,6 +130,34 @@ class Overtaken(shared.Fixture):
             swept.set()
             own.join(30)
         self.assertEqual(self.post_states(), ["success", "failure"])
+        self.assertEqual(merge_check.posted_state(self.st, 7, HEAD), "failure")
+
+    def test_a_success_read_earlier_is_not_posted_over_a_newer_failure(self):
+        """#4053: the refresh that began first read the pull request last, after CI went red, and
+        has posted that. The sweep began later, read it while it was green, and writes last."""
+        self.first(approved=False)
+        self.approved[7] = True
+        began, green, real = threading.Event(), threading.Event(), ready.collect_kinds
+        own = threading.Thread(target=self.its_own_refresh)
+
+        def reads(*args, **kwargs):
+            if threading.current_thread() is own and not began.is_set():
+                began.set()
+                green.wait(30)
+            return real(*args, **kwargs)
+
+        def turned_red():
+            self.red.add(7)
+            green.set()
+            own.join(30)
+        with contextlib.ExitStack() as patches:
+            for stub in (*self.stubs(), mock.patch.object(ready, "collect_kinds",
+                                                          side_effect=reads)):
+                patches.enter_context(stub)
+            own.start()
+            self.assertTrue(began.wait(30))
+            self.sweep_with(turned_red)
+        self.assertEqual(self.post_states(), ["failure"])
         self.assertEqual(merge_check.posted_state(self.st, 7, HEAD), "failure")
 
     def test_a_push_meanwhile_keeps_its_own_record(self):
