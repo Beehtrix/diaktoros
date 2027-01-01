@@ -309,7 +309,7 @@ def _write(loop: dict, st, number: int, head: str, state: str, summary: str, mov
     or while one is not settled, is posted as pending (#3822)."""
     wrote = None
     with _writer(st, number):
-        if _decides(st, number, before, began):
+        if _decides(st, number, before, began, state):
             move = _moved(st, number, head)
             if state == SUCCESS and move and (move.get("open") or move != moves.get(str(number))):
                 state, summary = PENDING, _moved_summary(move)
@@ -319,11 +319,12 @@ def _write(loop: dict, st, number: int, head: str, state: str, summary: str, mov
     return wrote
 
 
-def _decides(st, number: int, before: dict, began: int) -> bool:
+def _decides(st, number: int, before: dict, began: int, state: str) -> bool:
     """Whether the refresh that read ``before``, and then GitHub, from ``began`` on decides this PR;
     then the record is marked with ``began``. It gives way to a record changed since by one that
     began later, or by a gate, whose mark has no ``began``. Not to one that began earlier and only
-    wrote first: what a refresh is run for, such as a verdict, every later one has read too. The
+    wrote first: what a refresh is run for, such as a verdict, every later one has read too. But
+    one that began earlier can have read this PR later (#4053), so a success always gives way. The
     mark comes before the POST and whatever that does, so it also counts when nothing changes or
     the POST fails (#4030). ``began`` is the host's monotonic clock, one for all its processes.
     The caller is the PR's ``_writer``."""
@@ -333,7 +334,7 @@ def _decides(st, number: int, before: dict, began: int) -> bool:
         memory = memory if isinstance(memory, dict) else {}
         last = memory.get(key)
         known = last if isinstance(last, dict) else {}
-        if last != before.get(key) and not known.get("began", began) < began:
+        if last != before.get(key) and (state == SUCCESS or not known.get("began", began) < began):
             return False
         memory[key] = {**known, "began": began}
         st.kv_set(path, memory)

@@ -151,6 +151,35 @@ class Review(Base):
         self.assertTrue(findings.record_once(self.loop, 7, HEAD, CLEAN, 43))
         self.assertEqual(self.item()["state"], "accepted")
 
+    def test_a_ruled_review_recorded_after_accept_settles_its_finding_3984(self):
+        """A review whose first record write was lost is recorded by the sweep after ACCEPT."""
+        self.ruled(launched=300, landed=200)
+        submitted = time.time() - 600
+        self.assertTrue(findings.record_once(
+            self.loop, 7, OLD, f"F1 {CLAIM}\nNot verified: nothing", 41, at=submitted))
+        self.assertEqual((self.item()["state"], self.item()["accepted_at"]), ("accepted", OLD))
+        self.assertEqual(findings.open_ids(self.st.findings_get(7)), [])
+        self.assertEqual(self.post(CLEAN), {"ok": True, "result": {"accepted": True}})
+
+    def test_a_review_recorded_with_time_after_accept_stays_open_3984(self):
+        self.ruled(launched=300, landed=200)
+        submitted = time.time() - 30
+        self.assertTrue(findings.record_once(
+            self.loop, 7, HEAD, f"F1 {DEFECT}\nNot verified: nothing", 44, at=submitted))
+        self.assertEqual(self.item()["state"], "open")
+        self.assertEqual(findings.open_ids(self.st.findings_get(7)), ["F1"])
+        answer = self.post(CLEAN)
+        self.assertFalse(answer["ok"], answer)
+        self.assertIn("cannot APPROVE with open finding(s) F1", answer["error"])
+
+    def test_a_ruled_review_recorded_after_reject_stays_open_3984(self):
+        self.ruled("REJECT", launched=300, landed=200)
+        submitted = time.time() - 600
+        self.assertTrue(findings.record_once(
+            self.loop, 7, OLD, f"F1 {CLAIM}\nNot verified: nothing", 41, at=submitted))
+        self.assertEqual(self.item()["state"], "open")
+        self.assertEqual(findings.open_ids(self.st.findings_get(7)), ["F1"])
+
 
 class NextStep(te.Base):
     """Who a review after the ruling goes to, whether or not the broker has recorded it yet: the
@@ -210,6 +239,31 @@ class NextStep(te.Base):
         loop = {**self.loop, "finding_fix_cap": 2}
         self.assertEqual(ruling_rescue.owed(loop, self.st, 7, fg.HEAD, review)[0], "repeat")
         self.assertIsNotNone(ruling_rescue.settled(loop, 7, review))
+
+    def test_a_second_ruling_does_not_undo_the_accept_for_a_review_made_before_it_3983(self):
+        """#3983: if the review's record write was lost, a later ruling must not make F1 open."""
+        for second in ("REJECT", "ACCEPT"):
+            with self.subTest(second=second):
+                self.db.unlink(missing_ok=True)
+                Supervisor(self.db)
+                self.st.breach.unlink(missing_ok=True)
+                self.raised((OLD, f"F1 {CLAIM}"))
+                review = self.review(f"F2 {self.CLAIM2}\nNot verified: nothing", recorded=False,
+                                     ago=100)
+                ruled(self.db, fg.REPO, second, launched=60, landed=30)
+                _, enqueue, breach, _ = self.fixer_gate({**review, "state": "changes_requested"},
+                                                        [review], real_breach=True)
+                enqueue.assert_not_called()
+                breach.assert_not_called()
+                self.assertEqual(ruling_rescue.owed(self.loop, self.st, 7, fg.HEAD, review)[0],
+                                 "unchecked")
+                self.assertIsNotNone(ruling_rescue.settled(self.loop, 7, review))
+
+    def test_a_review_without_submitted_at_does_not_count_as_later_than_a_ruling_3983(self):
+        self.raised((OLD, f"F1 {CLAIM}"))
+        review = {**self.review(f"F2 {self.CLAIM2}\nNot verified: nothing", recorded=False),
+                  "submitted_at": None}
+        self.assertIsNone(ruling_rescue.owed(self.loop, self.st, 7, fg.HEAD, review))
 
     def test_a_rulings_brief_leaves_out_what_an_earlier_one_accepted(self):
         self.raised((OLD, f"F1 {CLAIM}"))

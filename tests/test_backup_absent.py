@@ -111,7 +111,7 @@ class LinkedStateDirectory(Fixture):
         outside = self.root / "system"
         (outside / "real").mkdir(parents=True)
         (outside / "sbin").symlink_to(outside / "real", target_is_directory=True)
-        said = restore_checks._misplaced(outside / "sbin" / "evil", True)
+        said = restore_checks._misplaced(outside / "sbin" / "evil", True)[0]
         self.assertIn(plain, said)
         self.assertIn(f"({outside / 'sbin'} is a symlink)", said)
         self.assertNotIn("mv ", said)
@@ -119,17 +119,17 @@ class LinkedStateDirectory(Fixture):
         home = config.home()
         (home / "diaktoros-runtime.json").rename(self.root / "runtime.json")
         (home / "diaktoros-runtime.json").symlink_to(self.root / "runtime.json")
-        said = restore_checks._misplaced(home / "diaktoros-runtime.json", True)
+        said = restore_checks._misplaced(home / "diaktoros-runtime.json", True)[0]
         self.assertTrue(plain in said and "mv " not in said and "ordinary directory" not in said)
         # A link above the Hermes home (a host whose /home is one): the first link on the path
         # is not this install's to move, whatever lies below it.
         with mock.patch.object(config, "home", return_value=outside / "sbin" / "home"):
-            said = restore_checks._misplaced(outside / "sbin" / "home" / "state" / "x", True)
+            said = restore_checks._misplaced(outside / "sbin" / "home" / "state" / "x", True)[0]
         self.assertTrue(plain in said and "mv " not in said)
         self.assertIn(f"({outside / 'sbin'} is a symlink)", said)
         # The loop's own state directory, the one case it fits.
         self.assertIn(f"mv {self.state} {self.state}.link",
-                      restore_checks._misplaced(self.queue, True))
+                      restore_checks._misplaced(self.queue, True)[0])
 
     def test_a_live_loops_state_directory_outside_the_home_gets_the_way_out(self):
         """Review of #3988, round 2, F6: every link that got the advice was below the Hermes
@@ -140,12 +140,12 @@ class LinkedStateDirectory(Fixture):
         (self.root / "data-disk").mkdir()
         custom.symlink_to(self.root / "data-disk", target_is_directory=True)
         self.assertNotIn(config.home(), custom.parents)
-        self.assertNotIn("mv ", restore_checks._misplaced(custom / "queue.json", True),
+        self.assertNotIn("mv ", restore_checks._misplaced(custom / "queue.json", True)[0],
                          "no loop here uses it yet")
         loop_file = config.config_dir() / "one.json"
         loop_file.write_text(json.dumps({**json.loads(loop_file.read_text()),
                                          "state_dir": str(custom)}))
-        said = restore_checks._misplaced(custom / "queue.json", True)
+        said = restore_checks._misplaced(custom / "queue.json", True)[0]
         self.assertIn(f"{custom} is a symlink (to {self.root / 'data-disk'})", said)
         self.assertIn(f"mv {custom} {custom}.link", said)
 

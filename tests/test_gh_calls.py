@@ -593,6 +593,18 @@ class Counted(unittest.TestCase):
                 self.assertNotIn("phantom", got)
                 self.assertEqual(got["reader"]["spent"], 2)
 
+    def test_an_outcome_that_is_not_an_outcome_creates_no_phantom_login_4060(self):
+        gh_calls.directory().mkdir(parents=True)
+        now = int(time.time())
+        for bad in ("limit", "callers", "weird", None):
+            with self.subTest(outcome=bad):
+                (gh_calls.directory() / "a.json").write_text(json.dumps({"counts": [
+                    [now, "ghost", "GET", "/repos/R/pulls/N", bad, 5],
+                    [now, "reader", "GET", "/repos/R/pulls/N", "spent", 2]]}))
+                got = gh_calls.summary(now - 3600)
+                self.assertNotIn("ghost", got)
+                self.assertEqual(got["reader"]["spent"], 2)
+
 
 class Shape(unittest.TestCase):
     def test_what_varies_is_taken_out(self):
