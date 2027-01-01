@@ -952,7 +952,7 @@ class CITestsUnit(unittest.TestCase):
                 for m in range(total_mods - 2):
                     results[f"test_m{m:03d}.C.test_0"] = "skipped"
                 text = ci_tests.section(results, "")
-                line = next(l for l in text.splitlines() if "skipped in CI" in l)
+                line = next(row for row in text.splitlines() if "skipped in CI" in row)
                 self.assertIn("test_z_big (5), test_y_mid (3)", line)
                 self.assertIn(tail, line)
                 self.assertNotIn("1 more modules", line)
