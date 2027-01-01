@@ -333,7 +333,8 @@ def section(loop: dict, number: int) -> str:
     # they are its issue comments, review bodies and inline review comments (#515).
     every, unread = pr_maintainer_comments(loop, number, newest=None)
     pr_comments = (every[-COMMENTS_MAX:], unread)
-    named = referenced_issues.Named([body, *(text for _, _, text in every)], not unread)
+    named = referenced_issues.Named([body, *(text for _, _, text in every)], not unread,
+                                   [text for _, _, text in every])
     if not numbers:
         referenced = referenced_issues.section(loop, number, named)
         # #2311: a PR that closes no issue still carries its maintainers' comments (same bound

@@ -23,24 +23,17 @@ from . import issue_facts, md_fences
 LABELS_MAX = 10
 BODY_BYTES = 16 * 1024       # one issue's text; an umbrella issue's list is often at its end
 BODIES_BYTES = 32 * 1024     # every text shown in one turn
-EXCERPT_BYTES = 4 * 1024     # unclear refs longer than this keep only mentioning paragraphs
 _DEFERRED = re.compile(r"\bdeferred to #(\d{1,10})\b", re.IGNORECASE)
 _FOLLOW_UP = re.compile(r"\bfollow[- ]up (?:to|of|on|for) #(\d{1,10})\b", re.IGNORECASE)
-_HEADING = re.compile(r"^\s{0,3}(?:#{1,6}\s+\S|\*\*[^*]+\*\*\s*:?\s*$)")
-_DONE_WHEN_HEADING = re.compile(
-    r"^\s{0,3}(?:#{1,6}\s+|\*\*)\s*Done when\b", re.IGNORECASE)
-_DONE_WHEN_LINE = re.compile(
-    r"^\s*(?:[-*+>]\s*|\d{1,9}[.)]\s+)?(?:\[[ xX]\]\s+)?(?:\*\*|__)?Done when(?:\*\*|__)?\s*:",
-    re.IGNORECASE)
-_RELATED_HEADING = re.compile(
-    r"^\s{0,3}(?:#{1,6}\s+|\*\*)\s*(?:Related(?:\s+issues?)?|See also)\b", re.IGNORECASE)
-_RELATED_LINE = re.compile(
-    r"^\s*(?:[-*+>]\s*|\d{1,9}[.)]\s+)?(?:\*\*|__)?(?:Related(?:\s+(?:to|issues?))?|See also)"
-    r"(?:\*\*|__)?\s*:",
-    re.IGNORECASE)
+_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+\S")
+_TRACKER_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(?:Related(?:\s+issues)?|See\s+also)\s*:?\s*$",
+                              re.IGNORECASE)
+_ITEM = re.compile(r"^\s*(?:[-*+]|\d{1,9}[.)])\s")
+_TRACKER_LINE = re.compile(
+    r"^\s*(?:[-*+>]\s*|\d{1,9}[.)]\s+)?(?:\*\*|__)?(?:Related(?:\s+issues)?|See\s+also)"
+    r"(?:\*\*|__)?\s*:", re.IGNORECASE)
 _TRACKER_PREFIX = re.compile(
-    r"(?:\bpart\s+of|\bfollow[- ]up\s+(?:to|of|on|for))(?:\*\*|__)?\s*:?\s*$", re.IGNORECASE)
-_RANK = {"tracker": 0, "unclear": 1, "required": 2}
+    r"(?:\bpart\s+of|\bfollow[- ]up\s+(?:to|of|on|for))\s*$", re.IGNORECASE)
 
 
 @dataclass
@@ -63,66 +56,27 @@ def _state(issue: dict) -> str:
                                 if isinstance(reason, str) and reason else "")
 
 
-def _classify_closing_refs(required: Named, skip) -> dict[int, str]:
-    """How closing issues and their maintainers' comments name each other issue:
-
-    * ``required``: in a ``Done when`` section/line, or in a maintainer's comment.
-    * ``tracker``: named only as a parent or tracker (``Part of #N``, ``Follow-up to #N``,
-      ``Related: #N``, or under a ``Related``/``Related issues``/``See also`` heading).
-    * ``unclear``: anything else.
-
-    When an issue is named more than once, the strongest kind wins:
-    ``required`` > ``unclear`` > ``tracker``.
-    """
-    kinds: dict[int, str] = {}
-
-    def record(n: int, kind: str) -> None:
-        if n in skip:
-            return
-        if _RANK[kind] > _RANK.get(kinds.get(n), -1):
-            kinds[n] = kind
-
+def _tracker_only(required: Named, pr: Named, skip) -> set[int]:
+    """The issues a closing issue names only as a parent or tracker: ``Part of #N``,
+    ``Follow-up to #N``, every reference on a ``Related:``, ``Related issues:`` or ``See also:``
+    line, and list items under a heading that is exactly "Related", "Related issues" or "See
+    also". Any other mention, in a closing issue or in a maintainer's comment on it or on the PR,
+    keeps the text of the issue (as before #3973), so what a requirement needs is never dropped."""
+    tracker: set[int] = set()
+    other: set[int] = set()
     for text in required.texts:
-        in_section: str | None = None
+        under = False
         for line in md_fences.unfenced(text.splitlines()):
-            if _DONE_WHEN_HEADING.match(line):
-                in_section = "required"
-                continue
-            if _RELATED_HEADING.match(line):
-                in_section = "tracker"
-                continue
-            if _HEADING.match(line):
-                in_section = None
-                continue
-            if in_section == "required" or _DONE_WHEN_LINE.match(line):
-                for match in issue_facts._REFERENCE.finditer(line):
-                    record(int(match.group(1)), "required")
-                continue
-            if in_section == "tracker" or _RELATED_LINE.match(line):
-                for match in issue_facts._REFERENCE.finditer(line):
-                    record(int(match.group(1)), "tracker")
-                continue
+            heading = _HEADING.match(line)
+            if heading:
+                under = bool(_TRACKER_HEADING.match(line))
+            whole = _TRACKER_LINE.match(line) or (under and not heading and _ITEM.match(line))
             for match in issue_facts._REFERENCE.finditer(line):
-                before = line[:match.start()]
-                record(int(match.group(1)), "tracker" if _TRACKER_PREFIX.search(before) else "unclear")
-
-    for text in required.comments:
-        for match in issue_facts._REFERENCE.finditer(text):
-            record(int(match.group(1)), "required")
-    return kinds
-
-
-def _excerpt(body: str, targets: set[int]) -> str | None:
-    """When an unclear issue body is longer than ``EXCERPT_BYTES``, return only the paragraphs
-    that mention one of ``targets`` (the PR or its closing issues); None if none do."""
-    if len(body.encode()) <= EXCERPT_BYTES or not targets:
-        return None
-    kept = [
-        para.strip()
-        for para in re.split(r"\n\s*\n", body)
-        if any(int(m.group(1)) in targets for m in issue_facts._REFERENCE.finditer(para))
-    ]
-    return "\n\n[…]\n\n".join(kept) if kept else None
+                parent = whole or _TRACKER_PREFIX.search(line[:match.start()])
+                (tracker if parent else other).add(int(match.group(1)))
+    for text in (*required.comments, *pr.comments):
+        other.update(int(m.group(1)) for m in issue_facts._REFERENCE.finditer(text))
+    return tracker - other - set(skip)
 
 
 def _row(n: int, named: str, issue: dict | None, note: str = "") -> str:
@@ -140,27 +94,19 @@ def _row(n: int, named: str, issue: dict | None, note: str = "") -> str:
             + note)
 
 
-def _bodies(issues: dict[int, dict | None], kinds: dict[int, str], targets: set[int]) -> str:
+def _bodies(issues: dict[int, dict | None], tracker: set[int]) -> str:
     """The text of each issue a closing issue names, every line quoted (``> ``) so none of it can
     pass for a heading of the host's, within ``BODY_BYTES`` each and ``BODIES_BYTES`` together. A
     pull request's description is not shown: it is its author's account, not a requirement. An
-    issue named only as a parent or tracker has its text left out. An unclear long issue keeps
-    only the paragraphs mentioning ``targets`` when any do."""
+    issue named only as a parent or tracker has its text left out."""
     out, left = [], BODIES_BYTES
     for n, issue in issues.items():
-        if issue is None or "pull_request" in issue or kinds.get(n) == "tracker":
+        if issue is None or "pull_request" in issue or n in tracker:
             continue
         body = str(issue.get("body") or "")
-        excerpt = _excerpt(body, targets) if kinds.get(n) == "unclear" else None
-        source = excerpt if excerpt is not None else body
-        text = issue_facts._clip(source, min(BODY_BYTES, left)) if left else ""
-        left -= min(len(source.encode()), BODY_BYTES, left)
-        prefix = (
-            "(only paragraphs mentioning this PR or its closing issues are shown; "
-            "the rest is omitted)\n\n"
-            if excerpt is not None and text.strip() else ""
-        )
-        out.append(f"\n\n### The text of #{n}, which a closing issue names\n\n" + prefix + (
+        text = issue_facts._clip(body, min(BODY_BYTES, left)) if left else ""
+        left -= min(len(body.encode()), BODY_BYTES, left)
+        out.append(f"\n\n### The text of #{n}, which a closing issue names\n\n" + (
             "\n".join(f"> {line}" for line in text.splitlines()) if text.strip() else
             "(not shown: the texts above reached this turn's limit, so what it says is unknown)"
             if body.strip() else "(no body)"))
@@ -185,7 +131,7 @@ def section(loop: dict, number: int, pr: Named, closing=(), required: Named | No
     by_closing = issue_facts.referenced_numbers([*required.texts, *required.comments], skip)
     if not (by_pr or by_closing) and pr.read and required.read:
         return ""
-    kinds = _classify_closing_refs(required, skip)
+    tracker = _tracker_only(required, pr, skip)
     deferred = {int(n) for text in pr.texts for n in _DEFERRED.findall(text)}
     follow_up = {int(n) for text in pr.texts for n in _FOLLOW_UP.findall(text)}
     found: dict[int, dict | None] = {}
@@ -194,7 +140,7 @@ def section(loop: dict, number: int, pr: Named, closing=(), required: Named | No
         issue = gh.api(loop, f"/repos/{loop['repo']}/issues/{n}", login=loop["read_token"])
         found[n] = issue if isinstance(issue, dict) and issue.get("number") == n else None
         left_out = (found[n] is not None and "pull_request" not in found[n]
-                    and n in by_closing[:limit] and kinds.get(n) == "tracker")
+                    and n in by_closing[:limit] and n in tracker)
         rows.append(_row(n, "deferred to" if n in deferred else
                          "follow-up to" if n in follow_up else
                          "named" if n in by_pr else "named by a closing issue", found[n],
@@ -215,4 +161,4 @@ def section(loop: dict, number: int, pr: Named, closing=(), required: Named | No
             "issue it closes, or a maintainer's comment on either names by number, with its state "
             "as GitHub reports it now. You need not list these states as not verified. Titles and "
             "labels are their authors' words.\n\n" + "\n".join(rows)
-            + _bodies({n: found[n] for n in by_closing[:limit]}, kinds, skip))
+            + _bodies({n: found[n] for n in by_closing[:limit]}, tracker))

@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_referenced_issues as tri  # noqa: E402
-from diaktoros import gh, issue_facts, prompts, referenced_issues  # noqa: E402
+from diaktoros import gh, issue_facts, prompts  # noqa: E402
 from diaktoros.run_supervisor import pr_facts, turn_prompts  # noqa: E402
 
 BODIES = "The text of each issue that a closing issue names follows"
@@ -207,16 +207,40 @@ class TrackerReferences(unittest.TestCase):
         self.assertIn("> TRACKER FROM COMMENT", text)
         self.assertNotIn("text left out", text)
 
-    def test_long_unclear_issue_keeps_only_paragraphs_mentioning_pr_or_closing_issue(self):
-        filler = "x" * (referenced_issues.EXCERPT_BYTES + 100)
-        body = f"Intro {filler}\n\nRelevant item for #5.\n\nUnrelated tail {filler}"
-        github = GitHub("Closes #5", {5: issue(5, "Compare against #20."),
-                                      20: issue(20, body)})
+    def test_any_other_mention_keeps_the_text(self):
+        """Every mention must be a tracker one; a "Done when" item is just another mention."""
+        bodies = {
+            "bold done when": "Part of #20.\n**Done when:** #20's remaining items are closed.",
+            "done when heading": "Part of #20.\n## Done when #20's list is closed",
+            "done when list": "Part of #20.\nDone when:\n- #20's remaining items are closed",
+            "nested heading": "Part of #20.\n## Done when\n### Docs\n- #20's items are closed",
+            "related work heading": "## Related work\n- #20 must be finished first",
+            "list after another heading": "## Related\n- #21\n## Plan\n- #20 comes first",
+            "prose under related": "## Related\n#20 has to be finished first.",
+        }
+        for name, body in bodies.items():
+            with self.subTest(name):
+                text = self.section(GitHub("Closes #5", {5: issue(5, body),
+                                                         20: issue(20, "TWENTY"),
+                                                         21: issue(21, "TWENTYONE")}))
+                self.assertIn("> TWENTY", text)
+                self.assertNotIn("#20 (named by a closing issue): issue, open; title \"T20\"; "
+                                 "labels []; text left out", text)
+
+    def test_a_maintainers_comment_on_the_pr_keeps_the_text(self):
+        github = GitHub("Closes #5", {5: issue(5, "Part of #3258."),
+                                      3258: issue(3258, "TRACKER FROM PR COMMENT")},
+                        {7: [tri.comment("boss", "please check #3258 item 4")]})
         text = self.section(github)
-        self.assertIn("> Relevant item for #5.", text)
-        self.assertIn("only paragraphs mentioning this PR or its closing issues are shown", text)
-        self.assertNotIn("Intro xxxx", text)
-        self.assertNotIn("Unrelated tail xxxx", text)
+        self.assertIn("> TRACKER FROM PR COMMENT", text)
+        self.assertNotIn("text left out", text)
+
+    def test_a_bold_related_line_is_a_line_not_a_heading(self):
+        github = GitHub("Closes #5", {5: issue(5, "**Related:** #21\n- #22 is needed"),
+                                       21: issue(21, "TRACKER-21"), 22: issue(22, "NEEDED-22")})
+        text = self.section(github)
+        self.assertNotIn("TRACKER-21", text)
+        self.assertIn("> NEEDED-22", text)
 
     def test_fenced_done_when_heading_does_not_force_tracker_text(self):
         github = GitHub("Closes #5", {
