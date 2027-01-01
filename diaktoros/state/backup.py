@@ -521,7 +521,7 @@ def _write(out: pathlib.Path, chosen: bool, half_moved: dict | None,
 
 def read_manifest(archive: pathlib.Path) -> dict:
     try:
-        with tarfile.open(archive, "r:gz") as tar:
+        with backup_limits.opened(archive) as tar:
             manifest = backup_limits.manifest(tar, archive)      # no larger than its limit
     except (OSError, EOFError, KeyError, ValueError, tarfile.TarError, zlib.error) as exc:
         raise BackupError(f"{archive} is not a diaktoros backup ({type(exc).__name__}: {exc})") from exc
@@ -553,12 +553,12 @@ def verify(archive: pathlib.Path) -> tuple[int, list[str]]:
     problems: list[str] = []
     read = 0
     try:
-        with tarfile.open(archive, "r:gz") as tar, tempfile.TemporaryDirectory() as scratch:
-            backup_limits.members(tar, manifest)
+        with backup_limits.opened(archive) as tar, tempfile.TemporaryDirectory() as scratch:
+            names = backup_limits.names(tar)
+            backup_limits.members(names, manifest)
             for index, entry in enumerate(manifest["files"]):
-                try:
-                    member = tar.getmember(entry["member"])
-                except KeyError:
+                member = names.get(entry["member"])
+                if member is None:
                     problems.append(f"{entry['path']}: member {entry['member']} is missing")
                     continue
                 if not member.isfile():
@@ -692,10 +692,11 @@ def _put_files(archive: pathlib.Path, manifest: dict, settled: list[dict],
     undo: list[tuple[pathlib.Path, pathlib.Path | None]] = []
     blanked: dict[pathlib.Path, tuple] = {}
     try:
-        with nothing_written(), tarfile.open(archive, "r:gz") as tar:   # no live file swapped yet
-            backup_limits.members(tar, manifest)
+        with nothing_written(), backup_limits.opened(archive) as tar:   # no live file swapped yet
+            names = backup_limits.names(tar)
+            backup_limits.members(names, manifest)
             for entry in manifest["files"]:
-                member = tar.getmember(entry["member"])
+                member = names[entry["member"]]
                 if not member.isfile():
                     raise BackupError(f"{archive}: {entry['member']} is not a regular file")
                 target = pathlib.Path(entry["path"])

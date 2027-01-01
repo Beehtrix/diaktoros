@@ -2109,8 +2109,11 @@ archive; `restore` lists those.
 An archive is also refused for how much it holds, before it is expanded, by `--verify`, the dry
 run and the restore alike. The refusal names the limit and the size found. The limits are far
 above any real backup (one made before v0.9.0 holds caches of several GiB a loop, and still
-restores): 64 GiB for everything it expands to, 16 GiB for one file, a million files, 256 MiB
-for the manifest, and 1 MiB for a loop file.
+restores): 64 GiB for everything a restore would write (a file counts once for each path the
+archive gives it), 16 GiB for one file, a million files, 256 MiB for the manifest, 1 MiB for a
+loop file, and 1 MiB for a tar header that carries a long name. The manifest and the loop files
+must be regular files in the archive, not links. `backup` itself warns, naming the file, when
+what it has just written is over one of these.
 
 <!-- flags:backup -->
 | flag | value | default | what it does |
