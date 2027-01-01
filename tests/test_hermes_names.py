@@ -131,7 +131,7 @@ class ThisPlugin(unittest.TestCase):
     def test_the_hermes_main_leg_runs_it(self):
         job = (ROOT / ".github/workflows/ci.yml").read_text().split("\n  plugin-guard:\n", 1)[1]
         job = job.split("\n  plugin-validate:\n", 1)[0]
-        self.assertIn("        if: matrix.hermes == 'main'\n"
+        self.assertIn("        if: ${{ !cancelled() && matrix.hermes == 'main' }}\n"
                       "        run: hermes/.venv/bin/python plugin/.github/scripts/hermes_names.py "
                       "hermes plugin\n", job)
 

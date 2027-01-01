@@ -247,7 +247,7 @@ jobs:
       # The plugin reads names inside Hermes that Hermes may move: on 2026-12-31 two did, and every
       # seat on a Claude model stopped (#3989). It first proves it can go red, on made-up names.
       - name: Every Hermes name the plugin uses is still there
-        if: matrix.hermes == 'main'
+        if: ${{ !cancelled() && matrix.hermes == 'main' }}
         run: hermes/.venv/bin/python plugin/.github/scripts/hermes_names.py hermes plugin
 
   # The catalog's admission check, run here so a submission is never its first run: the plugin
