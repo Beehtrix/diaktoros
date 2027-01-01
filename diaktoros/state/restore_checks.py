@@ -161,6 +161,19 @@ def field_problems(entry: dict, live, claims: list) -> list[str]:
     return [f"{', '.join(best or [])} not what this plugin writes for this route"]
 
 
+def _gone(link) -> bool:
+    """Whether what symlink ``link`` points to is not there. Only that: a target that is there
+    and cannot be reached (no permission, a loop of links, an I/O error) is not gone, and the
+    strict reads that follow say what is wrong with it."""
+    try:
+        os.stat(link)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def _misplaced(target: pathlib.Path, linked: bool) -> str:
     """Why ``target`` is not written. ``target`` comes from the archive, which is not trusted, so
     what it says to do is decided by this install alone: a way out is offered only for the one
@@ -175,7 +188,7 @@ def _misplaced(target: pathlib.Path, linked: bool) -> str:
     home = pathlib.Path(os.path.abspath(config.home()))
     ours = home in link.parents or link in {pathlib.Path(os.path.abspath(config.state_dir(loop)))
                                             for loop in config.readable_loops()[0]}
-    gone = link != target and not os.path.exists(link)      # a directory's link, dead
+    gone = link != target and _gone(link)      # a directory's link, dead
     if not ours or not (gone or os.path.isdir(link)):   # the outermost link: moving it clears
         return f"{plain} ({link} is a symlink)"        # the path; one to a file is no directory
     where = (f"{os.readlink(link)}, which is not there (is its disk mounted?)" if gone
@@ -195,14 +208,17 @@ def gone_links(manifest: dict) -> list[str]:
     looks like once the disk has failed, which is when a restore is wanted. Asked before
     anything else is read, since every other look at such a path fails on the link."""
     notes: list[str] = []
+    seen = set()
     for entry in manifest["files"]:
         target = pathlib.Path(entry["path"])
         link = next((step for step in [*reversed(target.parents), target]
                      if os.path.islink(step)), None)
-        if link is not None and not os.path.exists(link):
-            note = _misplaced(target, True)
-            if note.startswith(f"{link} ") and note not in notes:       # one of this install's
-                notes.append(note)
+        if link is None or link in seen:
+            continue
+        seen.add(link)
+        note = _misplaced(target, True)         # it decides whether the target is gone
+        if "which is not there" in note:
+            notes.append(note)
     return notes
 
 
@@ -211,16 +227,17 @@ def live_readable(manifest: dict) -> None:
     watchdog job is compared with, cannot be read, saying what to do about it (#3994): a
     damaged one is a reason to restore."""
     from . import backup, backup_reads
-    reads = [(backup_reads.all_routes, "")]
+    reads = [(backup_reads.all_routes, "the registry takes every route that is not this plugin's")]
     if manifest.get("cron"):
-        reads.append((backup_reads.watchdog_job, "; moving the job store takes every other "
-                      "scheduled job with it, so put those back afterwards"))
+        reads.append((backup_reads.watchdog_job, "the job store takes every other scheduled job"))
     for read, cost in reads:
         try:
             read(backup.BackupError)
         except backup.BackupError as exc:
-            raise backup.BackupError(f"{exc}. Repair that file, or move it aside and restore "
-                                     f"again{cost}") from exc
+            raise backup.BackupError(
+                f"{exc}. Repair that file, or move it aside and restore again; moving {cost} "
+                "with it (the archive does not hold those), so put them back afterwards; "
+                "nothing was written") from exc
 
 
 def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:

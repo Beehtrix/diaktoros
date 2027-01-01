@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import _home_guard  # noqa: F401  first import: temp HOME/HERMES_HOME (tests/_home_guard.py)
 import json
+import os
 import re
 import shlex
 import shutil
@@ -83,7 +84,9 @@ class LinksBelow(Fixture):
         self.assertEqual(sorted(backup.read_manifest(self.out)["skipped"]), named)
         said = [line for line in text.splitlines() if line.startswith("left out (")]
         self.assertEqual(len(said), 1, text)
-        self.assertTrue(said[0].startswith("left out (4 symlink(s): a backup does not follow"), said)
+        self.assertTrue(said[0].startswith(
+            "left out (4 symlink(s): a backup does not follow one below a directory it archives, so "
+            "back up what each points to yourself, unless that is in the archive already): "), said)
         for name in named:
             self.assertIn(name, said[0])
         held = self.archived(self.out)
@@ -284,6 +287,35 @@ class RestoreSaysWhatToDo(Fixture):
                 self.assertFalse(link.is_symlink())
                 self.assertEqual((self.state / "artifacts" / "r.json").read_text(), "{}")
 
+    def test_a_target_that_is_there_and_cannot_be_reached_is_not_called_gone(self):
+        """Review of #4031, F1. ``os.path.exists`` says no for any error. Here the link leads
+        into a loop of links: the restore says so, as on main, and gives no ``mv``, which would
+        leave the newer state behind the link."""
+        shutil.rmtree(self.state)
+        self.state.symlink_to(self.disk / "round")
+        (self.disk / "round").symlink_to(self.disk / "round")
+        for dry_run in (True, False):
+            code, text = self.restore(self.out, dry_run)
+            self.assertEqual(code, 2, text)
+            self.assertIn("Too many levels of symbolic links", text)
+            self.assertNotIn("which is not there", text)
+            self.assertNotIn("mv ", text)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads through any permission")
+    def test_a_target_behind_a_directory_without_permission_is_refused_for_that(self):
+        target = self.moved(self.state)
+        (target / "queue.json").write_text('{"newer": 1}')
+        self.disk.chmod(0)
+        self.addCleanup(self.disk.chmod, 0o700)
+        for dry_run in (True, False):
+            code, text = self.restore(self.out, dry_run)
+            self.assertEqual(code, 2, text)
+            self.assertIn("Permission denied", text)
+            self.assertNotIn("which is not there", text)
+            self.assertNotIn("mv ", text)
+        self.disk.chmod(0o700)
+        self.assertEqual((target / "queue.json").read_text(), '{"newer": 1}')
+
     def test_a_link_to_a_single_file_is_not_promised_an_ordinary_directory(self):
         self.moved(self.state).rename(self.disk / "aside")
         (self.disk / self.state.name).write_text("a file")
@@ -343,12 +375,16 @@ class RestoreSaysWhatToDo(Fixture):
             self.assertEqual(code, 2, text)
             self.assertIn(f"cannot restore: cannot read the route registry {registry}: it is not JSON",
                           text)
-            self.assertIn(". Repair that file, or move it aside and restore again", text)
+            self.assertIn(". Repair that file, or move it aside and restore again; moving the "
+                          "registry takes every route that is not this plugin's with it (the "
+                          "archive does not hold those), so put them back afterwards; nothing was "
+                          "written", text)
             self.assertNotIn("job", text)
         registry.rename(registry.with_name("subs.json.damaged"))
         code, text = self.restore(self.out)
         self.assertEqual(code, 0, text)
-        self.assertIn("one-review", json.loads(registry.read_text()))
+        self.assertEqual(sorted(json.loads(registry.read_text())), ["one-fix", "one-review"],
+                         "the cost the message names: the route that was somebody else's is gone")
 
     def test_a_job_store_that_cannot_be_read_is_refused_with_what_moving_it_costs(self):
         readable = []
@@ -361,8 +397,9 @@ class RestoreSaysWhatToDo(Fixture):
                 self.assertEqual(code, 2, text)
                 self.assertIn("cannot restore: cannot read the scheduler's job store: jobs.json is "
                               "not JSON. Repair that file, or move it aside and restore again; moving "
-                              "the job store takes every other scheduled job with it, so put those "
-                              "back afterwards", text)
+                              "the job store takes every other scheduled job with it (the archive "
+                              "does not hold those), so put them back afterwards; nothing was "
+                              "written", text)
             readable.append(True)                           # repaired, or moved aside
             code, text = self.restore(self.out)
         self.assertEqual(code, 0, text)

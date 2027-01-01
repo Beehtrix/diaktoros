@@ -632,7 +632,8 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
                      + ", ".join(caches[:5]) + (" ..." if len(caches) > 5 else ""))
     if links:
         lines.append(f"left out ({len(links)} symlink(s): a backup does not follow one below a "
-                     "directory it archives, so back up what each points to yourself): "
+                     "directory it archives, so back up what each points to yourself, unless "
+                     "that is in the archive already): "
                      + ", ".join(links[:5]) + (" ..." if len(links) > 5 else ""))
     return f"\n{before}".join(lines) or None     # ``before``: what the caller prints first
 
