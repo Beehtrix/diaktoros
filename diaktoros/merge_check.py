@@ -122,6 +122,7 @@ STATUS_DESCRIPTION_MAX = 140    # GitHub's commit-status description limit
 
 
 LOCK = util.register_lock("merge-check.lock")
+READ_AGAIN = 2                  # how often one refresh reads a PR again that another overtook
 
 
 # Linux's open-file-description record locks (F_OFD_SETLK / F_OFD_SETLKW, Python 3.12+ names
@@ -256,12 +257,15 @@ def description(state: str, first: str) -> str:
 
 
 def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None,
-            reads: ready.SweepReads | None = None) -> int:
+            reads: ready.SweepReads | None = None, again: int = READ_AGAIN) -> int:
     """Post the merge check for every open loop PR (or those in ``only``) whose state changed since
     it was last posted; the number written. Nothing is read or written while the check is off. An
     unreadable PR listing writes nothing (never a guess). With ``only``, only those PRs (and the
     PRs they are stacked on) are read (#1645). ``reads``: the watchdog sweep's reads, shared with
-    the ready-set notice (#3034); the listing is still this refresh's own."""
+    the ready-set notice (#3034); the listing is still this refresh's own.
+
+    A PR another writer decided since this refresh began reading is read again, up to ``again``
+    times, and then left as that writer posted it: what was read here may be older (#4030)."""
     from . import config
     if not config.merge_check_on(loop):
         return 0
@@ -272,7 +276,7 @@ def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None,
     if error:
         log(f"merge check not refreshed: {error}")
         return 0
-    written = 0
+    written, overtaken = 0, set()
     required = _blocked_counts(loop, prs, kinds, only)
     for pr in prs:
         number = pr["number"]
@@ -282,24 +286,52 @@ def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None,
         state, summary = decide(kinds.get(number) or [], required.get(number, True))
         if state is None:
             continue                                   # not a loop PR: no check
-        written += _write(loop, st, number, head, state, summary, moves, before,
-                          {str(p["number"]) for p in prs}, log)
+        wrote = _write(loop, st, number, head, state, summary, moves, before,
+                       {str(p["number"]) for p in prs}, log)
+        if wrote is None:
+            overtaken.add(number)
+            log(f"#{number} @ {head[:7]}: merge check decided by another refresh meanwhile; "
+                + ("reading it again" if again else "left as it is"))
+        written += bool(wrote)
+    if overtaken and again:
+        written += refresh(loop, st, overtaken, log, again=again - 1)
     return written
 
 
 def _write(loop: dict, st, number: int, head: str, state: str, summary: str, moves: dict,
-           before: dict, open_numbers: set[str], log) -> bool:
-    """Post one PR's decided check when it changed: whether it wrote. ``moves``: the base moves
-    known when the reads behind ``state`` began; a success decided without a later one, or while
-    one is not settled, is posted as pending (#3822)."""
+           before: dict, open_numbers: set[str], log) -> bool | None:
+    """Post one PR's decided check when it changed: whether it wrote, or None, with nothing posted,
+    when another writer decided this PR since ``before`` was read (``_decides``). ``moves``: the
+    base moves known when the reads behind ``state`` began; a success decided without a later one,
+    or while one is not settled, is posted as pending (#3822)."""
+    wrote = None
     with _writer(st, number):
-        move = _moved(st, number, head)
-        if state == SUCCESS and move and (move.get("open") or move != moves.get(str(number))):
-            state, summary = PENDING, _moved_summary(move)
-        wrote = _post_changed(loop, st, number, head, state, summary, before, open_numbers, log,
-                              (move or {}).get("id") or "")
+        if _decides(st, number, before):
+            move = _moved(st, number, head)
+            if state == SUCCESS and move and (move.get("open") or move != moves.get(str(number))):
+                state, summary = PENDING, _moved_summary(move)
+            wrote = _post_changed(loop, st, number, head, state, summary, before, open_numbers,
+                                  log, (move or {}).get("id") or "")
     _take_back(loop, st)
     return wrote
+
+
+def _decides(st, number: int, before: dict) -> bool:
+    """Whether this PR's record is still the one in ``before``, read before GitHub was; then it is
+    marked as decided (``by``). The mark comes before the POST and whatever that does, so a
+    refresh that began reading earlier sees it also when this one changes nothing or its POST
+    fails (#4030). The caller is the PR's ``_writer``."""
+    import uuid
+    path, key = st.dir / FILE, str(number)
+    with st.locked():
+        memory = st.kv_get(path, {})
+        memory = memory if isinstance(memory, dict) else {}
+        last = memory.get(key)
+        if last != before.get(key):
+            return False
+        memory[key] = {**(last if isinstance(last, dict) else {}), "by": uuid.uuid4().hex}
+        st.kv_set(path, memory)
+    return True
 
 
 def _post_changed(loop: dict, st, number: int, head: str, state: str, summary: str, before: dict,
