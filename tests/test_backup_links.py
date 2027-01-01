@@ -148,12 +148,17 @@ class LinksBelow(Fixture):
         after the archive was written, and ``migrate`` was left holding its pause."""
         from diaktoros.state import migrate
         os.symlink(b"/mnt/caf\xe9", os.fsencode(self.state / "logs"))
-        os.symlink(b"/mnt/x", os.fsencode(self.state) + b"/na\xefve")
+        try:                # a name that is not text: macOS refuses to make one, Linux does not
+            os.symlink(b"/mnt/x", os.fsencode(self.state) + b"/na\xefve")
+            named = 2
+        except OSError:
+            named = 1
         with mock.patch.object(tb.io, "StringIO", Strict):
             code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
             self.assertEqual(code, 0, text)
             self.assertIn(f"{self.state / 'logs'} -> /mnt/caf\\xe9", text)
-            self.assertIn(f"{self.state}/na\\xefve -> /mnt/x", text)
+            if named == 2:
+                self.assertIn(f"{self.state}/na\\xefve -> /mnt/x", text)
             with mock.patch.object(migrate, "settings_step", return_value=[]), \
                     mock.patch.object(migrate, "shim_step", return_value=[]), \
                     mock.patch.object(migrate, "files_step", return_value=[]), \
@@ -161,7 +166,7 @@ class LinksBelow(Fixture):
                     mock.patch.object(lifecycle, "_move_watchdog_job", return_value=[]):
                 code, text = self.run_cmd(cli.cmd_migrate, dry_run=False)
         self.assertEqual(code, 0, text)
-        self.assertIn("backup: left out (2 symlink(s)", text)
+        self.assertIn(f"backup: left out ({named} symlink(s)", text)
         self.assertIsNone(migrate.migrating(), "the install is not left paused")
         self.assertEqual(backup.verify(self.out)[1], [])
 
