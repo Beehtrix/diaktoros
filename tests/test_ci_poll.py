@@ -168,6 +168,8 @@ class LightPoll(sm.Base):
                         (at,))
         after = stats.stuck(self.sup.db, "acme/widgets", at)
         self.assertEqual((after["pr"], after["state"], after["since"]), (7, "pending", at - 3000))
+        self.assertEqual(after["why"], CI_HOLD)     # #4061: not the generic "queued"
+        self.assertEqual(stats._why("pending", None), "queued")
 
     def test_when_ci_turns_green_the_full_claim_runs_once(self):
         self.hold()

@@ -323,6 +323,9 @@ def _why(state: str, error) -> str:
     text = str(error or "")
     if state == "waiting" and text.startswith("held:"):
         return _clip(text, WHY_MAX)
+    if state == "pending" and text.startswith(run_supervisor.CI_HOLD):
+        # #4061: ``recover`` moves a due CI hold to pending and keeps its line; the cause stays.
+        return _clip(text, WHY_MAX)
     if state in ("waiting", "failed") and provider_refusal.refused(text):
         # #3094: the refusal is named, not the provider's words (``explain`` has those).
         return ("waiting to retry: the model provider refused the turn" if state == "waiting"
