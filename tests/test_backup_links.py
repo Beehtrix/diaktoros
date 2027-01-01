@@ -367,7 +367,7 @@ class NamesThatAreNotText(Fixture):
         backup.create(self.out)
         state = config.home() / "state"
         target = os.fsencode(self.disk) + b"/caf\xe9"
-        if not self.odd(lambda: shutil.move(os.fsencode(state), target)):
+        if not self.odd(lambda: os.rename(os.fsencode(state), target)):
             self.skipTest("this filesystem makes no name that is not text")
         os.symlink(target, os.fsencode(state))
         for dry_run in (True, False):
