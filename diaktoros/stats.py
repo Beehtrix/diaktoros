@@ -1029,9 +1029,11 @@ def stuck(db: Path, repo: str, at: float) -> dict | None:
     try:
         con.row_factory = sqlite3.Row
         row = con.execute(f"SELECT pr, seat, head, state, error, {_SINCE_SQL} AS since "
-                          f"FROM runs WHERE {where} AND state IN ('waiting','uncertain') "
+                          f"FROM runs WHERE {where} AND (state IN ('waiting','uncertain') "
+                          "OR (state='pending' AND substr(COALESCE(error,''),1,?)=?)) "
                           "ORDER BY since ASC LIMIT 1",
-                          (repo, *args)).fetchone()
+                          (repo, *args, len(run_supervisor.CI_HOLD),
+                           run_supervisor.CI_HOLD)).fetchone()
     finally:
         con.close()
     return _now_run(row) if row else None
