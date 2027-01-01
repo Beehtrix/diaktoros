@@ -144,7 +144,7 @@ def _listed(tests: list[str], limit: int, about, by_module: bool = False) -> str
         extra = len(remaining) - len(shown)
         parts = [f"{name} ({n})" for name, n in shown]
         if extra > 0:
-            parts.append(f"and {extra} more modules")
+            parts.append(f"and {extra} more module{'s' if extra != 1 else ''}")
         where = ": " + ", ".join(parts) if parts else ""
     else:
         where = ""
