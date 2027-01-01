@@ -203,15 +203,18 @@ def explain_rows(loop: dict, st, number: int) -> list[tuple[str, str]]:
             + [("depends:", line) for line in issue_deps.explain_lines(loop, st, number)])
 
 
-def check_ask(st, number: int, plan_first: bool = False) -> None:
-    """Raise ``ValueError`` when the issue already has an open ask or its asks are spent. On a
-    ``plan_first`` issue "fix it" is not offered: it would lead back to the plan refusal."""
+class AsksSpent(ValueError):
+    """The issue has used all its questions/plans: a plain comment is still taken."""
+
+
+def check_ask(st, number: int) -> None:
+    """Raise ``ValueError`` when the issue already has an open ask, ``AsksSpent`` when its asks
+    are spent."""
     if number in st.fix_ask_open():
         raise ValueError("this issue already has an open question or plan: wait for the reply")
     if st.fix_ask_count(number) >= ASK_MAX:
-        then = "say it cannot be fixed" if plan_first else "fix it, or say it cannot be fixed"
-        raise ValueError(f"this issue has used its {ASK_MAX} questions/plans; {then} with a "
-                         "plain issue_comment")
+        raise AsksSpent(f"this issue has used its {ASK_MAX} questions/plans: fix it if it needs "
+                        "no plan first, or say with a plain issue_comment that it cannot be fixed")
 
 
 def reply_to(loop: dict, ask: dict, comments: list) -> tuple[str, str] | None:

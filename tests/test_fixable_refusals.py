@@ -160,16 +160,17 @@ class OpenPr(tif.BrokerWrite):
     def test_asks_used_up_tells_the_agent_to_resubmit_a_plain_comment(self):
         with mock.patch.object(fix_hold, "ASK_MAX", 0):
             said = self.refusal_of(self.ask())
-        self.assertIn("used its 0 questions/plans; fix it, or say it cannot be fixed", said)
+        self.assertIn("used its 0 questions/plans: fix it if it needs no plan first, or say "
+                      "with a plain issue_comment that it cannot be fixed", said)
         self.assertTrue(said.endswith(UNSPENT), said)
 
-    def test_asks_used_up_on_a_plan_first_issue_does_not_say_fix_it(self):
-        with mock.patch.object(fix_hold, "ASK_MAX", 0), \
-                mock.patch.object(fix_hold, "plan_required", return_value=True):
-            said = self.refusal_of(self.ask())
-        self.assertIn("say it cannot be fixed with a plain issue_comment", said)
-        self.assertNotIn("fix it", said)
-        self.assertTrue(said.endswith(UNSPENT), said)
+    def test_a_batch_member_that_needs_a_plan_stays_final(self):
+        with mock.patch.object(fix_hold, "plan_required", side_effect=[False, True]), \
+                mock.patch("diaktoros.run_supervisor.issue_inputs.issue_fix_issue", return_value={}), \
+                mock.patch.object(self.server, "_batch", return_value=(13,)):
+            said = self.refusal_of(self.open_pr())
+        self.assertIn("batch member #13 needs a plan first", said)
+        self.assertFalse(said.endswith(UNSPENT), said)
 
     def test_an_ask_already_open_stays_final(self):
         with mock.patch.object(fix_asks.FixAsks, "fix_ask_open", return_value={12}):
