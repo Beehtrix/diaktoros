@@ -99,7 +99,7 @@ class ShadowFoundBatches(ts.Ledger):
 
     def test_shadow_outcomes_missing_table_returns_empty(self):
         with ledger.connect(self.db) as con:
-            con.execute("DROP TABLE shadow_issues")
+            con.execute("DROP TABLE shadow_reviews")
         self.assertEqual(stats_shadow.shadow_outcomes(self.db, REPO, SINCE, NOW, {}), {})
 
     def test_unexpected_operational_error_is_raised(self):
