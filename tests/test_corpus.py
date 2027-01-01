@@ -135,7 +135,7 @@ LEAK = "EARLIER-VERDICT-SECRET-FINDING"
 class LiveReview(unittest.TestCase):
     """Real ``pr_change`` and ``isolated_prompt``; only GitHub reads and the turn are mocked."""
 
-    def _run(self, case, submissions):
+    def _run(self, case, submissions, loop=LOOP):
         from unittest import mock
         from diaktoros import ci, ci_fix, gh, issue_facts, selftest, trusted_turn
         seen = {}
@@ -164,7 +164,7 @@ class LiveReview(unittest.TestCase):
                 mock.patch.object(issue_facts, "section", return_value=""), \
                 mock.patch.object(selftest, "work_root", return_value="/w"), \
                 mock.patch.object(trusted_turn, "run_turn", side_effect=fake_turn):
-            review = corpus.live_review(LOOP, settings, reviewer, 60)
+            review = corpus.live_review(loop, settings, reviewer, 60)
             return review(case), seen
 
     def test_turn_runs_no_write_and_returns_the_last_review(self):
@@ -179,6 +179,18 @@ class LiveReview(unittest.TestCase):
         _, seen = self._run({"id": "c", "pr": 7, "findings": []}, [{"body": "x"}])
         self.assertNotIn(LEAK, seen["kw"]["prompt"])
         self.assertIn("round", seen["kw"]["prompt"])
+
+    def test_prompt_carries_no_open_finding_recorded_for_the_pr(self):
+        # #3979: the open-findings section is for a live review; a replay is a first look.
+        import tempfile
+        from diaktoros import findings, state
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = {**LOOP, "state_dir": tmp}
+            entry = findings.apply({}, "OLD", f"F1 [correctness]: a.py:1: {LEAK}\n", at=1.0,
+                                   review=10)
+            state.state_for(loop).findings_put(7, entry)
+            _, seen = self._run({"id": "c", "pr": 7, "findings": []}, [{"body": "x"}], loop)
+        self.assertNotIn(LEAK, seen["kw"]["prompt"])
 
     def test_a_case_at_an_earlier_head_is_refused_not_missed(self):
         # replay() must not turn it into an all-missed result.
