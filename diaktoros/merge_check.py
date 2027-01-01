@@ -264,13 +264,16 @@ def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None,
     PRs they are stacked on) are read (#1645). ``reads``: the watchdog sweep's reads, shared with
     the ready-set notice (#3034); the listing is still this refresh's own.
 
-    A PR another writer decided since this refresh began reading is read again, up to ``again``
-    times, and then left as that writer posted it: what was read here may be older (#4030)."""
+    A PR decided meanwhile by a refresh that began reading after this one, or marked by a gate, is
+    read again, up to ``again`` times, and then left as it is: what was read here may be older
+    (#4030)."""
+    import time
+
     from . import config
     if not config.merge_check_on(loop):
         return 0
     with st.locked():                   # what the store held before the listing (#1260)
-        before, moves = st.kv_get(st.dir / FILE, {}), _moves(st)
+        before, moves, began = st.kv_get(st.dir / FILE, {}), _moves(st), time.monotonic_ns()
     before = before if isinstance(before, dict) else {}
     prs, kinds, error = ready.collect_kinds(loop, st, only, reads)
     if error:
@@ -286,7 +289,7 @@ def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None,
         state, summary = decide(kinds.get(number) or [], required.get(number, True))
         if state is None:
             continue                                   # not a loop PR: no check
-        wrote = _write(loop, st, number, head, state, summary, moves, before,
+        wrote = _write(loop, st, number, head, state, summary, moves, before, began,
                        {str(p["number"]) for p in prs}, log)
         if wrote is None:
             overtaken.add(number)
@@ -299,45 +302,49 @@ def refresh(loop: dict, st, only: set[int] | None = None, log=lambda _msg: None,
 
 
 def _write(loop: dict, st, number: int, head: str, state: str, summary: str, moves: dict,
-           before: dict, open_numbers: set[str], log) -> bool | None:
+           before: dict, began: int, open_numbers: set[str], log) -> bool | None:
     """Post one PR's decided check when it changed: whether it wrote, or None, with nothing posted,
-    when another writer decided this PR since ``before`` was read (``_decides``). ``moves``: the
+    when a newer answer came since ``before`` was read (``_decides``). ``moves``: the
     base moves known when the reads behind ``state`` began; a success decided without a later one,
     or while one is not settled, is posted as pending (#3822)."""
     wrote = None
     with _writer(st, number):
-        if _decides(st, number, before):
+        if _decides(st, number, before, began):
             move = _moved(st, number, head)
             if state == SUCCESS and move and (move.get("open") or move != moves.get(str(number))):
                 state, summary = PENDING, _moved_summary(move)
             wrote = _post_changed(loop, st, number, head, state, summary, before, open_numbers,
-                                  log, (move or {}).get("id") or "")
+                                  log, (move or {}).get("id") or "", began)
     _take_back(loop, st)
     return wrote
 
 
-def _decides(st, number: int, before: dict) -> bool:
-    """Whether this PR's record is still the one in ``before``, read before GitHub was; then it is
-    marked as decided (``by``). The mark comes before the POST and whatever that does, so a
-    refresh that began reading earlier sees it also when this one changes nothing or its POST
-    fails (#4030). The caller is the PR's ``_writer``."""
-    import uuid
+def _decides(st, number: int, before: dict, began: int) -> bool:
+    """Whether the refresh that read ``before``, and then GitHub, from ``began`` on decides this PR;
+    then the record is marked with ``began``. It gives way to a record changed since by one that
+    began later, or by a gate, whose mark has no ``began``. Not to one that began earlier and only
+    wrote first: what a refresh is run for, such as a verdict, every later one has read too. The
+    mark comes before the POST and whatever that does, so it also counts when nothing changes or
+    the POST fails (#4030). ``began`` is the host's monotonic clock, one for all its processes.
+    The caller is the PR's ``_writer``."""
     path, key = st.dir / FILE, str(number)
     with st.locked():
         memory = st.kv_get(path, {})
         memory = memory if isinstance(memory, dict) else {}
         last = memory.get(key)
-        if last != before.get(key):
+        known = last if isinstance(last, dict) else {}
+        if last != before.get(key) and not known.get("began", began) < began:
             return False
-        memory[key] = {**(last if isinstance(last, dict) else {}), "by": uuid.uuid4().hex}
+        memory[key] = {**known, "began": began}
         st.kv_set(path, memory)
     return True
 
 
 def _post_changed(loop: dict, st, number: int, head: str, state: str, summary: str, before: dict,
-                  open_numbers: set[str], log, move: str = "") -> bool:
+                  open_numbers: set[str], log, move: str = "", began: int = 0) -> bool:
     """Post one PR's check unless it is what was last posted, and record it, with the base ``move``
-    it was decided after (the caller's, never one read later); the caller is the PR's ``_writer``."""
+    it was decided after (the caller's, never one read later) and when the refresh ``began``, if it
+    is one (``_decides``); the caller is the PR's ``_writer``."""
     import time
     path, digest = st.dir / FILE, _digest(state, summary)
     with st.locked():
@@ -357,7 +364,8 @@ def _post_changed(loop: dict, st, number: int, head: str, state: str, summary: s
         memory = memory if isinstance(memory, dict) else {}
         memory[str(number)] = {"head": head, "state": state, "digest": digest,
                                "at": time.time(), **({"run_id": run_id} if run_id else {}),
-                               **({"move": move} if move else {})}
+                               **({"move": move} if move else {}),
+                               **({"began": began} if began else {})}
         # Drop only what the listing shows gone and was already there, unchanged, before
         # it (#1258): a pending mark made mid-refresh, for a PR the listing predates, is
         # kept. Compared by content, not by wall-clock stamps, so a clock stepped back

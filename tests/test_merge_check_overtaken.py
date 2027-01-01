@@ -15,6 +15,8 @@ import contextlib
 import io
 import pathlib
 import sys
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -100,6 +102,36 @@ class Overtaken(shared.Fixture):
         self.assertEqual(self.post_states(), [], "the failure is there and is right")
         self.assertEqual(merge_check.posted_state(self.st, 7, HEAD), "failure")
 
+    def test_a_change_request_read_later_is_posted_over_the_older_success(self):
+        """Review of #4035, F1: the sweep began first and writes first, between the reads and the
+        write of the change request's own refresh. That one is newer: it posts, and does not
+        depend on a second listing, which fails here."""
+        self.first(approved=False)
+        self.approved[7] = True                 # the sweep reads this approval
+        read, swept, real = threading.Event(), threading.Event(), merge_check._blocked_counts
+        own = threading.Thread(target=self.its_own_refresh)
+
+        def after_the_reads(*args):
+            if threading.current_thread() is own:
+                read.set()
+                swept.wait(30)
+            elif own.ident is None:
+                self.verdicts[7] = "CHANGES_REQUESTED"
+                own.start()
+                self.assertTrue(read.wait(30))
+            return real(*args)
+        with contextlib.ExitStack() as patches:
+            for stub in (*self.stubs(), mock.patch.object(merge_check, "_blocked_counts",
+                                                          side_effect=after_the_reads)):
+                patches.enter_context(stub)
+            self.sweep()
+            self.assertEqual(self.post_states(), ["success"])
+            self.listings = [None]
+            swept.set()
+            own.join(30)
+        self.assertEqual(self.post_states(), ["success", "failure"])
+        self.assertEqual(merge_check.posted_state(self.st, 7, HEAD), "failure")
+
     def test_a_push_meanwhile_keeps_its_own_record(self):
         self.first()
         self.red.add(7)
@@ -125,12 +157,11 @@ class Overtaken(shared.Fixture):
     def test_a_pull_request_overtaken_every_time_is_left_to_the_newer_one(self):
         self.first()
         self.red.add(7)
-        path, count = self.st.dir / merge_check.FILE, [0]
+        path = self.st.dir / merge_check.FILE
 
         def another_writer():
-            count[0] += 1
             memory = self.st.kv_get(path, {})
-            self.st.kv_set(path, {**memory, "7": {**memory["7"], "by": str(count[0])}})
+            self.st.kv_set(path, {**memory, "7": {**memory["7"], "began": time.monotonic_ns()}})
         said = self.sweep_with(*[another_writer] * (1 + merge_check.READ_AGAIN))
         self.assertEqual(self.post_states(), [])
         self.assertIn("reading it again", said)

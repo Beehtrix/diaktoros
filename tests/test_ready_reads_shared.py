@@ -312,7 +312,7 @@ class WhatIsReadAgain(Fixture):
 
         def gate_marks_while_listing():      # another writer lands as the check lists
             memory = self.st.kv_get(path, {})
-            memory["7"] = {**memory["7"], "state": "pending", "digest": "x"}
+            memory["7"] = {"head": head(7), "state": "pending", "digest": "x", "at": 1.0}
             memory["9"] = {"head": head(9), "state": "pending", "digest": "y", "at": 1.0}
             self.st.kv_set(path, memory)
             return [dict(p) for p in self.prs.values()]
