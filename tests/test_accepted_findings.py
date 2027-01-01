@@ -301,6 +301,16 @@ class Shown(Base):
         self.assertTrue(self.post(CLEAN)["ok"])
         self.assertEqual(self.prompt(), text, "in every later round too")
 
+    def test_the_open_findings_section_leaves_out_what_a_ruling_accepted(self):
+        """#3979: settled first, so F1 is in exactly one section: open before, accepted after."""
+        self.raised(CLAIM)
+        row = {"pr": 7, "repo": REPO}
+        self.assertIn(CLAIM, turn_prompts.open_findings_section(self.loop, row, []))
+        self.assertNotIn(CLAIM, self.prompt())
+        self.ruled()
+        self.assertEqual(turn_prompts.open_findings_section(self.loop, row, []), "")
+        self.assertIn(CLAIM, self.prompt())
+
     def test_an_answered_finding_is_shown_with_its_text(self):
         self.raised(DEFECT)
         self.comments = [{"user": {"login": "boss"}, "body": "The page is empty by design.",
