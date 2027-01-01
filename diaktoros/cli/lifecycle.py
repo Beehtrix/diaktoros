@@ -444,6 +444,18 @@ def _rename_loop(spec: str, *, dry_run: bool, admin: str | None) -> tuple[list[s
     return lines, bool(unproven)
 
 
+def _printable() -> None:
+    """Make this process's stdout unable to refuse a character. A file name need not be text,
+    and a strict stdout (Python's under ``en_US.UTF-8``) raises on one it cannot encode: after
+    a backup is written, or inside migrate's or restore's pause, which the error then left
+    held. Every message of ``backup``, ``migrate`` and ``restore`` may carry a path, so this is
+    set once for the command and no message is escaped by itself (#4056)."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)      # a ``StringIO`` has none
+    if reconfigure is not None:
+        with contextlib.suppress(ValueError, OSError):          # closed, or detached
+            reconfigure(errors="backslashreplace")
+
+
 @host_lock.exclusive
 def cmd_migrate(args) -> int:
     """Move an install from the ``hermes-review-loop`` plugin to this one (#425); see ``migrate``.
@@ -453,6 +465,7 @@ def cmd_migrate(args) -> int:
     finished (a run in flight, a shim this plugin did not write, a hook not yet proven);
     re-running finishes what an interrupted run began.
     """
+    _printable()
     from ..state import migrate
     if args.dry_run:
         return _migrate(args)
@@ -560,6 +573,7 @@ def _verify_backup(args) -> int:
 def cmd_backup(args) -> int:
     """``backup`` (#496): one 0600 archive of everything the plugin owns; see ``backup``.
     With ``--verify FILE`` it writes nothing and reads an existing archive back (#1078)."""
+    _printable()
     from ..state import backup
     if getattr(args, "verify", None):
         if args.out:
@@ -618,12 +632,8 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
     on another the symlinks it does not follow (#4015; each a ``[path, target]`` pair)."""
     from ..state import backup
     left_out = backup.read_manifest(archive).get("skipped") or []
-    def shown(name: str) -> str:
-        """``name`` as it can be printed anywhere: a file name need not be text, and a strict
-        stdout refuses what it cannot encode, after the archive is written."""
-        return os.fsencode(name).decode("utf-8", "backslashreplace")
-    links = [shown(" -> ".join(name)) for name in left_out if isinstance(name, list)]
-    names = [shown(name) for name in left_out if isinstance(name, str)]
+    links = [" -> ".join(name) for name in left_out if isinstance(name, list)]
+    names = [name for name in left_out if isinstance(name, str)]
     files = [name for name in names if not name.endswith("/")]
     caches = [name for name in names if name.endswith("/")]
     lines = []
@@ -791,6 +801,7 @@ def cmd_restore(args) -> int:
     """``restore`` (#496): put a backup back, paused with migrate's marker; see ``backup``.
     Works on a private copy of the archive, so the bytes it checks are the bytes it puts back
     whatever happens to the file it was given (#3534)."""
+    _printable()
     from ..state import backup
     archive = pathlib.Path(args.file).expanduser()
     try:

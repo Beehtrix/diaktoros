@@ -143,32 +143,20 @@ class LinksBelow(Fixture):
         self.assertIn(f"already): {odd / 'logs'} -> {self.disk}\n", text)
         self.assertIn(str(odd / "x -> y.json"), self.archived(self.out))
 
-    def test_a_link_that_is_not_text_is_printed_escaped_and_nothing_stays_paused(self):
-        """Review of #4031, F2: the raw target went to ``print``, a strict stdout refused it
-        after the archive was written, and ``migrate`` was left holding its pause."""
-        from diaktoros.state import migrate
-        os.symlink(b"/mnt/caf\xe9", os.fsencode(self.state / "logs"))
-        try:                # a name that is not text: macOS refuses to make one, Linux does not
-            os.symlink(b"/mnt/x", os.fsencode(self.state) + b"/na\xefve")
-            named = 2
-        except OSError:
-            named = 1
-        with mock.patch.object(tb.io, "StringIO", Strict):
-            code, text = self.run_cmd(cli.cmd_backup, out=str(self.out))
-            self.assertEqual(code, 0, text)
-            self.assertIn(f"{self.state / 'logs'} -> /mnt/caf\\xe9", text)
-            if named == 2:
-                self.assertIn(f"{self.state}/na\\xefve -> /mnt/x", text)
-            with mock.patch.object(migrate, "settings_step", return_value=[]), \
-                    mock.patch.object(migrate, "shim_step", return_value=[]), \
-                    mock.patch.object(migrate, "files_step", return_value=[]), \
-                    mock.patch.object(migrate, "repo_step", return_value=[]), \
-                    mock.patch.object(lifecycle, "_move_watchdog_job", return_value=[]):
-                code, text = self.run_cmd(cli.cmd_migrate, dry_run=False)
-        self.assertEqual(code, 0, text)
-        self.assertIn(f"backup: left out ({named} symlink(s)", text)
-        self.assertIsNone(migrate.migrating(), "the install is not left paused")
-        self.assertEqual(backup.verify(self.out)[1], [])
+    def test_the_links_already_named_are_not_searched_for_one_by_one(self):
+        """#4050: each link was looked up in the list of those named, which is quadratic."""
+        class Counting(list):
+            searches = 0
+
+            def __contains__(self, item):
+                type(self).searches += 1
+                return super().__contains__(item)
+        for number in range(50):
+            (self.state / f"link{number}").symlink_to(self.disk)
+        named = Counting()
+        for _ in range(2):                  # a second walk of the same directory adds nothing
+            backup_walk.entries(self.state, backup.BackupError, (), named)
+        self.assertEqual((len(named), Counting.searches), (50, 0))
 
     def test_two_loops_with_one_state_directory_name_a_link_once(self):
         (self.state / "logs").symlink_to(self.disk)
@@ -307,6 +295,97 @@ class StateOfTheHome(Fixture):
                                                 f"{self.disk / 'nowhere'}, {GONE}")
 
 
+class NamesThatAreNotText(Fixture):
+    """A file name need not be text, and a strict stdout refuses what it cannot encode (review of
+    #4031, F2, F6 and F8; #4056). ``backup``, ``migrate`` and ``restore`` make their stdout
+    unable to fail, once, so every message that carries a path can be printed: each ends with
+    its own exit code, in words, and no pause is left held. Such a byte is shown as Python
+    holds it, ``\\udce9`` for ``0xe9``."""
+
+    def strict(self, command, **args):
+        from diaktoros.state import migrate
+        with mock.patch.object(tb.io, "StringIO", Strict):
+            code, text = self.run_cmd(command, **args)
+        self.assertIsNone(migrate.migrating(), "no pause is left held")
+        return code, text
+
+    def odd(self, make) -> bool:
+        """Make something whose name is not text; macOS refuses, and that part is passed by."""
+        try:
+            make()
+        except OSError:
+            return False
+        return True
+
+    def test_backup_and_migrate_print_a_link_a_cache_directory_and_a_file_of_such_a_name(self):
+        from diaktoros.state import migrate
+        os.symlink(b"/mnt/caf\xe9", os.fsencode(self.state / "logs"))
+        named = self.odd(lambda: os.symlink(b"/mnt/x", os.fsencode(self.state) + b"/na\xefve"))
+        loop = Path(os.fsdecode(os.fsencode(self.root) + b"/x\xe9"))
+        cache = self.odd(lambda: os.makedirs(os.fsencode(loop) + b"/deps"))
+        if cache:
+            self.add_loop("two", loop)
+            self.live_temp(loop / ".queue.json.abcd1234.dktmp")
+        steps = [mock.patch.object(migrate, name, return_value=[])
+                 for name in ("settings_step", "shim_step", "files_step", "repo_step")]
+        steps.append(mock.patch.object(lifecycle, "_move_watchdog_job", return_value=[]))
+        for step in steps:
+            step.start()
+            self.addCleanup(step.stop)
+        for command, args, before in ((cli.cmd_backup, {"out": str(self.out)}, ""),
+                                      (cli.cmd_migrate, {"dry_run": False}, "backup: ")):
+            with self.subTest(command=command.__name__):
+                code, text = self.strict(command, **args)
+                self.assertEqual(code, 0, text)
+                self.assertIn(f"{self.state / 'logs'} -> /mnt/caf\\udce9", text)
+                self.assertIn(f"{before}left out ({1 + named} symlink(s)", text)
+                if named:
+                    self.assertIn(f"{self.state}/na\\udcefve -> /mnt/x", text)
+                if cache:
+                    self.assertIn(f"{before}left out (1 cache directory the host builds again): "
+                                  f"{self.root}/x\\udce9/deps/\n", text)
+                    self.assertIn(f"{self.root}/x\\udce9/.queue.json.abcd1234.dktmp", text)
+        self.assertEqual(backup.verify(self.out)[1], [])
+
+    def test_a_dead_link_to_such_a_name_is_refused_in_words_by_backup_and_restore(self):
+        """F6: ``state/`` of the home linked to a missing ``caf\\udce9``."""
+        backup.create(self.out)
+        state = config.home() / "state"
+        shutil.move(str(state), str(self.disk / "aside"))
+        os.symlink(os.fsencode(self.disk) + b"/caf\xe9", os.fsencode(state))
+        code, text = self.strict(cli.cmd_backup, out=str(self.root / "c.tar.gz"))
+        self.assertEqual((code, text.strip()), (2, f"cannot back up: cannot read {state}: it is a "
+                                                   f"symlink to {self.disk}/caf\\udce9, {GONE}"))
+        for dry_run in (True, False):
+            code, text = self.strict(cli.cmd_restore, file=str(self.out), dry_run=dry_run, force=True)
+            self.assertEqual(code, 2, text)
+            self.assertIn(f"restore: REFUSED — {state} is a symlink (to {self.disk}/caf\\udce9, {GONE})",
+                          text)
+
+    def test_a_live_link_to_such_a_name_is_refused_in_words_by_restore(self):
+        """#4056: the real restore printed it inside its pause, and the error left that held."""
+        backup.create(self.out)
+        state = config.home() / "state"
+        target = os.fsencode(self.disk) + b"/caf\xe9"
+        if not self.odd(lambda: shutil.move(os.fsencode(state), target)):
+            self.skipTest("this filesystem makes no name that is not text")
+        os.symlink(target, os.fsencode(state))
+        for dry_run in (True, False):
+            code, text = self.strict(cli.cmd_restore, file=str(self.out), dry_run=dry_run, force=True)
+            self.assertEqual(code, 2, text)
+            self.assertIn(f"restore: REFUSED — {state} is a symlink (to {self.disk}/caf\\udce9): "
+                          "a restore never writes", text)
+
+    def test_a_stdout_that_cannot_be_changed_is_left_alone(self):
+        lifecycle._printable()              # whatever stdout the test runner has
+        with mock.patch.object(sys, "stdout", io.StringIO()):
+            lifecycle._printable()
+        closed = Strict()
+        closed.close()
+        with mock.patch.object(sys, "stdout", closed):
+            lifecycle._printable()
+
+
 class RestoreSaysWhatToDo(Fixture):
     def setUp(self):
         super().setUp()
@@ -434,6 +513,21 @@ class RestoreSaysWhatToDo(Fixture):
         self.follow(text)
         code, text = self.restore(elsewhere)
         self.assertEqual(code, 0, text)
+
+    def test_a_path_that_reads_like_the_refusal_is_not_taken_for_a_dead_link(self):
+        """Review of #4031, F5: the finished message was searched for "which is not there", and
+        the path is part of the message."""
+        self.put({self.state / "which is not there" / "a.json": "{}"})
+        named = self.root / "named.tar.gz"
+        backup.create(named)
+        for dry_run in (True, False):
+            code, text = self.restore(named, dry_run)
+            self.assertEqual(code, 0, text)
+        # And with a link on the way that is there: refused for the link, by the later check.
+        self.moved(self.state)
+        code, text = self.restore(named, dry_run=True)
+        self.assertEqual(code, 2, text)
+        self.assertIn("restore: will overwrite ", text)
 
     def test_a_dead_link_is_answered_before_the_live_files_are_read(self):
         """With no watchdog job in the archive the job-store check looks at the files first,

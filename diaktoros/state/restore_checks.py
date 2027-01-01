@@ -174,8 +174,9 @@ def _gone(link) -> bool:
     return False
 
 
-def _misplaced(target: pathlib.Path, linked: bool, folder: bool = False) -> str:
-    """Why ``target`` (a directory when ``folder``) is not written. ``target`` comes from the
+def _misplaced(target: pathlib.Path, linked: bool, folder: bool = False) -> tuple[str, bool]:
+    """Why ``target`` (a directory when ``folder``) is not written, and whether that is a way
+    out for a symlink that points to nothing. ``target`` comes from the
     archive, which is not trusted, so what it says to do is decided by this install alone: a way
     out is offered only for the one case it fits, a directory of the plugin's that was moved and
     linked back (#3961), its target there or not (#4009). The way out is always to move the
@@ -184,7 +185,7 @@ def _misplaced(target: pathlib.Path, linked: bool, folder: bool = False) -> str:
              "directory and the archive's state directories) or behind a symlink")
     links = [step for step in [*reversed(target.parents), target] if os.path.islink(step)]
     if not linked or not links:
-        return plain
+        return plain, False
     link = links[0]
     home = pathlib.Path(os.path.abspath(config.home()))
     ours = home in link.parents or link in {pathlib.Path(os.path.abspath(config.state_dir(loop)))
@@ -192,7 +193,7 @@ def _misplaced(target: pathlib.Path, linked: bool, folder: bool = False) -> str:
     # The first link on the path that stands for a directory and points to nothing.
     dead = next((step for step in links if (folder or step != target) and _gone(step)), None)
     if not ours or not (dead or os.path.isdir(link)):   # one to a single file is no directory
-        return f"{plain} ({link} is a symlink)"
+        return f"{plain} ({link} is a symlink)", False
     gone = "which is not there (is its disk mounted?)"
     where = f"{os.readlink(link)}, {gone}" if dead == link else os.path.realpath(link)
     if dead not in (None, link):
@@ -203,7 +204,7 @@ def _misplaced(target: pathlib.Path, linked: bool, folder: bool = False) -> str:
             "the files this archive holds for that directory are written to an ordinary "
             "directory at that path, and anything else in the directory stays where the link "
             "pointed. To keep them where the link pointed, move that directory "
-            "there afterwards and link it back")
+            "there afterwards and link it back"), dead is not None
 
 
 def gone_links(manifest: dict) -> list[str]:
@@ -211,7 +212,8 @@ def gone_links(manifest: dict) -> list[str]:
     of the archive points to nothing (#4009, #4033): that is what a directory moved to another
     disk looks like once the disk has failed, which is when a restore is wanted. Asked before
     anything else is read or made, since every other look at such a path fails on the link.
-    ``_misplaced`` decides what is gone and whose the link is; only its way out is kept here."""
+    ``_misplaced`` decides what is gone and whose the link is, and says so itself: the words
+    of its message are not searched, since a path is part of them."""
     from . import migrate
     asked: dict = {}
     paths = [(pathlib.Path(entry["path"]), False) for entry in manifest["files"]]
@@ -225,7 +227,7 @@ def gone_links(manifest: dict) -> list[str]:
         key = (target, folder) if folder else target.parent
         if key not in asked:
             asked[key] = _misplaced(target, True, folder)
-    return list(dict.fromkeys(note for note in asked.values() if "which is not there" in note))
+    return list(dict.fromkeys(note for note, dead in asked.values() if dead))
 
 
 def live_readable(manifest: dict) -> None:
@@ -273,7 +275,7 @@ def unsafe(manifest: dict, *, allowed_state_dirs=(), archive=None) -> list[str]:
         inside = any(parent == root or root in parent.parents for root in roots)
         home_dir = next((d for d in outside if parent == d or d in parent.parents), None)
         if linked or not (inside or home_dir):
-            note = _misplaced(target, linked)
+            note = _misplaced(target, linked)[0]
             problems.extend([] if note in problems else [note])    # one per link, not per file
         elif not inside and home_dir not in named and home_dir not in asked:
             asked.add(home_dir)  # one notice per state directory, not one per path in it
