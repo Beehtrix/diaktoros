@@ -2044,6 +2044,14 @@ The archive holds the routes' HMAC secrets, so restored hooks keep working; the 
 about that, and the secrets are never printed. It leaves out GitHub tokens (PATs), Hermes
 profiles and model logins.
 
+It leaves out the caches the host builds again: `deps/`, `isolated-runs/` and `ci-cache/`
+directly in a loop's state directory. They can be gigabytes, and every gate and sweep waits while
+a backup copies. A directory of one of those names anywhere else, or deeper in a state
+directory, is state and is archived, and so is a regular file of such a name. Each cache
+directory left out is named: `backup` prints a `left out (N cache directories ...)` line, and
+the manifest lists them with a trailing `/`. A symlink in such a directory is never reached,
+and a cache directory that is itself a symlink is named and not followed.
+
 It also leaves out the plugin's empty lock files directly in a state directory and the temp files
 a writer holds open (see the `*.lock` row in [State files](configuration.md#state-files)). A file
 that is listed but removed before it is read (for example under a loop's `artifacts/<n>/` by
@@ -2116,6 +2124,12 @@ It reads the archive back like `backup --verify` before it writes anything, with
 `--dry-run` or `--force`, and exits `2`, `NOT RESTORABLE`, if it cannot. It works on a private copy
 in the system's temporary directory, so what it checked is what it puts back. Exit `1` means a step
 is not finished or `doctor` listed a check that is not verified.
+
+`restore` writes everything the archive holds. An archive made before v0.9.0 holds the caches a
+backup now leaves out, and they are written like any other file. An archive made since does not
+hold them; the caches on this host stay as they are, and on a host that has none of those
+directories the next turn makes them again. The backup `restore` takes first leaves the caches
+out too, except the files this restore overwrites, so the restore can be undone.
 
 Not restored, because the archive does not hold them: GitHub tokens (PATs) and App private keys,
 Hermes profiles, model logins, and the plugin's lock files and in-progress temp files (see

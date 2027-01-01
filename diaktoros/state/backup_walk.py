@@ -14,6 +14,8 @@ import pathlib
 import stat
 import tarfile
 
+from .. import hostdirs
+
 # The host's own files and directories (keys of ``config.HOST_FILES``) an archive holds, beside
 # the loop files, each loop's state directory and the ledger. The host notice destination and its
 # state were left out, so a restore came back with "not set" (#3540).
@@ -98,7 +100,40 @@ _ROOT = os.O_RDONLY | os.O_DIRECTORY                 # a walked root: its own na
 _roots: dict[pathlib.Path, tuple[int, int]] = {}
 
 
-def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
+def caches(state_dirs, error, wanted=()) -> set[tuple[int, int]]:
+    """What the cache directories of these loop state directories are, each as its device and
+    inode: ``hostdirs.CACHE_DIRS`` directly in one. By what it is, not by how it is spelled or
+    where a walk meets it: one loop's state directory inside another's, or two loops sharing one,
+    still name each cache once, and no walk takes what another left out (#4019). A regular file
+    of such a name is not a cache.
+
+    Nor, for this call, is one with a ``wanted`` path below it (told by real path, whichever
+    name reaches it): the undo backup of a restore takes the files that restore overwrites, and
+    a restore writes whatever its archive holds, in a cache directory or not."""
+    found, above = set(), set()
+    for folder in {os.path.dirname(want) for want in wanted}:
+        folder = os.path.realpath(folder)
+        while folder not in above:
+            above.add(folder)
+            folder = os.path.dirname(folder)
+    for root in state_dirs:
+        for name in sorted(hostdirs.CACHE_DIRS):
+            path = pathlib.Path(root) / name
+            try:
+                seen = os.lstat(path)
+            except (FileNotFoundError, NotADirectoryError):
+                # No such cache, no state directory, or a file where it should be (#4023): the
+                # walk of that directory says which, and stops on a dead link.
+                continue
+            except OSError as exc:
+                raise error(f"cannot read {path}: {exc.strerror or exc}") from exc
+            if not stat.S_ISREG(seen.st_mode):
+                if os.path.realpath(path) not in above:
+                    found.add((seen.st_dev, seen.st_ino))
+    return found
+
+
+def entries(root: pathlib.Path, error, prune=(), pruned=None) -> list[pathlib.Path]:
     """Every regular file under directory ``root``, sorted. A directory that cannot be listed,
     or an entry that cannot be examined, raises ``error``; one gone by its turn was cleaned up,
     and is passed over. A symlink is neither entered nor taken.
@@ -113,7 +148,13 @@ def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
     ``lstat``; ``os.walk`` asks ``DirEntry.is_dir()`` and takes an error there for "a file".
 
     ``root`` itself is opened by name, and a symlink to a directory is followed: a state
-    directory moved to another disk and linked back is backed up under its usual path (#3961)."""
+    directory moved to another disk and linked back is backed up under its usual path (#3961).
+
+    An entry that is one of ``prune`` (device and inode: the loops' caches, ``caches``, #3612)
+    is passed over wherever the walk meets it: a directory is not entered, and a symlink to one,
+    which is never followed, is not taken either. Each is added to ``pruned`` when given, once,
+    with a trailing ``/``, so the archive says what it did not take. A directory that merely has
+    such a name, anywhere, is like any other."""
     found: list[pathlib.Path] = []
 
     def enter(name, folder: pathlib.Path, parent: int | None) -> None:
@@ -128,17 +169,21 @@ def entries(root: pathlib.Path, error) -> list[pathlib.Path]:
                 _roots[root] = _same(handle)
             try:
                 with os.scandir(handle) as listing:
-                    names = [entry.name for entry in listing]
+                    names = sorted(entry.name for entry in listing)
             except OSError as exc:
                 raise error(f"cannot read {folder}: {exc.strerror or exc}") from exc
             for name in names:
                 try:
-                    mode = os.lstat(name, dir_fd=handle).st_mode
+                    seen = os.lstat(name, dir_fd=handle)
                 except FileNotFoundError:
                     continue
                 except OSError as exc:
                     raise error(f"cannot read {folder / name}: {exc.strerror or exc}") from exc
-                if stat.S_ISDIR(mode):
+                mode = seen.st_mode
+                if (seen.st_dev, seen.st_ino) in prune:
+                    if pruned is not None and f"{folder / name}/" not in pruned:
+                        pruned.append(f"{folder / name}/")
+                elif stat.S_ISDIR(mode):
                     enter(name, folder / name, handle)
                 elif stat.S_ISREG(mode):
                     found.append(folder / name)

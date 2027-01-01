@@ -269,7 +269,11 @@ def unlisted_state(writes, listed, loops: list[dict]) -> list[pathlib.Path]:
     places |= {pathlib.Path(backup._path_key(place)) for place in
                [*map(config.host_path, backup_walk.HOST_DIRS),
                 *(config.state_dir(loop) for loop in loops)]}
-    return sorted({path for place in places for path in backup._regular_files(place, keep=keys)
+    # The loops' caches are left out, as in any backup (#3612), but not one that holds a file
+    # this restore overwrites: a restore writes whatever its archive holds, caches included.
+    prune = backup_walk.caches(places, backup.BackupError, wanted)
+    return sorted({path for place in places
+                   for path in backup._regular_files(place, keep=keys, prune=prune)
                    if path in wanted})
 
 

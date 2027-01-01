@@ -220,8 +220,8 @@ class Unreadable(tb.Base):
         kept = [backup.create(keep=0) for _ in range(2)]
         for name, elsewhere in (("an empty directory", empty), ("the App tokens", tokens)):
             with self.subTest(replaced_by=name):
-                def entries(root, error, elsewhere=elsewhere):
-                    found = real(root, error)
+                def entries(root, error, *more, elsewhere=elsewhere):
+                    found = real(root, error, *more)
                     if root == self.state:
                         artifacts.rename(self.root / f"moved-{elsewhere.name}")
                         artifacts.symlink_to(elsewhere, target_is_directory=True)
