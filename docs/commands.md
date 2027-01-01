@@ -2067,7 +2067,8 @@ cannot be read (no permission, an I/O error) fails the backup before anything is
 pruned. That covers the loop files, the ledger, the route registry and the scheduler's job store
 as well: only one that is not there counts as missing, and a registry or job store that is not
 valid JSON fails the backup too. A loop's state directory that is a symlink (moved to another
-disk and linked back) is backed up under its usual path. A symlink whose target is not there (the
+disk and linked back) is backed up under its usual path. A linked settings file
+(`diaktoros-runtime.json`, `state/diaktoros-pacing.json`, or `diaktoros-host.json`) stops the backup and names the link; `restore` and `migrate` stop too, because each makes its own backup first. A symlink whose target is not there (the
 disk is not mounted) is not "not there": it fails the backup, naming the link. Two names of one file (a hard link) are each stored with their own copy of the bytes. The manifest lists each temp and vanished
 file it skipped, and both `backup` and `migrate`'s automatic backup print a `left out` line with
 their count and the first five names; the manifest has the rest. The empty lock files are

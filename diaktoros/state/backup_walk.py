@@ -14,13 +14,31 @@ import pathlib
 import stat
 import tarfile
 
-from .. import hostdirs
+from .. import config, hostdirs
 
 # The host's own files and directories (keys of ``config.HOST_FILES``) an archive holds, beside
 # the loop files, each loop's state directory and the ledger. The host notice destination and its
 # state were left out, so a restore came back with "not set" (#3540).
 HOST_FILES = ("runtime", "pacing", "host_notice")
 HOST_DIRS = ("gate_failures", "host_notice_state")
+
+
+def host_files(error) -> list[pathlib.Path]:
+    """The regular host files from ``HOST_FILES`` to archive. A symlinked host file raises
+    ``error``, naming the link and its target."""
+    found: list[pathlib.Path] = []
+    for key in HOST_FILES:
+        path = config.host_path(key)
+        mode = kind(path, error) or 0
+        if stat.S_ISLNK(mode):
+            target = os.readlink(path)
+            raise error(
+                f"cannot back up symlinked host file {path} (-> {target}); "
+                "put the file itself there and back up again"
+            )
+        if stat.S_ISREG(mode):
+            found.append(path)
+    return found
 
 
 def kind(path: pathlib.Path, error, follow: bool = False) -> int | None:
