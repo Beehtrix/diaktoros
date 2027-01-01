@@ -18,7 +18,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from . import issue_facts, md_fences
+from . import issue_facts
 
 LABELS_MAX = 10
 BODY_BYTES = 16 * 1024       # one issue's text; an umbrella issue's list is often at its end
@@ -66,10 +66,12 @@ def _tracker_only(required: Named, pr: Named, skip) -> set[int]:
     other: set[int] = set()
     for text in required.texts:
         under = False
-        for line in md_fences.unfenced(text.splitlines()):
+        for line in text.splitlines():
             heading = _HEADING.match(line)
             if heading:
                 under = bool(_TRACKER_HEADING.match(line))
+            elif line.strip() and not line[0].isspace() and not _ITEM.match(line):
+                under = False
             whole = _TRACKER_LINE.match(line) or (under and not heading and _ITEM.match(line))
             for match in issue_facts._REFERENCE.finditer(line):
                 parent = whole or _TRACKER_PREFIX.search(line[:match.start()])

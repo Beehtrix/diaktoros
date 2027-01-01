@@ -178,6 +178,15 @@ class TrackerReferences(unittest.TestCase):
             self.assertNotIn(f"TRACKER-{n}", text)
         self.assertNotIn(BODIES, text)
 
+    def test_see_also_and_related_forms_leave_text_out(self):
+        github = GitHub("Closes #5", {
+            5: issue(5, "See also: #25\nRelated issues: #26\n\n## See also\n- #27\n\n"
+                        "## Related\n- #28\n"),
+            **{n: issue(n, f"TRACKER-{n}") for n in range(25, 29)}})
+        text = self.section(github)
+        for n in range(25, 29):
+            self.assertNotIn(f"TRACKER-{n}", text)
+
     def test_done_when_item_still_brings_text(self):
         github = GitHub("Closes #5", {
             5: issue(5, "## Done when\n- #20's remaining items are closed or moved."),
@@ -217,6 +226,15 @@ class TrackerReferences(unittest.TestCase):
             "related work heading": "## Related work\n- #20 must be finished first",
             "list after another heading": "## Related\n- #21\n## Plan\n- #20 comes first",
             "prose under related": "## Related\n#20 has to be finished first.",
+            "details block": "Part of #20.\n<details><summary>Done when</summary>\n\n"
+                             "- every item of #20 is closed\n</details>",
+            "fenced line": "Part of #20.\n## Done when\n```\n#20's items are closed\n```",
+            "underlined heading": "## Related\n- #21\n\nDone when\n---------\n"
+                                  "- #20's remaining items are closed",
+            "bold label after related": "## Related\n- #21\n\n**Done when**\n\n"
+                                        "- #20's remaining items are closed",
+            "plain label after related": "## Related\n- #21\nDone when:\n"
+                                         "- #20's remaining items are closed",
         }
         for name, body in bodies.items():
             with self.subTest(name):
