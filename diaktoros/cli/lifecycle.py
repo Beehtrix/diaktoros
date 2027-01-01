@@ -444,6 +444,24 @@ def _rename_loop(spec: str, *, dry_run: bool, admin: str | None) -> tuple[list[s
     return lines, bool(unproven)
 
 
+def _printable() -> None:
+    """Make this process's stdout unable to refuse a character. A file name need not be text,
+    and a strict stdout (Python's under ``en_US.UTF-8``) raises on one it cannot encode: after
+    a backup is written, or inside migrate's or restore's pause, which the error then left
+    held. Every message of ``backup``, ``migrate`` and ``restore`` may carry a path, so this is
+    set once for the command and no message is escaped by itself (#4056).
+
+    Only a stdout that refuses is changed. Under ``C.UTF-8`` and ``POSIX`` Python's stdout is
+    ``surrogateescape``: it never refused such a name and writes its real bytes, which the
+    commands these messages print (``mv``, ``--allow-state-dir``, ``hermes dk restore``) need
+    in order to work when they are run. Escaped there, ``0xe9`` became the six characters
+    ``\\udce9`` inside a quoted path."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)      # a ``StringIO`` has none
+    if reconfigure is not None and sys.stdout.errors == "strict":
+        with contextlib.suppress(ValueError, OSError):          # closed, or detached
+            reconfigure(errors="backslashreplace")
+
+
 @host_lock.exclusive
 def cmd_migrate(args) -> int:
     """Move an install from the ``hermes-review-loop`` plugin to this one (#425); see ``migrate``.
@@ -453,6 +471,7 @@ def cmd_migrate(args) -> int:
     finished (a run in flight, a shim this plugin did not write, a hook not yet proven);
     re-running finishes what an interrupted run began.
     """
+    _printable()
     from ..state import migrate
     if args.dry_run:
         return _migrate(args)
@@ -560,6 +579,7 @@ def _verify_backup(args) -> int:
 def cmd_backup(args) -> int:
     """``backup`` (#496): one 0600 archive of everything the plugin owns; see ``backup``.
     With ``--verify FILE`` it writes nothing and reads an existing archive back (#1078)."""
+    _printable()
     from ..state import backup
     if getattr(args, "verify", None):
         if args.out:
@@ -614,11 +634,14 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
     """What ``backup`` and ``migrate``'s automatic backup both print for what the archive left
     out (its manifest's ``skipped``), or None when it left nothing out (#1694): a writer's
     in-progress temp files and listed files that were gone by the time they were read; and, on a
-    line of their own, the cache directories it does not take (#3612; they end in ``/``)."""
+    line of their own, the cache directories it does not take (#3612; they end in ``/``), and
+    on another the symlinks it does not follow (#4015; each a ``[path, target]`` pair)."""
     from ..state import backup
     left_out = backup.read_manifest(archive).get("skipped") or []
-    files = [name for name in left_out if not name.endswith("/")]
-    caches = [name for name in left_out if name.endswith("/")]
+    links = [" -> ".join(name) for name in left_out if isinstance(name, list)]
+    names = [name for name in left_out if isinstance(name, str)]
+    files = [name for name in names if not name.endswith("/")]
+    caches = [name for name in names if name.endswith("/")]
     lines = []
     if files:
         lines.append(f"left out ({len(files)} file(s): a writer's in-progress temp files, or "
@@ -628,6 +651,11 @@ def _left_out(archive: pathlib.Path, before: str = "") -> str | None:
         lines.append(f"left out ({len(caches)} cache director{'y' if len(caches) == 1 else 'ies'} "
                      "the host builds again): "
                      + ", ".join(caches[:5]) + (" ..." if len(caches) > 5 else ""))
+    if links:
+        lines.append(f"left out ({len(links)} symlink(s): a backup does not follow one below a "
+                     "directory it archives, so back up what each points to yourself, unless "
+                     "that is in the archive already): "
+                     + ", ".join(links[:5]) + (" ..." if len(links) > 5 else ""))
     return f"\n{before}".join(lines) or None     # ``before``: what the caller prints first
 
 
@@ -779,6 +807,7 @@ def cmd_restore(args) -> int:
     """``restore`` (#496): put a backup back, paused with migrate's marker; see ``backup``.
     Works on a private copy of the archive, so the bytes it checks are the bytes it puts back
     whatever happens to the file it was given (#3534)."""
+    _printable()
     from ..state import backup
     archive = pathlib.Path(args.file).expanduser()
     try:
@@ -799,6 +828,17 @@ def _restore_from(args, archive: pathlib.Path) -> int:
     try:
         manifest = backup.read_manifest(archive)
         manifest["files"] = restore_checks.one_each(manifest)
+        try:
+            with backup.nothing_written():      # reads: whatever goes wrong is said in words
+                gone = restore_checks.gone_links(manifest)
+                if not gone:
+                    restore_checks.live_readable(manifest)
+        except backup.NothingWritten as exc:
+            print(f"cannot restore: {exc}" + ("" if args.dry_run else "; nothing was written"))
+            return 2
+        if gone:
+            print("\n".join([f"restore: REFUSED — {note}" for note in gone] + ["nothing was written"]))
+            return 2
         if args.dry_run:
             return _restore(args, manifest, archive)
         with migrate.hold() as left:

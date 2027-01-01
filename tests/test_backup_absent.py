@@ -111,7 +111,7 @@ class LinkedStateDirectory(Fixture):
         outside = self.root / "system"
         (outside / "real").mkdir(parents=True)
         (outside / "sbin").symlink_to(outside / "real", target_is_directory=True)
-        said = restore_checks._misplaced(outside / "sbin" / "evil", True)
+        said = restore_checks._misplaced(outside / "sbin" / "evil", True)[0]
         self.assertIn(plain, said)
         self.assertIn(f"({outside / 'sbin'} is a symlink)", said)
         self.assertNotIn("mv ", said)
@@ -119,17 +119,17 @@ class LinkedStateDirectory(Fixture):
         home = config.home()
         (home / "diaktoros-runtime.json").rename(self.root / "runtime.json")
         (home / "diaktoros-runtime.json").symlink_to(self.root / "runtime.json")
-        said = restore_checks._misplaced(home / "diaktoros-runtime.json", True)
+        said = restore_checks._misplaced(home / "diaktoros-runtime.json", True)[0]
         self.assertTrue(plain in said and "mv " not in said and "ordinary directory" not in said)
         # A link above the Hermes home (a host whose /home is one): the first link on the path
         # is not this install's to move, whatever lies below it.
         with mock.patch.object(config, "home", return_value=outside / "sbin" / "home"):
-            said = restore_checks._misplaced(outside / "sbin" / "home" / "state" / "x", True)
+            said = restore_checks._misplaced(outside / "sbin" / "home" / "state" / "x", True)[0]
         self.assertTrue(plain in said and "mv " not in said)
         self.assertIn(f"({outside / 'sbin'} is a symlink)", said)
         # The loop's own state directory, the one case it fits.
         self.assertIn(f"mv {self.state} {self.state}.link",
-                      restore_checks._misplaced(self.queue, True))
+                      restore_checks._misplaced(self.queue, True)[0])
 
     def test_a_live_loops_state_directory_outside_the_home_gets_the_way_out(self):
         """Review of #3988, round 2, F6: every link that got the advice was below the Hermes
@@ -140,12 +140,12 @@ class LinkedStateDirectory(Fixture):
         (self.root / "data-disk").mkdir()
         custom.symlink_to(self.root / "data-disk", target_is_directory=True)
         self.assertNotIn(config.home(), custom.parents)
-        self.assertNotIn("mv ", restore_checks._misplaced(custom / "queue.json", True),
+        self.assertNotIn("mv ", restore_checks._misplaced(custom / "queue.json", True)[0],
                          "no loop here uses it yet")
         loop_file = config.config_dir() / "one.json"
         loop_file.write_text(json.dumps({**json.loads(loop_file.read_text()),
                                          "state_dir": str(custom)}))
-        said = restore_checks._misplaced(custom / "queue.json", True)
+        said = restore_checks._misplaced(custom / "queue.json", True)[0]
         self.assertIn(f"{custom} is a symlink (to {self.root / 'data-disk'})", said)
         self.assertIn(f"mv {custom} {custom}.link", said)
 
@@ -252,6 +252,24 @@ class LinkToNothing(Fixture):
                 linked.unlink()
                 (disk / linked.name).rename(linked)
                 loop_file.write_text(usual)
+
+    def test_each_symlinked_host_file_stops_the_backup(self):
+        """#3993: a symlinked host file stops the backup, names the link, and keeps old archives."""
+        @contextlib.contextmanager
+        def linked(item: Path):
+            disk = self.moved(item)
+            try:
+                yield
+            finally:
+                item.unlink()
+                (disk / item.name).rename(item)
+
+        for key in backup_walk.HOST_FILES:
+            with self.subTest(host_file=key):
+                item = config.host_path(key)
+                item.parent.mkdir(parents=True, exist_ok=True)
+                item.write_text("{}")
+                self.refused(f"cannot back up symlinked host file {item}", linked(item))
 
     def test_a_path_that_is_really_not_there_is_still_absent(self):
         """Nothing on the way is a dead link: a missing directory, and one below a live link."""

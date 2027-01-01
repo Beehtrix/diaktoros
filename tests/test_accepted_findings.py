@@ -211,6 +211,31 @@ class NextStep(te.Base):
         self.assertEqual(ruling_rescue.owed(loop, self.st, 7, fg.HEAD, review)[0], "repeat")
         self.assertIsNotNone(ruling_rescue.settled(loop, 7, review))
 
+    def test_a_second_ruling_does_not_undo_the_accept_for_a_review_made_before_it_3983(self):
+        """#3983: if the review's record write was lost, a later ruling must not make F1 open."""
+        for second in ("REJECT", "ACCEPT"):
+            with self.subTest(second=second):
+                self.db.unlink(missing_ok=True)
+                Supervisor(self.db)
+                self.st.breach.unlink(missing_ok=True)
+                self.raised((OLD, f"F1 {CLAIM}"))
+                review = self.review(f"F2 {self.CLAIM2}\nNot verified: nothing", recorded=False,
+                                     ago=100)
+                ruled(self.db, fg.REPO, second, launched=60, landed=30)
+                _, enqueue, breach, _ = self.fixer_gate({**review, "state": "changes_requested"},
+                                                        [review], real_breach=True)
+                enqueue.assert_not_called()
+                breach.assert_not_called()
+                self.assertEqual(ruling_rescue.owed(self.loop, self.st, 7, fg.HEAD, review)[0],
+                                 "unchecked")
+                self.assertIsNotNone(ruling_rescue.settled(self.loop, 7, review))
+
+    def test_a_review_without_submitted_at_does_not_count_as_later_than_a_ruling_3983(self):
+        self.raised((OLD, f"F1 {CLAIM}"))
+        review = {**self.review(f"F2 {self.CLAIM2}\nNot verified: nothing", recorded=False),
+                  "submitted_at": None}
+        self.assertIsNone(ruling_rescue.owed(self.loop, self.st, 7, fg.HEAD, review))
+
     def test_a_rulings_brief_leaves_out_what_an_earlier_one_accepted(self):
         self.raised((OLD, f"F1 {CLAIM}"))
         review = self.review(f"F2 {self.CLAIM2}\nNot verified: nothing", recorded=False)
