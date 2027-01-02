@@ -63,14 +63,9 @@ class FixerWrites:
                     raise broker_ipc.ProtocolError('fixer push not authorized at run admission')
                 try:
                     result = self._push_under_intent(supervisor, current_loop, request)
-                except safe_push.scope_lock.ScopeHold:
-                    # #4066: the push definitely wrote nothing and withdrew its intent;
-                    # the turn may still end with the decline its prompt asks for.
-                    self._push_wrote_nothing = True
-                    raise
-                except safe_push.PreWrite as exc:
-                    # #4088: a temporary failure (5xx, rate limit, timeout) is not a conflict
-                    # the turn may hand to a person; only a non-transient refusal opens it.
+                except (safe_push.scope_lock.ScopeHold, safe_push.PreWrite) as exc:
+                    # Nothing was written: a conflict turn may still decline (#4066), but not
+                    # after a temporary failure, which is no conflict for a person (#4088).
                     self._push_wrote_nothing = not getattr(exc, "transient", False)
                     raise
         except (broker.BrokerDenied, broker_ipc.ProtocolError):
